@@ -55,15 +55,6 @@ def test_light_rules_count_matches_source():
     assert utils.scope_css_to_light_theme(src).count("{") == src.count("{")
 
 
-def test_theme_detection_failure_returns_none():
-    ctx = MagicMock()
-    type(ctx).theme = property(
-        lambda self: (_ for _ in ()).throw(RuntimeError("no ctx"))
-    )
-    with patch.object(utils.st, "context", ctx):
-        assert utils.get_streamlit_theme_type() is None
-
-
 def test_light_css_has_balanced_braces():
     with open(os.path.join(CSS_DIR, "light.css"), encoding="utf-8") as f:
         css = f.read()

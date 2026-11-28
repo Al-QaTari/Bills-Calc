@@ -47,3 +47,7 @@ update_state.json
 # Backup installation files
 *.bak
 backups/
+
+# SQLite temporary files (WAL mode)
+*.db-shm
+*.db-wal

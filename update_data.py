@@ -139,9 +139,6 @@ class AlertManager:
         # تشغيل جديد على GitHub Actions أو إعادة تشغيل Streamlit Cloud)
         self.engine = engine
         self._init_db_table()
-        self._inproc_lock = (
-            asyncio.Lock()
-        )  # لحماية الكتابة داخل نفس العملية عند الاستخدام async
         self.cache: Dict[str, Any] = self._load_cache()
 
     def _init_db_table(self):
@@ -209,11 +206,6 @@ class AlertManager:
             tmp.replace(self.cache_file)
         except Exception as e:
             logger.error(f"فشل حفظ كاش التنبيهات: {e}")
-
-    async def save_cache(self):
-        # حماية داخلية للكتابة إذا استُدعيت من سياق async متعدد
-        async with self._inproc_lock:
-            await asyncio.to_thread(self._save_cache_atomic)
 
     def _generate_hash(self, alert: Dict[str, Any]) -> str:
         try:
@@ -316,11 +308,6 @@ def _send_telegram_alert_sync(alert: Dict[str, Any]) -> bool:
     except requests.RequestException as e:
         logger.error(f"❌ خطأ في الاتصال بتليجرام: {e}")
         return False
-
-
-# نغلف دالة async لاستدعاء النسخة المتزامنة بدون حجب event loop
-async def _send_telegram_alert(alert: Dict[str, Any]) -> bool:
-    return await asyncio.to_thread(_send_telegram_alert_sync, alert)
 
 
 # ---------------------------
@@ -556,7 +543,7 @@ def calculate_next_update_time() -> datetime:
 
     # خلال ساعات السوق
     try:
-        # ✅ تم التعديل: اختيار أول مدير قاعدة بيانات متوفر للتحقق
+        # اختيار أول مدير قاعدة بيانات متوفر للتحقق
         db_adapter = DB_MANAGERS.get("primary") or DB_MANAGERS.get("fallback")
         if (
             db_adapter
@@ -643,7 +630,7 @@ def _check_required_env_vars():
 # ---------------------------
 def _initialize_services() -> List[Any]:
     """
-    ✅ تم التعديل: تهيئة مديري قواعد البيانات.
+    تهيئة مديري قواعد البيانات.
     - يحاول تهيئة PostgreSQL كـ 'primary'
     - يحاول تهيئة SQLite كـ 'fallback'
     - يُرجع قائمة بالمديرين الذين تم تهيئتهم بنجاح.
@@ -804,7 +791,7 @@ def _check_and_send_telegram_alerts_blocking(db_adapter):
         manager = AlertManager(engine=getattr(db_adapter, "engine", None))
         threshold = float(os.environ.get("ALERTS_THRESHOLD", "0.5"))
 
-        # ✅ تم التعديل: استخدام db_adapter الذي تم تمريره
+        # استخدام db_adapter الذي تم تمريره
         alerts = db_adapter.check_yield_changes(threshold_percent=threshold)
 
         if not alerts:
@@ -850,7 +837,7 @@ async def main(force_refresh: bool):
 
     try:
         _check_required_env_vars()
-        # ✅ تم التعديل: تهيئة مديري قواعد البيانات
+        # تهيئة مديري قواعد البيانات
         adapters = _initialize_services()
         scraper_adapter = CbeScraper()
         # ربط عداد الفشل المتتالي بقاعدة البيانات ليبقى محفوظًا بين التشغيلات
@@ -864,7 +851,7 @@ async def main(force_refresh: bool):
         updated = None
         save_success = False
 
-        # ✅ تم التعديل هنا: منطق الحفظ المحسن - يحفظ فقط في قاعدة بيانات واحدة أولاً للتحقق من التكرار
+        # منطق الحفظ المحسن - يحفظ فقط في قاعدة بيانات واحدة أولاً للتحقق من التكرار
         updated = None
         save_success = False
 
@@ -919,7 +906,7 @@ async def main(force_refresh: bool):
             save_success = False
 
         if updated:
-            # ✅ تم التعديل: نمرر أول adapter متاح للمراجعة
+            # نمرر أول adapter متاح للمراجعة
             logger.info("🎉 تم تحديث البيانات بنجاح!")
             await asyncio.to_thread(
                 _process_update_result_blocking, updated, adapters[0]
@@ -1025,10 +1012,10 @@ if __name__ == "__main__":
 أمثلة الاستخدام:
   python update_data.py                    # تحديث عادي
   python update_data.py --force-refresh    # تحديث مع تجاهل الكاش
-  
+
 متغيرات البيئة (يمكن استخدام PostgreSQL أو SQLite كبديل):
   POSTGRES_URI                 # (اختياري) رابط قاعدة البيانات PostgreSQL
-  SENTRY_DSN                   # (اختياري) رابط Sentry للأخطاء  
+  SENTRY_DSN                   # (اختياري) رابط Sentry للأخطاء
   SLACK_WEBHOOK_URL            # (اختياري) رابط Slack للتنبيهات
   ALERTS_ENABLED               # (اختياري) تفعيل التنبيهات (افتراضي: true)
   ALERTS_THRESHOLD             # (اختياري) حد التنبيهات (افتراضي: 0.5)

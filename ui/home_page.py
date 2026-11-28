@@ -15,11 +15,15 @@ import pandas as pd
 import pytz
 from datetime import datetime, timedelta
 from html import escape
-from utils import prepare_arabic_text, StateManager
+from utils import prepare_arabic_text
+from state_manager import StateManager
 from dependency_container import container
 from treasury_core.ports import HistoricalDataStore
+from db_manager import get_db_manager
+from sqlalchemy import text
 import constants as C
 from tenors import active_tenors, auction_day_groups, group_label
+import logging
 import subprocess
 import sys
 from pathlib import Path
@@ -224,6 +228,42 @@ def display_auction_results(
     st.markdown(tenor_cards_html, unsafe_allow_html=True)
 
 
+@st.cache_data(ttl=60, show_spinner=False)
+def _db_is_connected(_manager, name: str) -> bool:
+    """اختبار اتصال خفيف (SELECT 1)، بيتكرر كل دقيقة بس."""
+    try:
+        with _manager.engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+        return True
+    except Exception as e:
+        logging.warning(f"DB ping failed ({name}): {type(e).__name__}")
+        return False
+
+
+def render_db_indicator():
+    """مؤشر القاعدة: PostgreSQL أو SQLite + لون الحالة، بموضع ثابت من غير ما يأثر على تخطيط الصفحة."""
+    try:
+        manager, db_name = get_db_manager()
+        if not _db_is_connected(manager, db_name):
+            css_class, label, tip = "db-bad", db_name, f"{db_name}: غير متصلة"
+        elif db_name == "SQLite" and os.environ.get("POSTGRES_URI"):
+            css_class, label = "db-warn", "SQLite"
+            tip = "PostgreSQL مش متاحة، البيانات جاية من SQLite الاحتياطية"
+        else:
+            css_class, label, tip = (
+                "db-ok",
+                db_name,
+                f"البيانات جاية من {db_name} (متصلة)",
+            )
+        st.markdown(
+            f'<div class="db-indicator {css_class}" title="{tip}" dir="ltr">'
+            f'<span class="db-dot"></span><bdi>{label}</bdi></div>',
+            unsafe_allow_html=True,
+        )
+    except Exception as e:
+        logging.warning(f"DB indicator skipped: {str(e)}")
+
+
 def render_home_page():
     """
     Render the home page with latest data and upcoming auctions.
@@ -359,6 +399,8 @@ def render_home_page():
         width="stretch",
         help="جلب أحدث البيانات من موقع البنك المركزي",
     )
+    # مؤشر القاعدة جنب الزر (مش بياخد مكان في الصفحة)
+    render_db_indicator()
     if update_btn_clicked:
         with st.spinner("🔄 جاري التحديث السريع..."):
             progress = st.progress(0, text="جاري تحديث البيانات...")

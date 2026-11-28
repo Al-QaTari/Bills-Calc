@@ -18,7 +18,7 @@ MOCK_HTML_CONTENT = """
     <tbody><tr><td>تاريخ الجلسة</td><td>10/07/2025</td><td>10/07/2025</td></tr></tbody></table>
     <p><strong>تفاصيل العروض المقبولة</strong></p>
     <table><tbody><tr><td>متوسط العائد المرجح</td><td>27.192</td><td>25.043</td></tr></tbody></table>
-    
+
     <h2>النتائج</h2><table><thead><tr><th>البيان</th><th>91</th><th>273</th></tr></thead>
     <tbody><tr><td>تاريخ الجلسة</td><td>11/07/2025</td><td>11/07/2025</td></tr></tbody></table>
     <p><strong>تفاصيل العروض المقبولة</strong></p>

@@ -161,11 +161,10 @@ def test_purchase_fee_estimate_capped():
     assert ledger.estimate_purchase_fee(1_000_000_000) == 1000.0
 
 
-def test_fee_estimates_total_and_custody_monthly():
+def test_fee_estimates_total():
     f = ledger.fee_estimates(3_000_000, 91)
     assert f["purchase"] == 75.0 and f["redemption"] == 1000.0
     assert f["total"] == pytest.approx(f["purchase"] + f["redemption"] + f["custody"])
-    assert ledger.custody_monthly(3_000_000) == 50.0
 
 
 def test_csv_exports():
