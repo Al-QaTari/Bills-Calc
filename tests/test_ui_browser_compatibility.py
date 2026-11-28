@@ -90,8 +90,9 @@ def test_primary_yield_calculator_ui(mock_streamlit):
         render_primary_yield_calculator()
 
         # التحقق من استدعاء الدوال المتوقعة
-        assert mock_create_input.called
-        assert mock_calculate.called
+        # مرة واحدة بس، والنتيجة اللي اتحسبت هي اللي اتبعتت للمحسوب
+        mock_create_input.assert_called_once()
+        mock_calculate.assert_called_once_with(mock_create_input.return_value)
 
 
 def test_secondary_sale_calculator_ui(mock_streamlit):
@@ -132,8 +133,8 @@ def test_secondary_sale_calculator_ui(mock_streamlit):
         render_secondary_sale_calculator()
 
         # التحقق من استدعاء الدوال المتوقعة
-        assert mock_create_input.called
-        assert mock_analyze.called
+        mock_create_input.assert_called_once()
+        mock_analyze.assert_called_once_with(mock_create_input.return_value)
 
 
 def test_responsive_design():
@@ -163,19 +164,25 @@ def test_responsive_design():
 
 def test_browser_compatibility():
     """
-    اختبار توافق مختلف المتصفحات عبر محاكاة الأحداث.
+    فحص حقيقي لملف CSS: الأقواس متوازنة (متصفح بيتجاهل باقي الملف لو فيه قوس ناقص)،
+    وفيه تعريف للشاشات الصغيرة، وبادئات -webkit- مرتبطة بخاصية قياسية.
     """
-    # هذا اختبار نظري، حيث يجب استخدام أدوات مثل Selenium في بيئة حقيقية
-    # يمكننا التحقق من عدم وجود كود خاص بمتصفح محدد
+    import re
 
-    # قراءة محتوى ملف CSS
     css_path = os.path.join(
         os.path.dirname(os.path.dirname(__file__)), "css", "styles.css"
     )
     with open(css_path, "r", encoding="utf-8") as f:
-        css_content = f.read()
+        css = f.read()
 
-    # التحقق من وجود بادئات متوافقة مع مختلف المتصفحات
-
-    # يجب أن يحتوي ملف CSS على بادئات متوافقة مع مختلف المتصفحات
-    assert css_content is not None
+    css_no_comments = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    assert css_no_comments.count("{") == css_no_comments.count("}")
+    assert re.search(r"@media\s*\(max-width:\s*\d+px\)", css_no_comments)
+    # -webkit-scrollbar-* خصائص مالهاش نسخة قياسية بنفس الاسم، فبنستثنيها
+    for prefixed in re.findall(r"(-webkit-[a-z-]+)\s*:", css_no_comments):
+        if prefixed.startswith("-webkit-scrollbar"):
+            continue
+        standard = prefixed.replace("-webkit-", "", 1)
+        assert re.search(rf"(?<![-\w]){standard}\s*:", css_no_comments), (
+            f"{prefixed} من غير النسخة القياسية {standard}"
+        )

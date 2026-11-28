@@ -20,6 +20,7 @@ from utils import (
     load_css,
     load_light_theme_css,
     load_polish_css,
+    load_auto_dismiss_script,
 )
 from state_manager import StateManager
 from ui.home_page import render_home_page
@@ -121,6 +122,7 @@ def main():
             load_css(css_path)
             load_polish_css(os.path.dirname(css_path))
             load_light_theme_css(os.path.dirname(css_path))
+            load_auto_dismiss_script()
         else:
             st.warning("styles.css not found.")
     except Exception as e:

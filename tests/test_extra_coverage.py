@@ -2,6 +2,7 @@
 """تغطية إضافية: الأدوات المساعدة، تواريخ العطاءات، الكاش، والتنبيهات."""
 
 import os
+import subprocess
 import sys
 from datetime import datetime, timedelta
 
@@ -112,39 +113,77 @@ def test_telegram_check_disabled_by_env(tmp_path, monkeypatch):
     assert called == []
 
 
-# ---------- طبقة PostgreSQL تحمل نفس الإصلاح ----------
+# ---------- تحميل أحدث بيانات: كل أجل بأحدث جلسة له (سلوك فعلي على SQLite) ----------
 
 
-def test_postgres_load_latest_filters_current_tenors():
-    """التحقق النصي: استعلام PostgreSQL فيه فلتر الآجال الحالية وترتيب ثابت."""
-    import inspect
-    import postgres_manager
+def _session_rows(date_str, tenors_yields):
+    import constants as C
 
-    src = inspect.getsource(postgres_manager.PostgresDBManager.load_latest_data)
-    assert "latest_active_rows" in src  # الآجال من البيانات، مش قائمة ثابتة
-    assert "IN ({tenors_sql})" not in src
+    d = pd.to_datetime(date_str, dayfirst=True)
+    return pd.DataFrame(
+        {
+            C.DATE_COLUMN_NAME: [d] * len(tenors_yields),
+            C.TENOR_COLUMN_NAME: [t for t, _ in tenors_yields],
+            C.YIELD_COLUMN_NAME: [y for _, y in tenors_yields],
+            C.SESSION_DATE_COLUMN_NAME: [date_str] * len(tenors_yields),
+        }
+    )
 
 
-def test_sqlite_load_latest_has_no_limit():
-    import inspect
-    import db_manager
+def test_sqlite_load_latest_returns_latest_session_per_tenor(tmp_path):
+    """
+    جلسة الخميس (182 و357) أقدم من جلسة الأحد (91 و273). لازم الأربعة يظهروا،
+    كل واحد بأحدث جلسة ليه، و357 يتعرض 364. ومن غير حد أقصى لعدد الصفوف حتى
+    لو التاريخ كبير.
+    """
+    import constants as C
+    from db_manager import SQLiteDBManager
 
-    import re
+    db = SQLiteDBManager(db_filename=tmp_path / "t.db")
+    for i in range(30):  # تاريخ قديم كبير للأجل 91 (جلسات 01/01 لـ 30/01)
+        db.save_data(_session_rows(f"{i + 1:02d}/01/2026", [(91, 20.0 + i / 100)]))
+    db.save_data(_session_rows("19/11/2026", [(182, 27.192), (357, 25.043)]))
+    db.save_data(_session_rows("22/11/2026", [(91, 27.558), (273, 26.758)]))
 
-    src = inspect.getsource(db_manager.SQLiteDBManager.load_latest_data)
-    # لا يوجد استعلام بـ LIMIT عددي (التعليقات العربية مسموح بها)
-    assert not re.search(r"\bLIMIT\s*[\d{]", src)
-    assert "latest_active_rows" in src
-    assert "IN ({tenors_sql})" not in src
+    latest, _ = db.load_latest_data()
+    got = {
+        int(r[C.TENOR_COLUMN_NAME]): (r[C.YIELD_COLUMN_NAME], r[C.SESSION_DATE_COLUMN_NAME])
+        for _, r in latest.iterrows()
+    }
+    assert got == {
+        91: (27.558, "22/11/2026"),
+        182: (27.192, "19/11/2026"),
+        273: (26.758, "22/11/2026"),
+        364: (25.043, "19/11/2026"),
+    }
 
 
 # ---------- سكريبت التحديث لا يثبت playwright مع كل تشغيل ----------
 
 
-def test_update_data_does_not_reinstall_playwright():
-    import inspect
+def test_update_data_does_not_reinstall_playwright(monkeypatch):
+    """بنشغّل main فعليًا ونراقب أي أمر نظام: ممنوع يظهر فيه تثبيت playwright."""
+    import asyncio
     import update_data
 
+    launched = []
+
+    def record(*args, **kwargs):
+        launched.append(args)
+        raise RuntimeError("blocked in test")
+
+    monkeypatch.setattr(subprocess, "run", record)
+    monkeypatch.setattr(subprocess, "Popen", record)
+    monkeypatch.setattr(os, "system", record)
+
+    def stop(*a, **k):
+        raise RuntimeError("stop after env check")
+
+    monkeypatch.setattr(update_data, "_check_required_env_vars", stop)
+    try:
+        asyncio.run(update_data.main(False))
+    except BaseException:  # noqa: BLE001  (main بيرمي بعد الفشل، ده متوقع)
+        pass
+    assert not [a for a in launched if "playwright" in str(a).lower()]
+    assert launched == []
     assert not hasattr(update_data, "_ensure_playwright_is_installed_for_cron")
-    src = inspect.getsource(update_data.main)
-    assert "playwright install" not in src

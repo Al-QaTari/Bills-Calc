@@ -27,6 +27,31 @@ MOCK_HTML_CONTENT = """
 """
 
 
+# القيم المتوقعة من الـ HTML أعلاه: الأجل -> (العائد، تاريخ الجلسة)
+EXPECTED_ROWS = {
+    91: (27.558, "11/07/2025"),
+    182: (27.192, "10/07/2025"),
+    273: (26.758, "11/07/2025"),
+    357: (25.043, "10/07/2025"),
+}
+
+
+def assert_expected_rows(df, check_dates=True, nominal_tenors=False):
+    """
+    يتأكد إن كل أجل ليه صف واحد بالعائد (وتاريخ الجلسة) الصح.
+    nominal_tenors=True: القاعدة بتعرض أذن السنة 357 على إنه 364 (الأجل الأساسي).
+    """
+    shown = {357: 364} if nominal_tenors else {}
+    expected = {shown.get(k, k): v for k, v in EXPECTED_ROWS.items()}
+    tenors = [int(t) for t in df[C.TENOR_COLUMN_NAME]]
+    assert sorted(tenors) == sorted(expected), "كل أجل لازم يظهر مرة واحدة"
+    for _, row in df.iterrows():
+        exp_yield, exp_date = expected[int(row[C.TENOR_COLUMN_NAME])]
+        assert row[C.YIELD_COLUMN_NAME] == pytest.approx(exp_yield)
+        if check_dates:
+            assert row["session_date"] == exp_date
+
+
 # =====================
 # 🧪 Fixtures
 # =====================
@@ -57,6 +82,9 @@ def test_html_parser_extracts_correct_data(scraper: CbeScraper):
     # التحقق من التاريخ الأحدث
     latest_session = df["session_date_dt"].max().strftime("%d/%m/%Y")
     assert latest_session == "11/07/2025"
+
+    # كل أجل بعائده وتاريخ جلسته الصح (مش بس واحد منهم)
+    assert_expected_rows(df)
 
     # التحقق من قيمة العائد 357
     yield_357 = df[df[C.TENOR_COLUMN_NAME] == 357][C.YIELD_COLUMN_NAME].iloc[0]
