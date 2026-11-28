@@ -26,6 +26,14 @@ class TestPrimaryYield:
             "tax_rate": 20.0,
         }
 
+    def test_reference_values_to_the_cent(self, valid_input):
+        """🧪 قيم مرجعية محسوبة بشكل مستقل (Fraction)، تفاوت قرش واحد"""
+        r = calculate_primary_yield(PrimaryYieldInput(**valid_input))
+        assert r.purchase_price == pytest.approx(80043.8596, abs=0.01)
+        assert r.gross_return == pytest.approx(19956.1404, abs=0.01)
+        assert r.tax_amount == pytest.approx(3991.2281, abs=0.01)
+        assert r.net_return == pytest.approx(15964.9123, abs=0.01)
+
     def test_logic_is_self_consistent(self, valid_input):
         """🧪 يتحقق من صحة الترابط الداخلي لنتائج حاسبة العائد الأساسي"""
         inputs = PrimaryYieldInput(**valid_input)
@@ -56,10 +64,16 @@ class TestPrimaryYield:
             {"face_value": 5000.0, "yield_rate": 15.0, "tenor": 91, "tax_rate": 10.0},
         ]
 
-        for case in test_cases:
+        expected = [  # (purchase, net) محسوبة بشكل مستقل
+            (0.999997, 0.000003),
+            (769230.7692, 173076.9231),
+            (4819.7544, 162.2210),
+        ]
+        for case, (price, net) in zip(test_cases, expected):
             inputs = PrimaryYieldInput(**case)
             results = calculate_primary_yield(inputs)
-            assert results.purchase_price < inputs.face_value
+            assert results.purchase_price == pytest.approx(price, abs=0.01)
+            assert results.net_return == pytest.approx(net, abs=0.01)
             assert results.total_payout == inputs.face_value
 
     def test_invalid_input(self):
@@ -138,9 +152,10 @@ class TestSecondarySale:
         inputs = SecondarySaleInput(**valid_input)
         results = analyze_secondary_sale(inputs)
 
-        assert results.sale_price > results.original_purchase_price
-        assert results.gross_profit > 0
-        assert results.tax_amount > 0
+        assert results.sale_price == pytest.approx(85276.3890, abs=0.01)
+        assert results.gross_profit == pytest.approx(5232.5293, abs=0.01)
+        assert results.tax_amount == pytest.approx(1046.5059, abs=0.01)
+        assert results.net_profit == pytest.approx(4186.0234, abs=0.01)
         assert results.net_profit == pytest.approx(
             results.gross_profit - results.tax_amount
         )
@@ -157,8 +172,8 @@ class TestSecondarySale:
         )
         results = analyze_secondary_sale(inputs)
 
-        assert results.sale_price < results.original_purchase_price
-        assert results.gross_profit < 0
+        assert results.sale_price == pytest.approx(79192.8835, abs=0.01)
+        assert results.gross_profit == pytest.approx(-850.9762, abs=0.01)
         assert results.tax_amount == 0
         assert results.net_profit == pytest.approx(results.gross_profit)
 
@@ -186,10 +201,11 @@ class TestSecondarySale:
             "tax_rate": 20.0,
         }
 
-        for case in test_cases:
+        expected_period_yield = [18.9610, 19.8768, 19.8948, -0.2188]
+        for case, expected in zip(test_cases, expected_period_yield):
             inputs = SecondarySaleInput(**{**base_input, **case})
             results = analyze_secondary_sale(inputs)
-            assert results.period_yield != 0  # التأكد من وجود نتيجة
+            assert results.period_yield == pytest.approx(expected, abs=0.0001)
 
     def test_tax_calculation(self, valid_input):
         """🧪 يتحقق من صحة حساب الضريبة في مختلف السيناريوهات"""

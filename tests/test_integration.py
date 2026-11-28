@@ -10,7 +10,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 
 from cbe_scraper import CbeScraper
 from db_manager import SQLiteDBManager
-from .test_cbe_scraper import MOCK_HTML_CONTENT
+from .test_cbe_scraper import MOCK_HTML_CONTENT, assert_expected_rows
 
 
 @pytest.fixture
@@ -49,3 +49,6 @@ def test_full_integration_parse_save_load(db_for_integration: SQLiteDBManager):
 
     assert not df_91.empty, "❌ لم يتم العثور على بيانات لأجل 91 يومًا"
     assert df_91["yield"].iloc[0] == 27.558, "❌ قيمة العائد غير مطابقة"
+
+    # كل الآجال بعوائدها الصح بعد الحفظ والتحميل
+    assert_expected_rows(latest_data, check_dates=False, nominal_tenors=True)

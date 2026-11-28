@@ -32,6 +32,15 @@
     --shadow-lg: 0 10px 30px rgba(37, 99, 235, 0.18);
 }
 
+/* --- خلفية الصفحة: أبيض ناصع كان بيضرب في العين، فبقى رمادي فاتح هادي ---
+   الملف كله بيتلف بـ html[data-app-theme="light"] تلقائي، فمفيش داعي نكتبها هنا */
+.stApp {
+    background: #f1f5f9 !important;
+}
+[data-testid="stHeader"] {
+    background: transparent !important;
+}
+
 /* خطوط الأيقونات (إيموجي) تفضل خطوط الألوان في كل الأنظمة */
 .section-icon,.divider-icon,.hero-icon,.tenor-card-icon{
     font-family: "Source Sans", "Segoe UI", "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", "Segoe UI Symbol", sans-serif;
@@ -104,7 +113,18 @@
 
 /* --- أزرار --- */
 .stButton > button { color: #ffffff !important; }
-.stButton > button:disabled { color: #f1f5f9 !important; }
+/* الأزرار المقفولة: كان النص شبه أبيض على خلفية فاتحة (مش بيتشاف خالص) */
+.stButton > button:disabled,
+.stButton > button:disabled p,
+.stButton > button:disabled:hover,
+.stButton > button[kind="primary"]:disabled,
+.stButton > button[kind="primary"]:disabled p,
+div[data-testid="stDownloadButton"] button:disabled,
+div[data-testid="stDownloadButton"] button:disabled p {
+    color: #475569 !important;
+    -webkit-text-fill-color: #475569 !important;
+    opacity: .9 !important;
+}
 .cbe-link-btn { color: #ffffff; }
 ::-webkit-scrollbar-track { background: #e2e8f0; }
 

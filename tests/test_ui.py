@@ -1,5 +1,6 @@
 import pytest
 import subprocess
+import sys
 import time
 import requests
 
@@ -64,45 +65,42 @@ async def test_data_center_buttons_exist(browser_page):
 @pytest.mark.ui
 def test_app_can_start():
     """
-    يتحقق من أن التطبيق يمكن تشغيله بدون أخطاء.
+    يشغّل التطبيق على بورت منفصل (8502) ويتأكد إن /healthz بيرد 200.
+    لو التطبيق مقامش أو ماتش بسرعة الاختبار بيفشل (مفيش ابتلاع للأخطاء).
     """
+    process = subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "streamlit",
+            "run",
+            "app.py",
+            "--server.headless",
+            "true",
+            "--server.port",
+            "8502",
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
     try:
-        # محاولة تشغيل التطبيق لفترة قصيرة
-        process = subprocess.Popen(
-            [
-                "streamlit",
-                "run",
-                "app.py",
-                "--server.headless",
-                "true",
-                "--server.port",
-                "8502",
-            ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-
-        # انتظار قليل للتطبيق للبدء
-        time.sleep(3)
-
-        # التحقق من أن التطبيق يعمل
-        try:
-            response = requests.get("http://localhost:8502", timeout=5)
-            assert response.status_code == 200
-        except requests.RequestException:
-            # إذا لم يكن التطبيق يعمل، هذا طبيعي في بيئة الاختبار
-            pass
-        finally:
-            # إيقاف التطبيق
-            process.terminate()
+        status = None
+        deadline = time.time() + 60
+        while time.time() < deadline:
+            if process.poll() is not None:
+                pytest.fail(f"التطبيق وقف بكود خروج {process.returncode}")
             try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                process.kill()
-
-    except subprocess.TimeoutExpired:
-        # إذا استغرق التطبيق وقتاً طويلاً، هذا طبيعي
-        pass
-    except Exception as e:
-        # أي خطأ آخر يعتبر فشل في الاختبار
-        pytest.fail(f"فشل في تشغيل التطبيق: {str(e)}")
+                status = requests.get("http://localhost:8502/healthz", timeout=3).status_code
+                if status == 200:
+                    break
+            except requests.RequestException:
+                pass
+            time.sleep(1)
+        assert status == 200, "التطبيق مرداش بـ 200 على /healthz خلال 60 ثانية"
+        assert process.poll() is None, "التطبيق وقف بعد ما بدأ"
+    finally:
+        process.terminate()
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
