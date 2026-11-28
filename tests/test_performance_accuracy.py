@@ -77,8 +77,12 @@ def test_calculation_precision():
     input_model = PrimaryYieldInput(**test_case)
     result = calculate_primary_yield(input_model)
 
-    assert float(result.purchase_price) == pytest.approx(expected["purchase_price"], abs=0.01)
-    assert float(result.gross_return) == pytest.approx(expected["gross_return"], abs=0.01)
+    assert float(result.purchase_price) == pytest.approx(
+        expected["purchase_price"], abs=0.01
+    )
+    assert float(result.gross_return) == pytest.approx(
+        expected["gross_return"], abs=0.01
+    )
     assert float(result.tax_amount) == pytest.approx(expected["tax_amount"], abs=0.01)
     assert float(result.net_return) == pytest.approx(expected["net_return"], abs=0.01)
 

@@ -147,7 +147,10 @@ def test_sqlite_load_latest_returns_latest_session_per_tenor(tmp_path):
 
     latest, _ = db.load_latest_data()
     got = {
-        int(r[C.TENOR_COLUMN_NAME]): (r[C.YIELD_COLUMN_NAME], r[C.SESSION_DATE_COLUMN_NAME])
+        int(r[C.TENOR_COLUMN_NAME]): (
+            r[C.YIELD_COLUMN_NAME],
+            r[C.SESSION_DATE_COLUMN_NAME],
+        )
         for _, r in latest.iterrows()
     }
     assert got == {

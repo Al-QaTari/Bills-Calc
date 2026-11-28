@@ -90,7 +90,9 @@ def test_app_can_start():
             if process.poll() is not None:
                 pytest.fail(f"التطبيق وقف بكود خروج {process.returncode}")
             try:
-                status = requests.get("http://localhost:8502/healthz", timeout=3).status_code
+                status = requests.get(
+                    "http://localhost:8502/healthz", timeout=3
+                ).status_code
                 if status == 200:
                     break
             except requests.RequestException:
