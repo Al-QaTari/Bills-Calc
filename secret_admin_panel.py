@@ -14,6 +14,7 @@ import subprocess
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError, InvalidHashError
 import constants as C
+from utils import style_table_text
 
 # تهيئة logger
 logging.basicConfig(
@@ -320,6 +321,21 @@ class SecretAdminPanel:
                     st.error(f"خطأ! {remaining} محاولة متبقية")
         return False
 
+    def _panel_still_active(self) -> bool:
+        """هل الجلسة لسه شغالة؟
+
+        التبويبات بقت fragments: الضغط على أي زرار بيعيد رسم التبويب بس، مش الصفحة
+        كلها. فلو الاعتماد على الـ rerun الكامل بس، الجلسة ممكن تفضل مفتوحة بعد
+        الـ PANEL_TIMEOUT. الفحص هنا بيغطي الحالة دي.
+        """
+        if not st.session_state.get("panel_active", False):
+            return False
+        if time.time() > st.session_state.get("panel_expiry", 0):
+            st.session_state.panel_active = False
+            st.rerun()
+            return False
+        return True
+
     def _render_tabs(self):
         """عرض تبويبات اللوحة"""
         tab1, tab2, tab3, tab4 = st.tabs(
@@ -335,8 +351,11 @@ class SecretAdminPanel:
         with tab4:
             self._render_danger_tab()
 
+    @st.fragment
     def _render_system_tab(self):
         """تبويب النظام"""
+        if not self._panel_still_active():
+            return
         self.ui.render_header("🔧 معلومات النظام", "🔧")
         remaining = max(0, int(st.session_state.panel_expiry - time.time()))
         self.ui.render_metric(
@@ -400,8 +419,11 @@ class SecretAdminPanel:
                 except Exception as e:
                     st.error(f"❌ خطأ: {str(e)}")
 
+    @st.fragment
     def _render_database_tab(self):
         """تبويب قاعدة البيانات"""
+        if not self._panel_still_active():
+            return
         self.ui.render_header("🗃️ إدارة قاعدة البيانات", "🗃️")
 
         try:
@@ -425,7 +447,7 @@ class SecretAdminPanel:
 
             if not data.empty:
                 st.markdown("### 📊 البيانات")
-                st.dataframe(data.head(50), width="stretch")
+                st.dataframe(style_table_text(data.head(50)), width="stretch")
 
                 csv = data.to_csv(index=False).encode("utf-8")
                 st.download_button(
@@ -441,8 +463,11 @@ class SecretAdminPanel:
             logger.error(f"خطأ في عرض تبويب قاعدة البيانات: {e}", exc_info=True)
             st.error(f"❌ خطأ في عرض البيانات: {str(e)}")
 
+    @st.fragment
     def _render_telegram_tab(self):
         """تبويب تليجرام"""
+        if not self._panel_still_active():
+            return
         self.ui.render_header("📱 تنبيهات تليجرام", "📱")
 
         if not self.telegram_token or not self.telegram_chat_id:
@@ -462,8 +487,9 @@ class SecretAdminPanel:
 
         if st.button("🗑️ مسح كاش التنبيهات", width="stretch"):
             if self.alert_manager.clear_cache():
+                # نقرا الكاش من جديد عشان العدّاد تحت يتحدّث من غير rerun للصفحة كلها
+                self.alert_manager = AlertManager()
                 st.success("تم المسح بنجاح")
-                st.rerun()
 
         st.markdown("---")
 
@@ -566,8 +592,11 @@ class SecretAdminPanel:
             logger.error(f"خطأ في إرسال تليجرام: {str(e)}")
             return False
 
+    @st.fragment
     def _render_danger_tab(self):
         """تبويب منطقة الخطر"""
+        if not self._panel_still_active():
+            return
         self.ui.render_header("⚠️ العمليات الحساسة", "⚠️")
         st.warning("⚠️ هذا الإجراء لا يمكن التراجع عنه!")
 
@@ -576,7 +605,7 @@ class SecretAdminPanel:
             try:
                 self.db_manager.clear_all_data()
                 st.success("تم المسح بنجاح!")
-                st.rerun()
+                st.rerun(scope="fragment")
             except Exception as e:
                 st.error(f"❌ خطأ: {str(e)}")
 

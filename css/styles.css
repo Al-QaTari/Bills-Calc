@@ -632,7 +632,24 @@ div[data-testid="stVerticalBlock"] .card,div[data-testid="stHorizontalBlock"] .c
     margin: 5px;
     padding: 8px;
     background: #0f172a;
+    /* الخلفية غامقة في الوضعين، فالنص لازم يبقى فاتح دايمًا
+       (قبل كده كان بياخد لون نص الثيم: رمادي غامق على كحلي = مش مقروء) */
+    color: #f8fafc;
     border-radius: 5px;
+}
+.admin-metric strong {
+    color: #ffffff;
+}
+
+/*
+| إطار لرسم "تطور معدلات العائد" زي باقي الكروت.
+| بنستخدم box-shadow داخلي بدل border عشان أبعاد الرسم البياني ما تتغيرش.
+*/
+.st-key-yield_trend_card,
+.st-key-market_bar_card {
+    background: var(--surface-color);
+    border-radius: 18px;
+    box-shadow: inset 0 0 0 1.5px var(--surface-border), var(--shadow-sm);
 }
 
 /*
@@ -678,4 +695,24 @@ div[data-testid="stVerticalBlock"] .card,div[data-testid="stHorizontalBlock"] .c
 }
 .stApp [data-testid="stMarkdownContainer"] :is(b, strong) {
     font-weight: 800;
+}
+
+/*
+=============================================================================
+| 13. اختفاء رسائل الحالة لوحدها (auto dismiss)
+| - السكربت في utils.py بيضيف الكلاس ده بعد 15 ثانية.
+| - الرسائل اللي محتاجة تصرف (error) مبتتلمسش.
+| - بنقلّص الارتفاع بالتدريج عشان مفيش قفزة في الصفحة.
+=============================================================================
+*/
+[data-testid="stAlert"].bc-autohide {
+    opacity: 0 !important;
+    max-height: 0 !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+    overflow: hidden !important;
+    transition: opacity .35s ease, max-height .35s ease,
+                margin .35s ease, padding .35s ease, border-width .35s ease;
 }

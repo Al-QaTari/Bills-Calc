@@ -1,5 +1,6 @@
 import time
-from decimal import Decimal
+import pytest
+from fractions import Fraction
 from treasury_core.calculations import calculate_primary_yield, analyze_secondary_sale
 from treasury_core.models import PrimaryYieldInput, SecondarySaleInput
 
@@ -32,7 +33,13 @@ def test_primary_yield_performance():
         result = calculate_primary_yield(input_model)
 
         # التحقق من صحة النتائج الأساسية
-        assert result.purchase_price > 0
+        # سعر الشراء بمعادلة مستقلة (Fraction) بدل مجرد "أكبر من صفر"
+        expected_price = Fraction(str(test_case["face_value"])) / (
+            1 + Fraction(str(test_case["yield_rate"])) / 100 * test_case["tenor"] / 365
+        )
+        assert float(result.purchase_price) == pytest.approx(
+            float(expected_price), abs=0.01
+        )
         assert result.gross_return > 0
         assert result.net_return > 0
 
@@ -65,25 +72,19 @@ def test_calculation_precision():
         "net_return": 16962.72,  # بعد خصم الضريبة
     }
 
-    # نسبة التفاوت المقبولة (0.01%)
-    tolerance = Decimal("0.0001")
+    # التفاوت المسموح قرش واحد
 
     input_model = PrimaryYieldInput(**test_case)
     result = calculate_primary_yield(input_model)
 
-    # التحقق من النتائج بمراعاة نسبة التفاوت
-    assert abs(float(result.purchase_price) - expected["purchase_price"]) / expected[
-        "purchase_price"
-    ] <= float(tolerance)
-    assert abs(float(result.gross_return) - expected["gross_return"]) / expected[
-        "gross_return"
-    ] <= float(tolerance)
-    assert abs(float(result.tax_amount) - expected["tax_amount"]) / expected[
-        "tax_amount"
-    ] <= float(tolerance)
-    assert abs(float(result.net_return) - expected["net_return"]) / expected[
-        "net_return"
-    ] <= float(tolerance)
+    assert float(result.purchase_price) == pytest.approx(
+        expected["purchase_price"], abs=0.01
+    )
+    assert float(result.gross_return) == pytest.approx(
+        expected["gross_return"], abs=0.01
+    )
+    assert float(result.tax_amount) == pytest.approx(expected["tax_amount"], abs=0.01)
+    assert float(result.net_return) == pytest.approx(expected["net_return"], abs=0.01)
 
 
 def test_secondary_sale_edge_cases():
@@ -104,9 +105,9 @@ def test_secondary_sale_edge_cases():
 
     # التحقق من أن الحساب يعالج هذه الحالة بشكل صحيح
     # نزيد الحد المسموح لأن الفرق الصغير جدًا قد ينتج عنه ربح أكبر من المتوقع
-    assert (
-        abs(float(small_diff_result.gross_profit)) < 1500
-    )  # الربح/الخسارة يجب أن يكون معقولاً
+    # قيم مرجعية مستقلة (حساب كسري): سعر البيع 81382.3251 والربح 1338.4655
+    assert float(small_diff_result.sale_price) == pytest.approx(81382.3251, abs=0.01)
+    assert float(small_diff_result.gross_profit) == pytest.approx(1338.4655, abs=0.01)
 
     # حالة 2: فترة احتفاظ طويلة قريبة من تاريخ الاستحقاق
     near_maturity_case = SecondarySaleInput(
@@ -121,6 +122,5 @@ def test_secondary_sale_edge_cases():
     near_maturity_result = analyze_secondary_sale(near_maturity_case)
 
     # التحقق من أن القيمة تقترب من القيمة الاسمية
-    assert (
-        near_maturity_result.sale_price > 99900
-    )  # يجب أن تكون قريبة جدًا من القيمة الاسمية
+    # 100000 / (1 + 0.20 × 1/365) = 99945.2355
+    assert float(near_maturity_result.sale_price) == pytest.approx(99945.2355, abs=0.01)

@@ -1,5 +1,5 @@
 import pytest
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch
 import pandas as pd
 from db_manager import SQLiteDBManager
 from sqlalchemy.exc import OperationalError  # استيراد الخطأ الصحيح من SQLAlchemy
@@ -9,23 +9,30 @@ from sqlalchemy.exc import OperationalError  # استيراد الخطأ الص�
 
 def test_sql_injection_protection():
     """
-    اختبار الحماية من هجمات حقن SQL.
+    اختبار الحماية من حقن SQL: نخزّن نص حقن كقيمة عادية، والجدول لازم يفضل سليم
+    والنص يرجع زي ما هو بالظبط (يعني اتعامل معاه كبيانات مش كأمر).
     """
-    # إنشاء مدير قاعدة بيانات للاختبار
+    import constants as C
+    from sqlalchemy import text
+
+    payload = "x'); DROP TABLE " + C.TABLE_NAME + "; --"
     db_manager = SQLiteDBManager(":memory:")
+    df = pd.DataFrame(
+        {
+            C.DATE_COLUMN_NAME: [pd.to_datetime("2025-01-05")],
+            C.TENOR_COLUMN_NAME: [91],
+            C.YIELD_COLUMN_NAME: [25.0],
+            C.SESSION_DATE_COLUMN_NAME: [payload],
+        }
+    )
+    db_manager.save_data(df)
 
-    # محاكاة محرك SQLAlchemy بدلاً من الدالة القديمة
-    # الهدف هو التأكد من أن محاولة الاتصال قد تمت
-    with patch.object(db_manager.engine, "connect") as mock_connect:
-        # تجهيز المحاكاة
-        conn_mock = MagicMock()
-        mock_connect.return_value.__enter__.return_value = conn_mock
+    with db_manager.engine.connect() as conn:
+        count = conn.execute(text(f'SELECT COUNT(*) FROM "{C.TABLE_NAME}"')).scalar()
+    assert count == 1  # الجدول لسه موجود وفيه الصف
 
-        # تنفيذ أي استعلام باستخدام load_all_historical_data
-        db_manager.load_all_historical_data()
-
-        # التحقق من أن محاولة الاتصال تمت
-        assert mock_connect.called
+    stored = db_manager.load_all_historical_data()
+    assert stored[C.SESSION_DATE_COLUMN_NAME].tolist() == [payload]
 
 
 def test_input_validation():
@@ -75,45 +82,3 @@ def test_database_connection_error_recovery():
         # التحقق من أن الدالة تعافت وأعادت إطار بيانات فارغًا بدلاً من الانهيار
         assert isinstance(result, pd.DataFrame)
         assert result.empty
-
-
-@patch("os.path.exists")
-@patch("pandas.read_csv")
-def test_data_recovery_from_backup(mock_read_csv, mock_exists):
-    """
-    اختبار القدرة على استرجاع البيانات من نسخة احتياطية عند تلف قاعدة البيانات.
-    """
-    # هذا الاختبار لا يعتمد على قاعدة البيانات ويعمل كما هو
-    # محاكاة وجود ملف نسخة احتياطية
-    mock_exists.return_value = True
-
-    # تهيئة إطار بيانات وهمي للاختبار
-    mock_data = pd.DataFrame(
-        {
-            "date": ["2023-01-01", "2023-01-01", "2023-01-01"],
-            "tenor": [91, 182, 357],
-            "yield": [20.5, 21.0, 21.5],
-        }
-    )
-    mock_read_csv.return_value = mock_data
-
-    # محاكاة فشل قاعدة البيانات الرئيسية
-    with patch(
-        "db_manager.SQLiteDBManager.load_all_historical_data",
-        return_value=pd.DataFrame(),
-    ):
-        # إنشاء مدير استرجاع البيانات
-        class BackupRecoveryManager:
-            def recover_from_backup(self):
-                # استرجاع من النسخة الاحتياطية
-                if mock_exists.return_value:
-                    return mock_read_csv.return_value
-                return pd.DataFrame()
-
-        backup_manager = BackupRecoveryManager()
-        recovered_data = backup_manager.recover_from_backup()
-
-        # التحقق من استرجاع البيانات بنجاح
-        assert not recovered_data.empty
-        assert len(recovered_data) == 3
-        assert "yield" in recovered_data.columns

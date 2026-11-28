@@ -14,7 +14,7 @@ import market_compare as mc
 import constants as C
 from state_manager import StateManager
 from timeutil import cairo_now
-from utils import format_currency, prepare_arabic_text
+from utils import format_currency, prepare_arabic_text, style_table_text
 
 logger = logging.getLogger(__name__)
 
@@ -452,7 +452,9 @@ def _show_table(df: pd.DataFrame) -> None:
         )
         for c in df.columns
     }
-    st.dataframe(df, width="stretch", hide_index=True, column_config=cfg)
+    st.dataframe(
+        style_table_text(df), width="stretch", hide_index=True, column_config=cfg
+    )
 
 
 def _render_statement_confirmation(store, sel, r) -> None:
@@ -670,7 +672,7 @@ def render_portfolio() -> None:
         tl = pd.DataFrame(ledger.expected_timeline(r)).rename(
             columns={"date": "التاريخ", "item": "البند", "amount": "المبلغ"}
         )
-        st.dataframe(tl, width="stretch", hide_index=True)
+        st.dataframe(style_table_text(tl), width="stretch", hide_index=True)
         st.caption("التواريخ والمبالغ دي تقدير. اللي في كشف حسابك هو المرجع.")
 
     _render_statement_confirmation(store, sel, r)

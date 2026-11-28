@@ -1,325 +1,157 @@
 """
 Accuracy Verification Tests for Treasury Bills Calculator
 اختبارات التحقق من دقة حاسبة أذون الخزانة
+
+كل القيم المرجعية هنا محسوبة بشكل مستقل (حساب كسري Fraction بالمعادلة
+السعر = القيمة / (1 + العائد × الأيام / 365)) ومكتوبة كأرقام ثابتة، مش
+مأخوذة من نتيجة الكود نفسه. التفاوت المسموح 0.01 جنيه (قرش) بس.
 """
 
 import pytest
-from decimal import getcontext
 from treasury_core.calculations import calculate_primary_yield, analyze_secondary_sale
 from treasury_core.models import PrimaryYieldInput, SecondarySaleInput
 
-# Set high precision for calculations
-getcontext().prec = 100
+CENT = 0.01
+
+
+def _primary(face, y, tenor, tax):
+    return calculate_primary_yield(
+        PrimaryYieldInput(face_value=face, yield_rate=y, tenor=tenor, tax_rate=tax)
+    )
+
+
+def _secondary(face, oy, ot, held, sy, tax):
+    return analyze_secondary_sale(
+        SecondarySaleInput(
+            face_value=face,
+            original_yield=oy,
+            original_tenor=ot,
+            holding_days=held,
+            secondary_yield=sy,
+            tax_rate=tax,
+        )
+    )
+
+
+# (face, yield, tenor, tax) -> (purchase, gross, tax_amount, net)
+PRIMARY_REFERENCE = {
+    (100000.0, 25.0, 364, 20.0): (80043.8596, 19956.1404, 3991.2281, 15964.9123),
+    (100000.0, 1.0, 91, 15.0): (99751.3050, 248.6950, 37.3043, 211.3908),
+    (100000.0, 50.0, 364, 25.0): (66727.6051, 33272.3949, 8318.0987, 24954.2962),
+    (50000.0, 20.0, 91, 20.0): (47625.2610, 2374.7390, 474.9478, 1899.7912),
+    (200000.0, 30.0, 364, 15.0): (153943.4838, 46056.5162, 6908.4774, 39148.0388),
+    (100000.0, 25.0, 182, 0.0): (88915.9562, 11084.0438, 0.0, 11084.0438),
+    (100000.0, 25.0, 182, 100.0): (88915.9562, 11084.0438, 11084.0438, 0.0),
+    (123456.789, 22.345, 273, 18.567): (
+        105778.2448,
+        17678.5442,
+        3282.3753,
+        14396.1689,
+    ),
+}
 
 
 class TestPrimaryYieldAccuracy:
-    """اختبارات دقة حاسبة العائد الأساسي"""
+    """اختبارات دقة حاسبة العائد الأساسي (قيم مرجعية مستقلة)"""
 
-    def test_basic_calculation_accuracy(self):
-        """اختبار دقة الحساب الأساسي"""
-        inputs = PrimaryYieldInput(
-            face_value=100000.0, yield_rate=25.0, tenor=364, tax_rate=20.0
-        )
+    @pytest.mark.parametrize("case", list(PRIMARY_REFERENCE))
+    def test_reference_values_to_the_cent(self, case):
+        face, y, tenor, tax = case
+        purchase, gross, tax_amount, net = PRIMARY_REFERENCE[case]
+        r = _primary(face, y, tenor, tax)
+        assert r.purchase_price == pytest.approx(purchase, abs=CENT)
+        assert r.gross_return == pytest.approx(gross, abs=CENT)
+        assert r.tax_amount == pytest.approx(tax_amount, abs=CENT)
+        assert r.net_return == pytest.approx(net, abs=CENT)
+        assert r.total_payout == pytest.approx(face, abs=CENT)
 
-        result = calculate_primary_yield(inputs)
+    def test_real_profit_percentage_reference(self):
+        # 15964.9123 / 80043.8596 = 19.9452 %
+        r = _primary(100000.0, 25.0, 364, 20.0)
+        assert r.real_profit_percentage == pytest.approx(19.9452, abs=0.0001)
 
-        # التحقق من العلاقات الرياضية الأساسية
-        assert result.purchase_price + result.gross_return == pytest.approx(
-            100000.0, rel=1e-10
-        )
-        assert result.net_return == pytest.approx(
-            result.gross_return - result.tax_amount, rel=1e-10
-        )
-        assert result.tax_amount == pytest.approx(result.gross_return * 0.20, rel=1e-10)
-        assert result.total_payout == pytest.approx(100000.0, rel=1e-10)
-
-        # التحقق من نسبة الربح الحقيقية
-        expected_profit_percentage = (result.net_return / result.purchase_price) * 100
-        assert result.real_profit_percentage == pytest.approx(
-            expected_profit_percentage, rel=1e-10
-        )
-
-    def test_edge_cases_accuracy(self):
-        """اختبار دقة الحالات الحدية"""
-        test_cases = [
-            # عائد منخفض جداً
-            {"face_value": 100000.0, "yield_rate": 1.0, "tenor": 91, "tax_rate": 15.0},
-            # عائد مرتفع جداً
-            {
-                "face_value": 100000.0,
-                "yield_rate": 50.0,
-                "tenor": 364,
-                "tax_rate": 25.0,
-            },
-            # أجل قصير
-            {"face_value": 50000.0, "yield_rate": 20.0, "tenor": 91, "tax_rate": 20.0},
-            # أجل طويل
-            {
-                "face_value": 200000.0,
-                "yield_rate": 30.0,
-                "tenor": 364,
-                "tax_rate": 15.0,
-            },
-            # ضريبة صفرية
-            {"face_value": 100000.0, "yield_rate": 25.0, "tenor": 182, "tax_rate": 0.0},
-            # ضريبة كاملة
-            {
-                "face_value": 100000.0,
-                "yield_rate": 25.0,
-                "tenor": 182,
-                "tax_rate": 100.0,
-            },
-        ]
-
-        for case in test_cases:
-            inputs = PrimaryYieldInput(**case)
-            result = calculate_primary_yield(inputs)
-
-            # التحقق من صحة النتائج
-            assert result.purchase_price > 0
-            assert result.gross_return >= 0
-            assert result.tax_amount >= 0
-            assert (
-                result.net_return >= 0
-                if case["tax_rate"] < 100
-                else result.net_return == 0
+    def test_invariants_hold_across_cases(self):
+        """علاقات لازم تتحقق دايماً (دي فحوص اتساق، مش قيم مرجعية)."""
+        for face, y, tenor, tax in PRIMARY_REFERENCE:
+            r = _primary(face, y, tenor, tax)
+            assert r.purchase_price + r.gross_return == pytest.approx(face, abs=1e-6)
+            assert r.net_return == pytest.approx(
+                r.gross_return - r.tax_amount, abs=1e-6
             )
-            assert result.total_payout == case["face_value"]
-
-    def test_precision_accuracy(self):
-        """اختبار دقة الحسابات العشرية"""
-        # استخدام قيم دقيقة جداً
-        inputs = PrimaryYieldInput(
-            face_value=123456.789, yield_rate=22.345, tenor=273, tax_rate=18.567
-        )
-
-        result = calculate_primary_yield(inputs)
-
-        # التحقق من عدم فقدان الدقة
-        assert result.purchase_price + result.gross_return == pytest.approx(
-            123456.789, rel=1e-15
-        )
-        assert result.net_return == pytest.approx(
-            result.gross_return - result.tax_amount, rel=1e-15
-        )
-
-    def test_reference_cases_accuracy(self):
-        """اختبار دقة الحالات المرجعية المعروفة"""
-        # حالة مرجعية معروفة النتائج
-        inputs = PrimaryYieldInput(
-            face_value=100000.0, yield_rate=25.0, tenor=364, tax_rate=20.0
-        )
-
-        result = calculate_primary_yield(inputs)
-
-        # النتائج المتوقعة (محسوبة يدوياً)
-        # سعر الشراء = 100000 / (1 + 25/100 * 364/365) = 80043.86
-        expected_purchase_price = 80043.86  # محسوب بدقة
-        expected_gross_return = 19956.14
-        expected_tax_amount = 3991.23
-        expected_net_return = 15964.91
-
-        # التحقق من النتائج مع نسبة تفاوت صغيرة جداً
-        assert (
-            abs(result.purchase_price - expected_purchase_price)
-            / expected_purchase_price
-            < 0.01
-        )
-        assert (
-            abs(result.gross_return - expected_gross_return) / expected_gross_return
-            < 0.01
-        )
-        assert abs(result.tax_amount - expected_tax_amount) / expected_tax_amount < 0.01
-        assert abs(result.net_return - expected_net_return) / expected_net_return < 0.01
+            assert r.total_payout == face
 
 
 class TestSecondarySaleAccuracy:
-    """اختبارات دقة حاسبة البيع الثانوي"""
+    """اختبارات دقة حاسبة البيع الثانوي (قيم مرجعية مستقلة)"""
 
-    def test_profit_scenario_accuracy(self):
-        """اختبار دقة حساب الربح في البيع الثانوي"""
-        inputs = SecondarySaleInput(
-            face_value=100000.0,
-            original_yield=25.0,
-            original_tenor=364,
-            holding_days=180,
-            secondary_yield=20.0,  # عائد أقل = سعر أعلى
-            tax_rate=20.0,
-        )
+    # (held, secondary_yield, tax) -> (sale, gross, tax_amount, net, period_yield)
+    # الأصل: 100000 بعائد 25% لأجل 364 يوم، سعر الشراء 80043.8596
+    CASES = {
+        (180, 20.0, 20.0): (90841.2145, 10797.3549, 2159.4710, 8637.8839, 10.7914),
+        (180, 50.0, 20.0): (79868.7090, -175.1507, 0.0, -175.1507, -0.2188),
+        (180, 60.0, 20.0): (76777.4506, -3266.4091, 0.0, -3266.4091, -4.0808),
+        (180, 20.0, 0.0): (90841.2145, 10797.3549, 0.0, 10797.3549, 13.4893),
+        (1, 15.0, 20.0): (87018.7150, 6974.8553, 1394.9711, 5579.8843, 6.9710),
+        (363, 25.0, 20.0): (99931.5537, 19887.6941, 3977.5388, 15910.1553, 19.8768),
+        (180, 1.0, 20.0): (99498.4189, 19454.5593, 3890.9119, 15563.6474, 19.4439),
+        (180, 25.0, 20.0): (88807.7859, 8763.9262, 1752.7852, 7011.1410, 8.7591),
+    }
 
-        result = analyze_secondary_sale(inputs)
+    @pytest.mark.parametrize("case", list(CASES))
+    def test_reference_values_to_the_cent(self, case):
+        held, sy, tax = case
+        sale, gross, tax_amount, net, _ = self.CASES[case]
+        r = _secondary(100000.0, 25.0, 364, held, sy, tax)
+        assert r.original_purchase_price == pytest.approx(80043.8596, abs=CENT)
+        assert r.sale_price == pytest.approx(sale, abs=CENT)
+        assert r.gross_profit == pytest.approx(gross, abs=CENT)
+        assert r.tax_amount == pytest.approx(tax_amount, abs=CENT)
+        assert r.net_profit == pytest.approx(net, abs=CENT)
 
-        # التحقق من صحة النتائج
-        assert result.sale_price > result.original_purchase_price
-        assert result.gross_profit > 0
-        assert result.tax_amount > 0
-        assert result.net_profit == pytest.approx(
-            result.gross_profit - result.tax_amount, rel=1e-10
-        )
-        assert result.period_yield > 0
+    @pytest.mark.parametrize("case", list(CASES))
+    def test_period_yield_is_a_period_return_not_annualised(self, case):
+        """عائد الفترة = صافي الربح ÷ سعر الشراء × 100 (من غير تحويل لسنوي)."""
+        held, sy, tax = case
+        expected = self.CASES[case][4]
+        r = _secondary(100000.0, 25.0, 364, held, sy, tax)
+        assert r.period_yield == pytest.approx(expected, abs=0.0001)
 
-    def test_loss_scenario_accuracy(self):
-        """اختبار دقة حساب الخسارة في البيع الثانوي"""
-        # استخدام عائد ثانوي أعلى بكثير لضمان الخسارة
-        inputs = SecondarySaleInput(
-            face_value=100000.0,
-            original_yield=25.0,
-            original_tenor=364,
-            holding_days=180,
-            secondary_yield=50.0,  # عائد أعلى بكثير = سعر أقل
-            tax_rate=20.0,
-        )
+    def test_secondary_with_non_default_basis_values(self):
+        """حالة مرجعية بقيم مش مستديرة: 1 مليون، 26.165%، 357 يوم، محتفظ 100، ثانوي 25%."""
+        r = _secondary(1_000_000.0, 26.165, 357, 100, 25.0, 20.0)
+        assert r.original_purchase_price == pytest.approx(796232.0988, abs=CENT)
+        assert r.sale_price == pytest.approx(850320.3262, abs=CENT)
+        assert r.gross_profit == pytest.approx(54088.2273, abs=CENT)
+        assert r.tax_amount == pytest.approx(10817.6455, abs=CENT)
+        assert r.net_profit == pytest.approx(43270.5819, abs=CENT)
 
-        result = analyze_secondary_sale(inputs)
+    def test_loss_has_no_tax(self):
+        r = _secondary(100000.0, 25.0, 364, 180, 50.0, 20.0)
+        assert r.tax_amount == 0
+        assert r.net_profit == r.gross_profit < 0
 
-        # التحقق من صحة النتائج
-        assert result.sale_price < result.original_purchase_price
-        assert result.gross_profit < 0
-        assert result.tax_amount == 0  # لا ضريبة على الخسارة
-        assert result.net_profit == result.gross_profit
-        assert result.period_yield < 0
-
-    def test_edge_cases_secondary_accuracy(self):
-        """اختبار دقة الحالات الحدية للبيع الثانوي"""
-        test_cases = [
-            # بيع مبكر جداً
-            {"holding_days": 1, "secondary_yield": 15.0},
-            # بيع قبل يوم واحد
-            {"holding_days": 363, "secondary_yield": 25.0},
-            # عائد ثانوي منخفض جداً
-            {"holding_days": 180, "secondary_yield": 1.0},
-            # عائد ثانوي مرتفع جداً
-            {"holding_days": 180, "secondary_yield": 50.0},
-        ]
-
-        base_input = {
-            "face_value": 100000.0,
-            "original_yield": 25.0,
-            "original_tenor": 364,
-            "tax_rate": 20.0,
-        }
-
-        for case in test_cases:
-            inputs = SecondarySaleInput(**{**base_input, **case})
-            result = analyze_secondary_sale(inputs)
-
-            # التحقق من صحة النتائج
-            assert result.original_purchase_price > 0
-            assert result.sale_price > 0
-            assert result.tax_amount >= 0
-            assert result.net_profit == pytest.approx(
-                result.gross_profit - result.tax_amount, rel=1e-10
-            )
-
-    def test_tax_calculation_accuracy(self):
-        """اختبار دقة حساب الضريبة في البيع الثانوي"""
-        # حالة بدون ضريبة (خسارة)
-        inputs = SecondarySaleInput(
-            face_value=100000.0,
-            original_yield=25.0,
-            original_tenor=364,
-            holding_days=180,
-            secondary_yield=60.0,  # عائد أعلى بكثير لضمان الخسارة
-            tax_rate=20.0,
-        )
-        result = analyze_secondary_sale(inputs)
-        assert result.tax_amount == 0
-
-        # حالة بضريبة صفرية
-        inputs = SecondarySaleInput(
-            face_value=100000.0,
-            original_yield=25.0,
-            original_tenor=364,
-            holding_days=180,
-            secondary_yield=20.0,
-            tax_rate=0.0,
-        )
-        result = analyze_secondary_sale(inputs)
-        assert result.tax_amount == 0
-        assert result.net_profit == result.gross_profit
-
-    def test_period_yield_accuracy(self):
-        """اختبار دقة حساب عائد الفترة"""
-        inputs = SecondarySaleInput(
-            face_value=100000.0,
-            original_yield=25.0,
-            original_tenor=364,
-            holding_days=180,
-            secondary_yield=20.0,
-            tax_rate=20.0,
-        )
-
-        result = analyze_secondary_sale(inputs)
-
-        # حساب عائد الفترة يدوياً للتحقق
-        expected_period_yield = (
-            result.net_profit / result.original_purchase_price
-        ) * 100
-        assert result.period_yield == pytest.approx(expected_period_yield, rel=1e-10)
+    def test_zero_tax_rate_means_net_equals_gross(self):
+        r = _secondary(100000.0, 25.0, 364, 180, 20.0, 0.0)
+        assert r.tax_amount == 0
+        assert r.net_profit == r.gross_profit
 
 
 class TestMathematicalConsistency:
-    """اختبارات اتساق الحسابات الرياضية"""
+    """اتساق بين الحاسبتين (فحوص invariants، مش قيم مرجعية)"""
 
-    def test_formula_consistency(self):
-        """اختبار اتساق المعادلات الرياضية"""
-        # اختبار معادلة سعر الشراء
-        face_value = 100000.0
-        yield_rate = 25.0
-        tenor = 364
-
-        # الحساب اليدوي
-        manual_denominator = 1 + (yield_rate / 100 * tenor / 365)
-        manual_purchase_price = face_value / manual_denominator
-
-        # الحساب بواسطة التطبيق
-        inputs = PrimaryYieldInput(
-            face_value=face_value, yield_rate=yield_rate, tenor=tenor, tax_rate=20.0
+    def test_secondary_at_same_yield_keeps_original_purchase_price(self):
+        primary = _primary(100000.0, 25.0, 364, 20.0)
+        secondary = _secondary(100000.0, 25.0, 364, 180, 25.0, 20.0)
+        assert secondary.original_purchase_price == pytest.approx(
+            primary.purchase_price, abs=1e-9
         )
-        result = calculate_primary_yield(inputs)
+        # والقيمة المرجعية المستقلة نفسها
+        assert primary.purchase_price == pytest.approx(80043.8596, abs=CENT)
 
-        # التحقق من تطابق النتائج
-        assert result.purchase_price == pytest.approx(manual_purchase_price, rel=1e-10)
-
-    def test_round_trip_consistency(self):
-        """اختبار اتساق الحسابات ذهاباً وإياباً"""
-        # حساب العائد الأساسي
-        primary_inputs = PrimaryYieldInput(
-            face_value=100000.0, yield_rate=25.0, tenor=364, tax_rate=20.0
-        )
-        primary_result = calculate_primary_yield(primary_inputs)
-
-        # استخدام النتائج في البيع الثانوي
-        secondary_inputs = SecondarySaleInput(
-            face_value=100000.0,
-            original_yield=25.0,
-            original_tenor=364,
-            holding_days=180,
-            secondary_yield=25.0,  # نفس العائد
-            tax_rate=20.0,
-        )
-        secondary_result = analyze_secondary_sale(secondary_inputs)
-
-        # التحقق من الاتساق - يجب أن يكون سعر الشراء الأصلي متطابق
-        assert secondary_result.original_purchase_price == pytest.approx(
-            primary_result.purchase_price, rel=1e-10
-        )
-
-    def test_decimal_precision_consistency(self):
-        """اختبار اتساق الدقة العشرية"""
-        # اختبار مع قيم دقيقة جداً
-        inputs = PrimaryYieldInput(
-            face_value=123456.789012345,
-            yield_rate=22.345678901,
-            tenor=273,
-            tax_rate=18.567890123,
-        )
-
-        result = calculate_primary_yield(inputs)
-
-        # التحقق من عدم فقدان الدقة في العمليات المتسلسلة
-        calculated_total = result.purchase_price + result.gross_return
-        assert calculated_total == pytest.approx(123456.789012345, rel=1e-15)
+    def test_holding_whole_tenor_is_rejected(self):
+        # الاحتفاظ لحد آخر يوم مش بيع ثانوي: لازم أقل من الأجل
+        with pytest.raises(ValueError):
+            _secondary(100000.0, 25.0, 364, 364, 25.0, 20.0)
 
 
 if __name__ == "__main__":
