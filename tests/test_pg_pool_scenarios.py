@@ -154,15 +154,12 @@ def test_server_restart_is_survived(pm, pg):
     df, _ = db.load_latest_data()
     assert df.empty  # graceful, no exception
     pgserver.get_server(d)
-    try:
-        for _ in range(20):
-            df, _ = db.load_latest_data()
-            if not df.empty:
-                break
-            time.sleep(0.5)
-        assert len(df) == 4
-    finally:
-        pass
+    for _ in range(20):
+        df, _ = db.load_latest_data()
+        if not df.empty:
+            break
+        time.sleep(0.5)
+    assert len(df) == 4
 
 
 def test_unreachable_server_at_startup_raises_and_app_falls_back(
@@ -222,7 +219,8 @@ def test_failed_transaction_returns_connection_to_pool(pm):
             with db.engine.connect() as c:
                 c.execute(text("select * from table_that_does_not_exist"))
     assert db.engine.pool.checkedout() == 0
-    assert not db.load_latest_data()[0].empty or True
+    df, _ = db.load_latest_data()  # الدالة لسه شغالة بعد الأخطاء (من غير استثناء)
+    assert df is not None
     with db.engine.connect() as c:
         assert c.execute(text("select 1")).scalar() == 1
 

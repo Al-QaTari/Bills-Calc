@@ -3,7 +3,7 @@ import streamlit as st
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
-from utils import prepare_arabic_text
+from utils import prepare_arabic_text, style_table_text
 from state_manager import StateManager
 import constants as C
 import market_compare as mc
@@ -183,7 +183,9 @@ def render_historical_data_view():
         legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
     )
 
-    st.plotly_chart(fig, width="stretch", config={"displayModeBar": True})
+    # الحاوية بكى معروف عشان CSS يدّيها إطار زي باقي الكروت (من غير ما نغيّر مقاس الرسم)
+    with st.container(key="yield_trend_card"):
+        st.plotly_chart(fig, width="stretch", config={"displayModeBar": True})
 
     st.markdown("<hr class='content-divider-hr'>", unsafe_allow_html=True)
     render_market_insights(df, filtered_df)
@@ -278,11 +280,13 @@ def render_market_insights(df: pd.DataFrame, filtered_df: pd.DataFrame) -> None:
                     "لو دخلت على «محفظتي» بكلمة المرور، هتظهر هنا أذونك على الرسم."
                 )
             fig.update_yaxes(title_text="العائد (%)", rangemode="tozero")
-            st.plotly_chart(
-                _plain_layout(fig, "آخر عائد لكل أجل"),
-                width="stretch",
-                config={"displayModeBar": False},
-            )
+            # نفس إطار الكروت زي رسم تطور العائد (من غير تغيير في مقاس الرسم)
+            with st.container(key="market_bar_card"):
+                st.plotly_chart(
+                    _plain_layout(fig, "آخر عائد لكل أجل"),
+                    width="stretch",
+                    config={"displayModeBar": False},
+                )
 
         st.markdown("<hr class='content-divider-hr'>", unsafe_allow_html=True)
         st.markdown(
@@ -304,7 +308,12 @@ def render_market_insights(df: pd.DataFrame, filtered_df: pd.DataFrame) -> None:
             cfg = {
                 c: st.column_config.Column(alignment="center") for c in table.columns
             }
-            st.dataframe(table, width="stretch", hide_index=True, column_config=cfg)
+            st.dataframe(
+                style_table_text(table),
+                width="stretch",
+                hide_index=True,
+                column_config=cfg,
+            )
             st.caption(
                 "المتوسط هو العائد المعتاد في الفترة، والأقل والأعلى هما أضيق وأوسع عائد "
                 "نزل فيها، وآخر عائد هو أحدث عطاء."

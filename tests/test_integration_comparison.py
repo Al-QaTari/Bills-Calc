@@ -1,4 +1,5 @@
 import pandas as pd
+import pytest
 from decimal import Decimal
 from treasury_core.calculations import calculate_primary_yield, analyze_secondary_sale
 from treasury_core.models import PrimaryYieldInput
@@ -8,22 +9,23 @@ from state_manager import StateManager
 
 # اختبارات المقارنة والتكامل
 
-# بيانات اختبار مرجعية (يمكن استبدالها ببيانات رسمية من البنك المركزي المصري)
+# بيانات اختبار مرجعية محسوبة بشكل مستقل: السعر = القيمة / (1 + العائد × الأيام / 365)
+# والصافي = (القيمة - السعر) × (1 - الضريبة). التفاوت المسموح قرش واحد (0.01).
 REFERENCE_DATA = [
     {
         "face_value": 100000.0,
         "yield_rate": 25.0,
         "tenor": 364,
         "tax_rate": 15.0,
-        "expected_purchase_price": 80000.0,
-        "expected_net_return": 17000.0,
+        "expected_purchase_price": 80043.86,
+        "expected_net_return": 16962.72,
     },
     {
         "face_value": 100000.0,
         "yield_rate": 20.0,
         "tenor": 182,
         "tax_rate": 15.0,
-        "expected_purchase_price": 90090.0,
+        "expected_purchase_price": 90931.74,
         "expected_net_return": 7708.02,
     },
 ]
@@ -46,24 +48,13 @@ def test_calculation_against_reference():
         input_model = PrimaryYieldInput(**input_data)
         result = calculate_primary_yield(input_model)
 
-        # التحقق من النتائج مع مراعاة نسبة تفاوت 1%
-        tolerance = 0.01
-
-        # التحقق من سعر الشراء
-        actual_purchase_price = float(result.purchase_price)
-        expected_purchase_price = float(ref_case["expected_purchase_price"])
-        assert (
-            abs(actual_purchase_price - expected_purchase_price)
-            <= expected_purchase_price * tolerance
-        ), f"سعر الشراء {actual_purchase_price} لا يتطابق مع القيمة المتوقعة {expected_purchase_price} ضمن نسبة التفاوت {tolerance}"
-
-        # التحقق من صافي العائد
-        actual_net_return = float(result.net_return)
-        expected_net_return = float(ref_case["expected_net_return"])
-        assert (
-            abs(actual_net_return - expected_net_return)
-            <= expected_net_return * tolerance
-        ), f"صافي العائد {actual_net_return} لا يتطابق مع القيمة المتوقعة {expected_net_return} ضمن نسبة التفاوت {tolerance}"
+        # التفاوت المسموح قرش واحد
+        assert float(result.purchase_price) == pytest.approx(
+            ref_case["expected_purchase_price"], abs=0.01
+        )
+        assert float(result.net_return) == pytest.approx(
+            ref_case["expected_net_return"], abs=0.01
+        )
 
 
 def test_end_to_end_calculation_flow():
@@ -85,8 +76,8 @@ def test_end_to_end_calculation_flow():
 
     # 2. حساب العائد الأساسي
     primary_result = calculate_primary_yield(input_model)
-    assert primary_result.purchase_price > 0
-    assert primary_result.net_return > 0
+    assert float(primary_result.purchase_price) == pytest.approx(89912.5508, abs=0.01)
+    assert float(primary_result.net_return) == pytest.approx(8574.3318, abs=0.01)
 
     # 3. استخدام نتائج الحساب الأساسي في حاسبة البيع الثانوي
     secondary_input_data = {
@@ -104,8 +95,9 @@ def test_end_to_end_calculation_flow():
     secondary_result = analyze_secondary_sale(secondary_input)
 
     # 4. التحقق من اتساق النتائج - يجب أن يكون هناك ربح عند انخفاض العائد
-    assert secondary_result.gross_profit > 0
-    assert secondary_result.net_profit > 0
+    assert float(secondary_result.sale_price) == pytest.approx(91958.0772, abs=0.01)
+    assert float(secondary_result.gross_profit) == pytest.approx(2045.5264, abs=0.01)
+    assert float(secondary_result.net_profit) == pytest.approx(1738.6974, abs=0.01)
 
 
 def test_data_flow_integration():
@@ -139,6 +131,12 @@ def test_data_flow_integration():
 
     # التحقق من صحة عملية الترشيح - وجود جميع الآجال
     assert set(df_data["tenor"]) == set([91, 182, 273, 357])
+    assert dict(zip(df_data["tenor"], df_data["yield"])) == {
+        91: 20.5,
+        182: 21.0,
+        273: 21.5,
+        357: 22.0,
+    }
 
 
 def test_state_consistency():

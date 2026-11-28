@@ -114,24 +114,23 @@ class TestArgon2Security:
         assert ph.verify(hash2, password) is True
         assert ph.verify(hash3, password) is True
 
-    def test_argon2_brute_force_resistance(self):
-        """Test that Argon2 is resistant to brute force attacks"""
-        ph = PasswordHasher()
-        password = "weak_password"
+    def test_argon2_parameters_resist_brute_force(self):
+        """
+        مقاومة التخمين بتتحدد بمعاملات الـ hasher مش بوقت التنفيذ (الوقت بيختلف من جهاز
+        لجهاز وبيخلي الاختبار يفشل عشوائي). بنتأكد إن التطبيق بيستخدم argon2id
+        بمعاملات مش أقل من الحد الأدنى الموصى به من OWASP (ذاكرة 19 MiB، مرور مرتين).
+        """
+        panel = SecretAdminPanel(data_store=MagicMock())
+        ph = panel.auth.ph
+        assert ph.type.name == "ID"
+        assert ph.memory_cost >= 19456
+        assert ph.time_cost >= 2
+        assert ph.parallelism >= 1
+        assert ph.salt_len >= 16
 
-        # Hash with default settings (should be slow enough)
-        hashed = ph.hash(password)
-
-        # Verify it takes reasonable time to verify
-        import time
-
-        start_time = time.time()
-        result = ph.verify(hashed, password)
-        end_time = time.time()
-
-        assert result is True
-        # Verification should take at least 10ms (but not too long)
-        assert 0.01 <= (end_time - start_time) <= 1.0
+        hashed = ph.hash("weak_password")
+        assert hashed.startswith("$argon2id$")
+        assert not ph.check_needs_rehash(hashed)
 
     def test_invalid_hash_handling(self):
         """Test handling of invalid or corrupted hashes"""
