@@ -8,7 +8,6 @@ import pytz
 from timeutil import cairo_now
 from sqlalchemy import create_engine, text
 import sys
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from treasury_core.ports import HistoricalDataStore
@@ -32,7 +31,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-# ✅ تم التعديل هنا: استخدام مسار مطلق بناءً على موقع الملف
+# استخدام مسار مطلق بناءً على موقع الملف
 PROJECT_ROOT = Path(__file__).resolve().parent
 DATA_DIR = PROJECT_ROOT / "data"
 
@@ -44,7 +43,7 @@ class SQLiteDBManager(HistoricalDataStore):
     def __init__(self, db_filename: str = C.DB_FILENAME):
         self.db_filename = db_filename
 
-        # ✅ تم التعديل هنا: فحص إذا كان اسم الملف هو ':memory:'
+        # فحص إذا كان اسم الملف هو ':memory:'
         if db_filename == ":memory:":
             self.db_path = db_filename
         else:
@@ -168,8 +167,8 @@ class SQLiteDBManager(HistoricalDataStore):
                 records = df_to_save.to_dict("records")
                 conn.execute(
                     text(f"""
-                        INSERT INTO \"{C.TABLE_NAME}\" 
-                        (\"{C.TENOR_COLUMN_NAME}\", \"{C.YIELD_COLUMN_NAME}\", 
+                        INSERT INTO \"{C.TABLE_NAME}\"
+                        (\"{C.TENOR_COLUMN_NAME}\", \"{C.YIELD_COLUMN_NAME}\",
                          \"{C.SESSION_DATE_COLUMN_NAME}\", \"{C.DATE_COLUMN_NAME}\")
                         VALUES (:tenor, :yield, :session_date, :scrape_date)
                         """),
@@ -186,9 +185,9 @@ class SQLiteDBManager(HistoricalDataStore):
         try:
             # الآجال الحالية تُستنتج من البيانات نفسها (أحدث جلسة لكل أجل بعد توحيده)
             query = f"""
-                SELECT 
-                    t."{C.TENOR_COLUMN_NAME}", 
-                    t."{C.YIELD_COLUMN_NAME}", 
+                SELECT
+                    t."{C.TENOR_COLUMN_NAME}",
+                    t."{C.YIELD_COLUMN_NAME}",
                     t."{C.SESSION_DATE_COLUMN_NAME}",
                     (SELECT MAX("{C.DATE_COLUMN_NAME}") FROM "{C.TABLE_NAME}") as max_scrape_date
                 FROM "{C.TABLE_NAME}" t
@@ -360,8 +359,8 @@ class SQLiteDBManager(HistoricalDataStore):
                 query = text(f"""
                     SELECT "{C.SESSION_DATE_COLUMN_NAME}"
                     FROM "{C.TABLE_NAME}"
-                    ORDER BY 
-                        strftime('%Y-%m-%d', 
+                    ORDER BY
+                        strftime('%Y-%m-%d',
                             SUBSTR("{C.SESSION_DATE_COLUMN_NAME}", 7, 4) || '-' ||
                             SUBSTR("{C.SESSION_DATE_COLUMN_NAME}", 4, 2) || '-' ||
                             SUBSTR("{C.SESSION_DATE_COLUMN_NAME}", 1, 2)
@@ -372,24 +371,6 @@ class SQLiteDBManager(HistoricalDataStore):
                 return result[0] if result else None
         except Exception as e:
             logger.error(f"Failed to get latest session date: {e}", exc_info=True)
-            return None
-
-    def get_data_hash_for_date(self, session_date: str) -> Optional[str]:
-        try:
-            with self.engine.connect() as conn:
-                query = text(f"""
-                    SELECT 
-                        HEX(MD5(GROUP_CONCAT(
-                            {C.TENOR_COLUMN_NAME} || {C.YIELD_COLUMN_NAME}, 
-                            '' ORDER BY {C.TENOR_COLUMN_NAME}
-                        ))) as data_hash
-                    FROM {C.TABLE_NAME}
-                    WHERE {C.SESSION_DATE_COLUMN_NAME} = :session_date
-                    """)
-                result = conn.execute(query, {"session_date": session_date}).fetchone()
-                return result[0] if result else None
-        except Exception as e:
-            logger.error(f"فشل في حساب تجزئة البيانات: {str(e)}", exc_info=True)
             return None
 
     def detect_data_gaps(self) -> List[Dict[str, Any]]:
@@ -475,7 +456,7 @@ class SQLiteDBManager(HistoricalDataStore):
 
             with self.engine.connect() as conn:
                 query = text(f"""
-                    SELECT COUNT(DISTINCT "{C.SESSION_DATE_COLUMN_NAME}") 
+                    SELECT COUNT(DISTINCT "{C.SESSION_DATE_COLUMN_NAME}")
                     FROM "{C.TABLE_NAME}"
                     WHERE "{C.SESSION_DATE_COLUMN_NAME}" = :today_ddmmyyyy
                     """)
@@ -487,29 +468,6 @@ class SQLiteDBManager(HistoricalDataStore):
             logger.error(f"فشل في حساب عدد التحديثات اليومية: {str(e)}", exc_info=True)
             return 0
 
-    def clean_old_records(self, cutoff_date_str: str) -> int:
-        try:
-            with self.engine.begin() as conn:
-                query = text(
-                    f'DELETE FROM "{C.TABLE_NAME}" WHERE "{C.DATE_COLUMN_NAME}" < :cutoff_date'
-                )
-                result = conn.execute(query, {"cutoff_date": cutoff_date_str})
-                deleted_rows = result.rowcount
-                logger.info(f"🗑️ تم حذف {deleted_rows} سجل أقدم من {cutoff_date_str}.")
-                return deleted_rows
-        except Exception as e:
-            logger.error(f"❌ فشل في حذف السجلات القديمة: {str(e)}", exc_info=True)
-            raise
-
-    def vacuum_database(self):
-        try:
-            with self.engine.connect() as conn:
-                conn.execute(text("VACUUM"))
-                conn.execute(text("ANALYZE"))
-            logger.info("✅ تم تنفيذ VACUUM وANALYZE بنجاح")
-        except Exception as e:
-            logger.error(f"فشل في تنفيذ VACUUM: {str(e)}", exc_info=True)
-
     def clear_all_data(self) -> None:
         try:
             with self.engine.begin() as conn:
@@ -519,30 +477,13 @@ class SQLiteDBManager(HistoricalDataStore):
             logger.error(f"❌ فشل في مسح البيانات من SQLite: {str(e)}", exc_info=True)
             raise
 
-    def _run_query_in_background(self, query: str, params: dict = None) -> pd.DataFrame:
-        def query_worker():
-            try:
-                with self.engine.connect() as conn:
-                    return pd.read_sql_query(text(query), conn, params=params)
-            except Exception as e:
-                logger.error(f"فشل في تنفيذ الاستعلام في الخلفية: {e}", exc_info=True)
-                return pd.DataFrame()
-
-        with ThreadPoolExecutor() as executor:
-            future = executor.submit(query_worker)
-            try:
-                return future.result(timeout=30)
-            except TimeoutError:
-                logger.error("⏰ تجاوز الوقت المسموح للاستعلام")
-                return pd.DataFrame()
-
 
 @st.cache_resource
 def get_db_manager(
     db_filename: str = C.DB_FILENAME,
-) -> Tuple[HistoricalDataStore, str]:  # ✅ تم تغيير نوع الإرجاع
+) -> Tuple[HistoricalDataStore, str]:
     """
-    ✅ تم التعديل: اختيار مدير قاعدة البيانات وإرجاع اسمه.
+    اختيار مدير قاعدة البيانات وإرجاع اسمه.
     """
     # 1. محاولة تهيئة PostgreSQL
     if PostgresDBManager and os.environ.get("POSTGRES_URI"):

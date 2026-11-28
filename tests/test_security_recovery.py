@@ -14,7 +14,7 @@ def test_sql_injection_protection():
     # إنشاء مدير قاعدة بيانات للاختبار
     db_manager = SQLiteDBManager(":memory:")
 
-    # ✅ تم الإصلاح: محاكاة محرك SQLAlchemy بدلاً من الدالة القديمة
+    # محاكاة محرك SQLAlchemy بدلاً من الدالة القديمة
     # الهدف هو التأكد من أن محاولة الاتصال قد تمت
     with patch.object(db_manager.engine, "connect") as mock_connect:
         # تجهيز المحاكاة
@@ -62,7 +62,7 @@ def test_database_connection_error_recovery():
     # إنشاء مدير قاعدة بيانات يعمل بشكل طبيعي في الذاكرة
     db_manager = SQLiteDBManager(":memory:")
 
-    # ✅ تم الإصلاح: محاكاة فشل الاتصال من خلال محرك SQLAlchemy
+    # محاكاة فشل الاتصال من خلال محرك SQLAlchemy
     # نجعل محاولة الاتصال تطلق خطأً
     with patch.object(
         db_manager.engine,

@@ -134,7 +134,6 @@ class DatabaseManager:
 
     def check_yield_changes(self, threshold: float = 0.5) -> list:
         """
-        النسخة النهائية والمصححة:
         تقوم بفحص التغيرات في العائد لكل أجل على حدة (شاملة جميع الآجال)،
         وتضمن أن جميع أنواع البيانات متوافقة مع JSON.
         """
@@ -251,17 +250,6 @@ class UIManager:
         )
 
     @staticmethod
-    def render_session_timer(remaining: int):
-        st.markdown(
-            f"""
-            <div class='admin-session-timer'>
-                ⏰ تنتهي بعد: <strong>{remaining}</strong> ثانية
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-
-    @staticmethod
     def render_metric(label: str, value: str):
         st.markdown(
             f"""
@@ -272,27 +260,11 @@ class UIManager:
             unsafe_allow_html=True,
         )
 
-    @staticmethod
-    def render_alert_result(result: dict):
-        status = result.get("status", "error")
-        message = result.get("message", "خطأ غير معروف")
 
-        status_map = {
-            "success": "success",
-            "warning": "warning",
-            "error": "error",
-            "info": "info",
-        }
-        status_class = status_map.get(status, "default")
-
-        st.markdown(
-            f"""
-            <div class='admin-alert admin-alert--{status_class}'>
-                {message}
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
+@st.cache_resource
+def _get_auth_system(_password: str) -> AuthSystem:
+    """يتبني مرة واحدة لكل بروسيس بدل كل rerun (argon2 hash غالي)."""
+    return AuthSystem()
 
 
 class SecretAdminPanel:
@@ -300,7 +272,7 @@ class SecretAdminPanel:
         self.data_store = data_store
         self.alert_manager = AlertManager()
         self.db_manager = DatabaseManager(data_store)
-        self.auth = AuthSystem()
+        self.auth = _get_auth_system(os.environ.get("ADMIN_PANEL_PASSWORD", ""))
         self.ui = UIManager()
         self.telegram_token = os.environ.get("TELEGRAM_BOT_TOKEN")
         self.telegram_chat_id = os.environ.get("TELEGRAM_CHAT_ID")
@@ -317,22 +289,24 @@ class SecretAdminPanel:
                 }
             )
 
+    @st.fragment
     def _render_login(self):
         """عرض صفحة تسجيل الدخول"""
         if st.button("🔒", key="secret_button"):
             st.session_state.panel_clicks = st.session_state.get("panel_clicks", 0) + 1
             if st.session_state.panel_clicks >= 1:
                 st.session_state.password_requested = True
-                st.rerun()
+                st.rerun(scope="fragment")
 
         if st.session_state.get("password_requested", False):
-            password = st.text_input("كلمة المرور:", type="password")
-            if st.button("تسجيل الدخول"):
+            with st.form("admin_login_form"):
+                password = st.text_input("كلمة المرور:", type="password")
+                submitted = st.form_submit_button("تسجيل الدخول")
+            if submitted:
                 if self.auth.verify(password):
                     st.session_state.panel_active = True
                     st.session_state.panel_expiry = time.time() + PANEL_TIMEOUT
-                    st.success("تم تفعيل اللوحة!")
-                    time.sleep(1)
+                    st.session_state.attempts = 0
                     st.rerun()
                 else:
                     st.session_state.attempts += 1

@@ -10,7 +10,6 @@ import logging
 from contextlib import contextmanager
 import platform
 import redis
-import hashlib
 import subprocess
 import threading
 
@@ -577,22 +576,6 @@ class CbeScraper(YieldDataSource):
             except Exception as cleanup_err:
                 logger.debug(f"⚠️ خطأ في تنظيف الموارد: {cleanup_err}")
 
-    def _calculate_data_hash(self, df: pd.DataFrame) -> str:
-        """حساب تجزئة فريدة للبيانات مع تجاهل التواريخ غير المهمة"""
-        try:
-            tenor_col = getattr(C, "TENOR_COLUMN_NAME", "tenor")
-            yield_col = getattr(C, "YIELD_COLUMN_NAME", "yield")
-
-            # إنشاء نسخة مؤقتة مع إزالة التواريخ المربكة
-            temp_df = df[[tenor_col, yield_col]].copy()
-            # فرز البيانات للحصول على تجزئة متسقة
-            temp_df = temp_df.sort_values(by=tenor_col)
-            # حساب التجزئة
-            return hashlib.md5(temp_df.to_csv(index=False).encode()).hexdigest()
-        except Exception as e:
-            logger.error(f"❌ خطأ في حساب التجزئة: {e}")
-            return ""
-
     def _validate_cached_dates(self, df: pd.DataFrame) -> Optional[pd.DataFrame]:
         """
         التحقق من صحة التواريخ في البيانات المخزنة مؤقتاً وإزالة السجلات غير الصالحة.
@@ -957,36 +940,3 @@ def _reset_failure_count():
     global _FAILURE_COUNT
     _FAILURE_COUNT = 0
     logger.info("🔄 تم إعادة تعيين عداد الفشل بعد التحديث الناجح")
-
-
-def fetch_and_update_data(
-    data_source: YieldDataSource,
-    data_store: HistoricalDataStore,
-    status_callback: Optional[Callable[[str], None]] = None,
-    force_refresh: bool = False,
-) -> Optional[bool]:
-    """نسخة متزامنة من fetch_and_update_data_async مع دعم محسن لـ Windows"""
-    try:
-        return asyncio.run(
-            fetch_and_update_data_async(
-                data_source, data_store, status_callback, force_refresh
-            )
-        )
-    except RuntimeError as e:
-        if "cannot run current event loop" in str(e):
-            loop = asyncio.get_running_loop()
-            _task = loop.create_task(
-                fetch_and_update_data_async(
-                    data_source, data_store, status_callback, force_refresh
-                )
-            )
-            logger.warning("Called fetch_and_update_data from a running event loop.")
-            return None
-        else:
-            raise
-
-    except Exception as e:
-        logger.error(f"❌ خطأ في fetch_and_update_data: {e}", exc_info=True)
-        if status_callback:
-            status_callback(f"خطأ في العملية: {str(e)}")
-        return None

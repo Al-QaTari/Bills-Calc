@@ -44,7 +44,7 @@ def test_code_stays_ltr():
 
 def test_admin_blocks_follow_rtl():
     block = _rtl_block()
-    for cls in (".admin-header", ".admin-metric", ".admin-alert"):
+    for cls in (".admin-header", ".admin-metric"):
         assert cls in block
 
 

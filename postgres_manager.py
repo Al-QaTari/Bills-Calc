@@ -1,4 +1,3 @@
-# postgres_manager.py (النسخة النهائية مع إضافة الدالة المفقودة)
 import logging
 import os
 import threading
@@ -169,8 +168,8 @@ class PostgresDBManager(HistoricalDataStore):
                     # حفظ الصفوف الجديدة
                     conn.execute(
                         text(f"""
-                            INSERT INTO "{C.TABLE_NAME}" 
-                            ("{C.TENOR_COLUMN_NAME}", "{C.YIELD_COLUMN_NAME}", 
+                            INSERT INTO "{C.TABLE_NAME}"
+                            ("{C.TENOR_COLUMN_NAME}", "{C.YIELD_COLUMN_NAME}",
                              "{C.SESSION_DATE_COLUMN_NAME}", "{C.DATE_COLUMN_NAME}")
                             VALUES (:tenor, :yield, :session_date, :date)
                             """),
@@ -211,9 +210,9 @@ class PostgresDBManager(HistoricalDataStore):
         try:
             with self._get_connection() as conn:
                 query = text(f"""
-                    SELECT 
-                        t."{C.TENOR_COLUMN_NAME}", 
-                        t."{C.YIELD_COLUMN_NAME}", 
+                    SELECT
+                        t."{C.TENOR_COLUMN_NAME}",
+                        t."{C.YIELD_COLUMN_NAME}",
                         t."{C.SESSION_DATE_COLUMN_NAME}",
                         (SELECT MAX("{C.DATE_COLUMN_NAME}") FROM "{C.TABLE_NAME}") as max_scrape_date
                     FROM "{C.TABLE_NAME}" t
@@ -383,24 +382,6 @@ class PostgresDBManager(HistoricalDataStore):
             )
             return None
 
-    def get_data_hash_for_date(self, session_date: str) -> Optional[str]:
-        try:
-            with self._get_connection() as conn:
-                query = text(f"""
-                    SELECT 
-                        MD5(string_agg(
-                            {C.TENOR_COLUMN_NAME}::text || {C.YIELD_COLUMN_NAME}::text, 
-                            '' ORDER BY {C.TENOR_COLUMN_NAME}
-                        )) as data_hash
-                    FROM "{C.TABLE_NAME}"
-                    WHERE "{C.SESSION_DATE_COLUMN_NAME}" = :session_date
-                """)
-                result = conn.execute(query, {"session_date": session_date}).fetchone()
-                return result[0] if result else None
-        except Exception as e:
-            logger.error(f"فشل في حساب تجزئة البيانات: {str(e)}", exc_info=True)
-            return None
-
     def detect_data_gaps(self) -> List[Dict[str, Any]]:
         try:
             with self._get_connection() as conn:
@@ -483,7 +464,7 @@ class PostgresDBManager(HistoricalDataStore):
             today_str = cairo_now().strftime("%Y-%m-%d")
             with self._get_connection() as conn:
                 query = text(f"""
-                    SELECT COUNT(DISTINCT "{C.SESSION_DATE_COLUMN_NAME}") 
+                    SELECT COUNT(DISTINCT "{C.SESSION_DATE_COLUMN_NAME}")
                     FROM "{C.TABLE_NAME}"
                     WHERE DATE("{C.DATE_COLUMN_NAME}" AT TIME ZONE 'UTC' AT TIME ZONE 'Africa/Cairo') = :today
                 """)
@@ -492,45 +473,6 @@ class PostgresDBManager(HistoricalDataStore):
         except Exception as e:
             logger.error(f"فشل في حساب عدد التحديثات اليومية: {str(e)}", exc_info=True)
             return 0
-
-    def vacuum_database(self):
-        """تحسين هيكل قاعدة البيانات وتحرير المساحة في PostgreSQL"""
-        try:
-            # Use a connection with autocommit to run VACUUM outside a transaction block
-            with self.engine.connect().execution_options(
-                isolation_level="AUTOCOMMIT"
-            ) as conn:
-                conn.execute(text("VACUUM ANALYZE"))
-            logger.info("✅ تم تنفيذ VACUUM وANALYZE بنجاح على PostgreSQL")
-        except Exception as e:
-            logger.error(f"فشل في تنفيذ VACUUM على PostgreSQL: {str(e)}", exc_info=True)
-
-    def clean_old_records(self, cutoff_date_str: str) -> int:
-        """
-        مسح السجلات الأقدم من تاريخ محدد في PostgreSQL.
-        Args:
-            cutoff_date_str: التاريخ المحدد (بتنسيق 'YYYY-MM-DD').
-        Returns:
-            عدد السجلات التي تم حذفها.
-        """
-        try:
-            with self._get_connection() as conn:
-                with conn.begin():
-                    # Use standard SQL CAST for better compatibility
-                    query = text(
-                        f'DELETE FROM "{C.TABLE_NAME}" WHERE "{C.DATE_COLUMN_NAME}" < CAST(:cutoff_date AS DATE)'
-                    )
-                    result = conn.execute(query, {"cutoff_date": cutoff_date_str})
-                    deleted_rows = result.rowcount
-                    logger.info(
-                        f"🗑️ تم حذف {deleted_rows} سجل من PostgreSQL أقدم من {cutoff_date_str}."
-                    )
-                    return deleted_rows
-        except Exception as e:
-            logger.error(
-                f"❌ فشل في حذف السجلات القديمة من PostgreSQL: {str(e)}", exc_info=True
-            )
-            raise
 
 
 @st.cache_resource

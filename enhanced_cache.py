@@ -208,29 +208,6 @@ class EnhancedCache(Generic[T]):
             logger.error(f"خطأ في حذف مفتاح التخزين المؤقت: {e}", exc_info=True)
             return False
 
-    def invalidate_pattern(self, pattern: str) -> int:
-        """
-        Invalidate all keys matching a pattern.
-
-        Args:
-            pattern: Pattern to match keys
-
-        Returns:
-            Number of keys invalidated
-        """
-        if not self.redis_client:
-            return 0
-
-        try:
-            full_pattern = self._get_full_key(pattern)
-            keys = self.redis_client.keys(full_pattern)
-            if keys:
-                return self.redis_client.delete(*keys)
-            return 0
-        except redis.exceptions.RedisError as e:
-            logger.error(f"خطأ في حذف مفاتيح التخزين المؤقت: {e}", exc_info=True)
-            return 0
-
     def exists(self, key: str) -> bool:
         """
         Check if a key exists in cache.
