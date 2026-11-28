@@ -112,6 +112,7 @@ def render_secondary_sale_calculator():
             original_tenor = st.selectbox(
                 prepare_arabic_text("أجل الإذن الأصلي"),
                 active_tenors(st.session_state.get("_df_data_for_tenors"), C.TENORS),
+                format_func=lambda x: f"{x} يوم",
                 key="sec_tenor",
             )
 
@@ -264,3 +265,9 @@ def render_secondary_sale_calculator():
         st.info(
             "💡 **ملاحظة مهمة:** معادلة البيع الثانوي تحسب السعر الذي يجب بيعه به لتحقيق العائد المطلوب في السوق الثانوي. كلما زاد العائد الثانوي، انخفض سعر البيع."
         )
+
+
+# نسخة fragment: الضغط على أي زرار جوه القسم بيعيد رسم القسم ده بس مش الصفحة كلها
+render_secondary_sale_calculator_fragment = st.fragment(
+    render_secondary_sale_calculator
+)

@@ -175,14 +175,7 @@ def test_browser_compatibility():
     with open(css_path, "r", encoding="utf-8") as f:
         css_content = f.read()
 
-    # ✅ تم الإصلاح: حذف المتغير غير المستخدم
     # التحقق من وجود بادئات متوافقة مع مختلف المتصفحات
-    # browser_prefixes = ["-webkit-", "-moz-", "-ms-", "-o-"]
 
     # يجب أن يحتوي ملف CSS على بادئات متوافقة مع مختلف المتصفحات
-    # هذا الاختبار قد يكون صارمًا جدًا، يمكن إلغاؤه إذا لم تكن البادئات ضرورية
-    # for prefix in browser_prefixes:
-    #     assert (
-    #         prefix in css_content
-    #     ), f"ملف CSS لا يحتوي على بادئة {prefix} للتوافق مع جميع المتصفحات"
     assert css_content is not None

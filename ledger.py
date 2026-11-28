@@ -511,11 +511,6 @@ def fee_estimates(face_value: float, days: int) -> Dict[str, float]:
     }
 
 
-def custody_monthly(face_value: float) -> float:
-    """رسم الحفظ الشهري التقديري (0.02% سنويًا ÷ 12)."""
-    return round(face_value * C.LEDGER_CUSTODY_ANNUAL_RATE / 12, 2)
-
-
 def _csv_safe(v: Any) -> Any:
     """نص بيبدأ بـ = + - @ ممكن Excel يعتبره معادلة: بنحط قدامه ' عشان يتعرض كنص."""
     if isinstance(v, str) and v[:1] in ("=", "+", "-", "@", "\t", "\r"):

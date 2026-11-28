@@ -19,21 +19,16 @@
     --color-primary-light: #60a5fa; /* نسخة أفتح من اللون الأساسي */
     --color-secondary: #8b5cf6; /* اللون الثانوي (بنفسجي) */
     --color-secondary-light: #a78bfa; /* نسخة أفتح من اللون الثانوي */
-    --color-tertiary: #ec4899; /* اللون الثالث (وردي) */
     --color-accent: #ffd700; /* لون التمييز (ذهبي) */
     --color-accent-light: #ffe066; /* نسخة أفتح من لون التمييز */
 
     /* ألوان حالات الاستخدام (نجاح، خطأ، تحذير) */
     --color-success: #10b981; /* لون النجاح (أخضر) */
-    --color-success-dark: #059669; /* نسخة أغمق من لون النجاح */
     --color-success-text: #34d399; /* لون النص للنجاح */
     --color-danger: #ef4444; /* لون الخطر (أحمر) */
-    --color-danger-dark: #dc2626; /* نسخة أغمق من لون الخطر */
     --color-danger-text: #f87171; /* لون النص للخطر */
     --color-warning: #f59e0b; /* لون التحذير (أصفر) */
     --color-warning-text: #fbbf24; /* لون النص للتحذير */
-    --color-info: #06b6d4; /* لون المعلومات (سماوي) */
-    --color-info-text: #22d3ee; /* لون النص للمعلومات */
 
     /* ألوان الخلفيات والأسطح */
     --bg-gradient-start: #0f172a; /* بداية التدرج اللوني للخلفية (أزرق داكن) */
@@ -47,7 +42,6 @@
     --text-primary: #f8fafc; /* لون النص الأساسي (أبيض) */
     --text-secondary: #e2e8f0; /* لون النص الثانوي (أبيض باهت) */
     --text-muted: #94a3b8; /* لون النص الخافت (رمادي) */
-    --text-dark: #111; /* لون النص الداكن (للاستخدام على خلفيات فاتحة) */
 
     /* الخطوط (Typography) */
     --font-family-main: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; /* عائلة الخطوط الرئيسية */
@@ -58,14 +52,12 @@
     --border-radius-md: 15px; /* نصف قطر الحواف المتوسط */
     --border-radius-lg: 20px; /* نصف قطر الحواف الكبير */
     --padding-sm: 1rem; /* الحشوة الصغيرة */
-    --padding-md: 1.5rem; /* الحشوة المتوسطة */
     --padding-lg: 2.5rem; /* الحشوة الكبيرة */
 
     /* الظلال */
     --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.2); /* الظل الصغير */
     --shadow-md: 0 8px 32px rgba(0, 0, 0, 0.3); /* الظل المتوسط */
     --shadow-lg: 0 12px 40px rgba(59, 130, 246, 0.2); /* الظل الكبير */
-    --shadow-glow-primary: 0 0 20px rgba(59, 130, 246, 0.3); /* ظل متوهج باللون الأساسي */
 }
 
 /*
@@ -96,15 +88,11 @@ html, body {
 */
 @keyframes fadeInUp { from { opacity: 0; transform: translateY(30px); } to { opacity: 1; transform: translateY(0); } } /* ظهور العنصر من أسفل لأعلى */
 @keyframes bounce { 0%,20%,50%,80%,100%{transform:translateY(0);} 40%{transform:translateY(-10px);} 60%{transform:translateY(-5px);} } /* حركة ارتدادية */
-@keyframes shimmer { 0%,100%{opacity:0.6;} 50%{opacity:1;} } /* تأثير وميض خفيف */
 @keyframes rotate { from{transform:rotate(0deg);} to{transform:rotate(360deg);} } /* دوران كامل */
 @keyframes pulse { 0%,100%{transform:scale(1);} 50%{transform:scale(1.05);} } /* تأثير نبض */
 @keyframes shimmer-effect { 0%{left:-100%;} 100%{left:100%;} } /* حركة طفو للبطاقات */
 @keyframes iconGlow { 0%,100%{text-shadow:0 0 5px rgba(59,130,246,0.5);} 50%{text-shadow:0 0 20px rgba(59,130,246,0.8);} } /* حركة ارتداد للنجاح */
-@keyframes badgeGlow { 0%,100%{box-shadow:0 5px 20px rgba(16,185,129,0.4);} 50%{box-shadow:0 5px 30px rgba(16,185,129,0.6);} } /* توهج للشارات */
-@keyframes badgeShimmer { 0%{left:-100%;} 100%{left:100%;} } /* لمعان للشارات */
 @keyframes metricFadeIn { from{opacity:0;transform:translateY(20px);} to{opacity:1;transform:translateY(0);} } /* حركة طفو لأعلى وأسفل */
-
 
 /*
 =============================================================================
@@ -130,8 +118,7 @@ html, body {
     margin: 0 1.5rem;
     animation: rotate 10s linear infinite;
     text-shadow: 0 0 10px rgba(255, 215, 0, 0.5);
-}
-.spacer-div { height: 2rem; } /* عنصر لإضافة مسافة عمودية فارغة */
+} /* عنصر لإضافة مسافة عمودية فارغة */
 
 /*
 =============================================================================
@@ -141,7 +128,7 @@ html, body {
 */
 
 /* --- البطاقة الأساسية --- */
-.card,.tenor-card,.metric-card,.date-card,.insight-card,.light-hero-card,.results-card{
+.card,.tenor-card,.metric-card,.date-card,.light-hero-card{
     background: var(--surface-color); /* لون خلفية البطاقة */
     border: 1px solid var(--surface-border); /* حدود البطاقة */
     border-radius: var(--border-radius-md); /* حواف دائرية */
@@ -173,14 +160,6 @@ html, body {
 .card:hover::before {
     left: 100%; /* تحريك اللمعان عبر البطاقة */
 }
-
-/* --- تعديلات على البطاقات --- */
-.card--header{ /* تنسيق خاص لرأس الصفحة أو البطاقة */
-    padding: 2rem;
-    background: linear-gradient(135deg, rgba(59,130,246,0.1) 0%, rgba(139,92,246,0.1) 50%, rgba(236,72,153,0.1) 100%);
-    border-color: rgba(59,130,246,0.2);
-    border-radius: var(--border-radius-lg);
-}
 .card--section-header, .section-header { /* تنسيق رأس القسم */
     padding: 2rem;
     margin: 1.5rem 0;
@@ -189,12 +168,7 @@ html, body {
     border-radius: var(--border-radius-lg);
     text-align: center !important;
 }
-.card--results, .results-card { /* تنسيق بطاقة عرض النتائج */
-    padding: 2.2rem 1.2rem 1.5rem 1.2rem;
-    border-radius: 18px;
-    background: linear-gradient(135deg, #232946 0%, #23272f 100%);
-}
-.card--tenor, .tenor-card { /* تنسيق بطاقة عرض أجل الإذن */
+.tenor-card{ /* تنسيق بطاقة عرض أجل الإذن */
     background: linear-gradient(135deg, var(--surface-color) 0%, var(--surface-color-alt) 100%);
     border: 3px solid rgba(246, 255, 0, 0.671);
     padding: 2.5rem 1.5rem;
@@ -206,30 +180,10 @@ html, body {
     justify-content: center;
     align-items: center;
 }
-.card--metric, .metric-card { /* تنسيق بطاقة عرض المقاييس (الأرقام) */
-    padding: var(--padding-md);
-    margin: 1rem 0;
-    animation: fadeInUp 0.6s ease-out;
+.metric-card{ /* تنسيق بطاقة عرض المقاييس (الأرقام) */
 }
-.card--date, .date-card { /* تنسيق بطاقة عرض التاريخ */
-    padding: 1rem 1.5rem;
-    min-width: 140px;
+.date-card{ /* تنسيق بطاقة عرض التاريخ */
     max-width: 160px;
-    border-radius: 12px;
-}
-.card--insight, .insight-card { /* تنسيق بطاقة عرض الإحصاءات */
-    padding: 1.2rem 2rem;
-    min-width: 220px;
-    max-width: 320px;
-    display: flex;
-    flex-direction: column;
-    justify-content: center;
-    align-items: center;
-}
-.card--update-buttons{ /* تنسيق بطاقة أزرار التحديث */
-    border-radius: var(--border-radius-lg);
-    border-color: var(--surface-border);
-    animation: fadeInUp 0.8s ease-out, shimmer-effect 4s infinite;
 }
 
 /* --- الأزرار --- */
@@ -328,25 +282,11 @@ html, body {
     text-align: center !important;
 }
 .metric-title { /* عنوان المقياس (مثل: صافي الربح) */
-    font-size: 1rem;
     color: var(--text-muted);
-    margin-bottom: 0.5rem;
-    font-weight: 500;
 }
 .metric-value { /* قيمة المقياس (مثل: 5,000 جنيه) */
-    font-size: 1.8rem;
-    font-weight: 700;
-    color: var(--text-primary);
 }
 /* تخصيص ألوان قيم المقاييس بناءً على الفئة */
-.metric-card.blue .metric-value { color: var(--color-primary-light); }
-.metric-card.green-dark .metric-value { color: var(--color-success-text); }
-.metric-card.yellow .metric-value { color: var(--color-warning-text); }
-.metric-card.red .metric-value { color: var(--color-danger-text); }
-.metric-card.green-light .metric-value { color: var(--color-success-text); }
-.metric-card.purple .metric-value { color: var(--color-secondary-light); }
-.metric-card.cyan .metric-value { color: var(--color-info-text); }
-.metric-card.gold .metric-value { color: var(--color-accent-light); }
 
 .metric-card-container-centered { /* حاوية لتوسيط بطاقات المقاييس */
     display: flex;
@@ -576,17 +516,6 @@ html, body {
 .update-message.info { background: rgba(59,130,246,0.1); border-color: rgba(59,130,246,0.3); color: #93c5fd; }
 .update-message.warning { background: rgba(245,158,11,0.12); border-color: rgba(245,158,11,0.4); color: #fcd34d; }
 .update-message.success { background: rgba(16,185,129,0.1); border-color: rgba(16,185,129,0.3); color: #34d399; }
-.notes { /* قسم الملاحظات */
-    margin-top: 1rem;
-    padding: 1rem;
-    background-color: #2a2a2a;
-    border-radius: 6px;
-    font-size: 0.9rem;
-    color: #ccc;
-}
-.notes p {
-    margin: 0.5rem 0;
-}
 .centered-container { /* حاوية لتوسيط العناصر */
     margin-top: 1.2rem;
     text-align: center;
@@ -602,79 +531,6 @@ html, body {
     display: inline-block;
     box-shadow: 0 2px 10px #0002;
     letter-spacing: 0.7px;
-}
-.fee-card { /* بطاقة رسوم الحفظ */
-    max-width: 480px;
-    margin: 0 auto;
-}
-.fee-card-header { /* رأس بطاقة الرسوم */
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 0.5rem;
-    margin-bottom: 1rem;
-}
-.fee-card-icon {
-    font-size: 1.7rem;
-}
-.fee-card-title {
-    font-size: 1.1rem;
-    font-weight: 600;
-    color: #fbbf24;
-}
-.fee-card-description {
-    color: #cbd5e1;
-    font-size: 1rem;
-    margin-bottom: 1.2rem;
-}
-.fee-results-container { /* حاوية نتائج حساب الرسوم */
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    margin-top: 1.5rem;
-}
-.fee-results-label {
-    color: #fbbf24;
-    font-size: 1.05rem;
-    font-weight: 500;
-    margin-bottom: 0.7rem;
-}
-.fee-results-value {
-    min-width: 120px;
-    max-width: 250px;
-    margin-bottom: 0.7rem;
-    font-size: 2.0rem;
-    font-weight: 700;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-}
-.fee-results-note {
-    color: #fbbf24;
-    font-size: 0.97rem;
-    margin-top: 0.5rem;
-    text-align: center;
-}
-.session-timer {
-    text-align: center;
-    background-color: #1a1a2e;
-    color: white;
-    padding: 5px;
-    border-radius: 5px;
-    margin-bottom: 15px;
-}
-
-/*
-=============================================================================
-| 9. | - أنماط لبطاقات نتائج الحاسبة الأساسية والثانوية.
-=============================================================================
-*/
-.results-card {
-    padding: 2.2rem 1.2rem 1.5rem 1.2rem;
-    border-radius: 18px;
-    background: linear-gradient(135deg, #232946 0%, #23272f 100%);
-    box-shadow: 0 4px 24px 0 rgba(0,0,0,0.13);
-    margin-bottom: 2.2rem;
 }
 .metric-card { background: rgba(30,41,59,0.8); border: 1px solid rgba(59,130,246,0.2); border-radius: 15px; padding: 1.5rem; text-align: center; margin: 1rem 0; transition: all 0.3s ease; animation: metricFadeIn 0.6s ease-out; position: relative; overflow: hidden; display: flex; flex-direction: column; align-items: center; justify-content: center; }
 .metric-title { font-size: 1rem; margin-bottom: 0.5rem; font-weight: 500; text-transform: uppercase; letter-spacing: 0.5px; }
@@ -710,7 +566,7 @@ html, body {
 | - قواعد لضمان أن المكونات المخصصة تظهر بشكل صحيح داخل حاويات Streamlit.
 =============================================================================
 */
-div[data-testid="stVerticalBlock"] .card,div[data-testid="stHorizontalBlock"] .card,div[data-testid="stExpander"] .card,div[data-testid="column"] .card,.main .block-container .card,div[data-testid="stAppViewContainer"] .card,div[data-testid="stVerticalBlock"] .results-card,div[data-testid="stHorizontalBlock"] .results-card,div[data-testid="stExpander"] .results-card,div[data-testid="column"] .results-card,.main .block-container .results-card,div[data-testid="stAppViewContainer"] .results-card,div[data-testid="stVerticalBlock"] .section-header,div[data-testid="stHorizontalBlock"] .section-header,div[data-testid="stExpander"] .section-header,div[data-testid="column"] .section-header,.main .block-container .section-header,div[data-testid="stAppViewContainer"] .section-header,div[data-testid="column"] .metric-card{
+div[data-testid="stVerticalBlock"] .card,div[data-testid="stHorizontalBlock"] .card,div[data-testid="stExpander"] .card,div[data-testid="column"] .card,.main .block-container .card,div[data-testid="stAppViewContainer"] .card,div[data-testid="stVerticalBlock"] .section-header,div[data-testid="stHorizontalBlock"] .section-header,div[data-testid="stExpander"] .section-header,div[data-testid="column"] .section-header,.main .block-container .section-header,div[data-testid="stAppViewContainer"] .section-header,div[data-testid="column"] .metric-card{
     width: 100% !important;
     max-width: 100% !important;
     margin-left: auto !important;
@@ -729,7 +585,7 @@ div[data-testid="stVerticalBlock"] .card,div[data-testid="stHorizontalBlock"] .c
 
 /* --- التصميم المتجاوب (للشاشات الصغيرة) --- */
 @media (max-width: 768px) {
-    .card, .card--section-header, .card--results, .card--metric {
+    .card, .card--section-header{
         padding: var(--padding-sm);
     }
     .section-header .section-title { font-size: 1.5rem !important; }
@@ -771,40 +627,12 @@ div[data-testid="stVerticalBlock"] .card,div[data-testid="stHorizontalBlock"] .c
     color: white;
     margin: 0;
 }
-.admin-session-timer {
-    text-align: center;
-    padding: 5px;
-    background: #0f172a;
-    border-radius: 5px;
-    margin: 10px 0;
-}
 .admin-metric {
     display: inline-block;
     margin: 5px;
     padding: 8px;
     background: #0f172a;
     border-radius: 5px;
-}
-.admin-alert {
-    color: black;
-    padding: 10px;
-    border-radius: 5px;
-    margin: 10px 0;
-}
-.admin-alert--success {
-    background-color: #28a745;
-}
-.admin-alert--warning {
-    background-color: #ffc107;
-}
-.admin-alert--error {
-    background-color: #dc3545;
-}
-.admin-alert--info {
-    background-color: #17a2b8;
-}
-.admin-alert--default {
-    background-color: #6c757d;
 }
 
 /*
@@ -844,7 +672,7 @@ div[data-testid="stVerticalBlock"] .card,div[data-testid="stHorizontalBlock"] .c
     text-align: left;
     unicode-bidi: isolate;
 }
-.admin-header, .admin-header h3, .admin-metric, .admin-alert, .admin-session-timer {
+.admin-header, .admin-header h3, .admin-metric{
     direction: rtl;
     text-align: start;
 }

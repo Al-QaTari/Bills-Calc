@@ -154,6 +154,15 @@ def render_primary_yield_calculator():
                 result = calculate_primary_yield(input_model)
                 primary_results_repo.save("latest", result)
                 _days = calc_days(tenor, st.session_state.get("_df_data_for_tenors"))
+                primary_results_repo.save(
+                    "inputs",
+                    {
+                        "face_value": face_value,
+                        "yield_rate": yield_rate,
+                        "tenor": _days,
+                        "tax_rate": tax_rate,
+                    },
+                )
                 remember_calculation(face_value, yield_rate, _days, tax_rate, result)
                 display_primary_results(
                     result,
@@ -165,7 +174,11 @@ def render_primary_yield_calculator():
         except Exception as e:
             st.error(f"خطأ في الحساب: {str(e)}")
     elif not face_value_error and primary_results_repo.exists("latest"):
-        display_primary_results(primary_results_repo.get("latest"))
+        # نفس العرض الكامل بعد أي إعادة تشغيل (كان بيختفي كارتين وبيتسحب الصفحة)
+        display_primary_results(
+            primary_results_repo.get("latest"),
+            **(primary_results_repo.get("inputs") or {}),
+        )
 
     if primary_results_repo.exists("latest"):
         render_save_to_ledger()
@@ -246,11 +259,15 @@ def display_primary_results(
         st.markdown("💰 **العائد الإجمالي** = القيمة الاسمية - سعر الشراء")
         st.markdown("💸 **الضريبة المستحقة** = العائد الإجمالي × معدل الضريبة ÷ 100")
         st.markdown("✅ **صافي الربح** = العائد الإجمالي - الضريبة المستحقة")
-        st.markdown("📊 **إجمالي المبلغ عند الاستحقاق** = القيمة الاسمية + صافي الربح")
+        st.markdown(
+            "📊 **إجمالي المبلغ عند الاستحقاق** = القيمة الاسمية (الإذن بيدفع قيمته الاسمية عند الاستحقاق، والربح ظاهر في كارت صافي الربح)"
+        )
         st.markdown("🎯 **نسبة الربح الحقيقية** = (صافي الربح ÷ سعر الشراء) × 100")
 
         st.info(
             "💡 **ملاحظة مهمة:** معادلة سعر الشراء تحسب المبلغ الذي يجب دفعه اليوم للحصول على القيمة الاسمية عند الاستحقاق. كلما زاد العائد، انخفض سعر الشراء."
         )
-    # The results-card div is closed within its own markdown string.
-    # st.markdown("</div>", unsafe_allow_html=True) # This was causing an extra empty card.
+
+
+# نسخة fragment: الضغط على أي زرار جوه القسم بيعيد رسم القسم ده بس مش الصفحة كلها
+render_primary_yield_calculator_fragment = st.fragment(render_primary_yield_calculator)

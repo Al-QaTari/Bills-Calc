@@ -11,11 +11,8 @@ import logging
 import streamlit as st
 import sentry_sdk
 from dotenv import load_dotenv
-import time
-from typing import Tuple
 
-from dependency_container import container  # ✅ تم إعادة هذا الاستيراد
-from db_manager import get_db_manager  # ✅ تم استيراد الدالة المعدلة
+from db_manager import get_db_manager
 
 from utils import (
     setup_logging,
@@ -23,13 +20,12 @@ from utils import (
     load_css,
     load_light_theme_css,
     load_polish_css,
-    StateManager,
 )
-from treasury_core.ports import HistoricalDataStore, YieldDataSource
+from state_manager import StateManager
 from ui.home_page import render_home_page
-from ui.primary_yield_calculator import render_primary_yield_calculator
-from ui.secondary_sale_calculator import render_secondary_sale_calculator
-from ui.portfolio import render_portfolio
+from ui.primary_yield_calculator import render_primary_yield_calculator_fragment
+from ui.secondary_sale_calculator import render_secondary_sale_calculator_fragment
+from ui.portfolio import render_portfolio_fragment
 from ui.historical_data_view import render_historical_data_view
 from ui.help_page import render_help_page
 from secret_admin_panel import render_secret_admin_panel
@@ -59,23 +55,10 @@ if sentry_dsn:
     )
 
 
-# ✅ تم التعديل: إعادة دالة get_db_manager_with_info لتنفيذ المنطق المعدل
-# @st.cache_resource
-def get_db_manager_with_info() -> Tuple[HistoricalDataStore, str]:
-    return get_db_manager()
-
-
-@st.cache_resource
-def get_data_source() -> YieldDataSource:
-    """Get cached data source instance."""
-    return container.get(YieldDataSource)  # ✅ تم الإبقاء على هذا السطر
-
-
 def load_historical_data():
     """Load historical data into session state."""
     if "historical_df" not in st.session_state:
-        # ✅ تم التعديل: استخدام الدالة الجديدة للحصول على المدير واسم القاعدة
-        db_manager, _ = get_db_manager_with_info()
+        db_manager, _ = get_db_manager()
         historical_data = db_manager.load_all_historical_data()
         StateManager.set("historical_df", historical_data)
         logging.info(f"تم تحميل {len(historical_data)} سجل تاريخي في ذاكرة التطبيق.")
@@ -127,15 +110,6 @@ def main():
         logging.warning(f"Page config error (non-critical): {str(e)}")
         # Continue without page config if it fails
 
-    # ✅ الكود الجديد لعرض الرسالة المؤقتة
-    if "db_message_shown" not in st.session_state:
-        db_manager, db_name = get_db_manager_with_info()
-        placeholder = st.empty()
-        placeholder.info(f"📊 تم تحديد {db_name} كقاعدة بيانات رئيسية.")
-        time.sleep(3)
-        placeholder.empty()
-        st.session_state["db_message_shown"] = True
-
     # The Playwright browser is installed via the entrypoint.sh script in the Docker container.
     # No need to run installation logic here.
 
@@ -168,7 +142,7 @@ def main():
         "🧮",
         "حاسبة العائد الأساسية",
         "حساب العائد على استثمارك في أذون الخزانة",
-        render_primary_yield_calculator,
+        render_primary_yield_calculator_fragment,
     )
     render_section_divider()
 
@@ -177,7 +151,7 @@ def main():
         "⚖️",
         "حاسبة البيع الثانوي",
         "حساب قيمة البيع في السوق الثانوي قبل تاريخ الاستحقاق",
-        render_secondary_sale_calculator,
+        render_secondary_sale_calculator_fragment,
     )
     render_section_divider()
 
@@ -186,7 +160,7 @@ def main():
         "📒",
         "محفظتي",
         "سجل أذون الخزانة اللي اشتريتها وأرباحها (محمي بكلمة مرور)",
-        render_portfolio,
+        render_portfolio_fragment,
     )
     render_section_divider()
 
@@ -207,8 +181,7 @@ def main():
         render_help_page,
     )
     try:
-        # ✅ تم التعديل: استخدام الدالة الجديدة
-        db_manager, _ = get_db_manager_with_info()
+        db_manager, _ = get_db_manager()
         render_secret_admin_panel(db_manager)
     except Exception as e:
         logging.error(f"Error rendering secret admin panel: {str(e)}")
