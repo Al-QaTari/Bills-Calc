@@ -158,10 +158,6 @@ def _new_bill_label(store, new_id) -> str:
     return ""
 
 
-def _money(v):
-    return "غير معروف" if v is None else format_currency(v)
-
-
 def _rows_dataframe(rows) -> pd.DataFrame:
     out = []
     for r in rows:
@@ -528,7 +524,7 @@ def _render_statement_confirmation(store, sel, r) -> None:
                     logger.error("ledger confirm failed: %s", type(e).__name__)
                     st.error("تعذر الحفظ (القاعدة مش متاحة). مفيش حاجة اتغيرت.")
                     return
-                st.rerun()
+                ledger_auth.rerun_here()
     missing = [
         ledger.CONFIRM_FIELDS[k][1] for k in ledger.REQUIRED_FOR_PROFIT if k not in done
     ]
@@ -557,7 +553,7 @@ def render_portfolio() -> None:
     with mid:
         if st.button("🚪 خروج", key="ledger_logout", width="stretch"):
             ledger_auth.logout()
-            st.rerun()
+            ledger_auth.rerun_here()
 
     try:
         rows = ledger.number_rows(store.list_all())
@@ -691,4 +687,8 @@ def render_portfolio() -> None:
             st.session_state["ledger_flash_del"] = (
                 f"🗑️ اتحذف الأذن #{ledger.display_no(r)}."
             )
-            st.rerun()
+            ledger_auth.rerun_here()
+
+
+# نسخة fragment: الضغط على أي زرار جوه القسم بيعيد رسم القسم ده بس مش الصفحة كلها
+render_portfolio_fragment = st.fragment(render_portfolio)

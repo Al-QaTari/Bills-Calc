@@ -38,7 +38,7 @@
 .cbe-link-btn, .update-message, .tenor-card-label {
     font-family: "Source Sans", "Segoe UI", "Noto Color Emoji", "Apple Color Emoji", "Segoe UI Emoji", sans-serif;
 }
-.section-icon,.divider-icon,.hero-icon,.tenor-card-icon,.fee-card-icon,.date-card-icon{
+.section-icon,.divider-icon,.hero-icon,.tenor-card-icon{
     font-family: "Source Sans", "Segoe UI", "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
     font-variant-emoji: emoji;
     line-height: 1.2;
@@ -52,10 +52,10 @@
 }
 
 /* ---------- 2) حواف منحنية أكتر ---------- */
-.card,.light-hero-card,.results-card,.insight-card,.date-card,.fee-card,.section-header{
+.card,.light-hero-card,.date-card,.section-header{
     border-radius: var(--radius-card) !important;
 }
-.tenor-card,.metric-card,.update-message,.notes,.auction-title-span,.auction-info-container{
+.tenor-card,.metric-card,.update-message,.auction-title-span,.auction-info-container{
     border-radius: 18px !important;
 }
 .stButton > button, .cbe-link-btn, div[data-testid="stDownloadButton"] button {
@@ -76,18 +76,18 @@ div[data-testid="stPlotlyChart"], div[data-testid="stDataFrame"], div[data-testi
 }
 
 /* ---------- 3) حركة عند المرور والضغط ---------- */
-.tenor-card,.metric-card,.card,.date-card,.insight-card,.results-card{
+.tenor-card,.metric-card,.card,.date-card{
     transition: transform .35s var(--polish-ease), box-shadow .35s var(--polish-ease),
                 border-color .35s ease !important;
 }
-.tenor-card:hover,.metric-card:hover,.date-card:hover,.insight-card:hover{
+.tenor-card:hover,.metric-card:hover,.date-card:hover{
     transform: translateY(-6px) scale(1.015);
     box-shadow: 0 14px 34px rgba(var(--glow-rgb), .30), 0 0 0 1px rgba(var(--glow-rgb), .35) !important;
 }
 .tenor-card:active, .metric-card:active, .date-card:active {
     transform: translateY(-2px) scale(.99);
 }
-.card:hover, .results-card:hover {
+.card:hover{
     box-shadow: 0 10px 30px rgba(var(--glow-rgb), .18) !important;
 }
 
@@ -123,11 +123,11 @@ div[data-testid="stExpander"] summary:hover { background: rgba(var(--glow-rgb), 
 div[data-testid="stExpander"] details[open] > div { animation: polishReveal .45s var(--polish-ease); }
 
 /* الأيقونات: تكبير بسيط عند المرور */
-.tenor-card-icon,.section-icon,.hero-icon,.date-card-icon,.fee-card-icon{
+.tenor-card-icon,.section-icon,.hero-icon{
     display: inline-block;
     transition: transform .35s var(--polish-ease);
 }
-.tenor-card:hover .tenor-card-icon,.date-card:hover .date-card-icon,.section-header:hover .section-icon,.light-hero-card:hover .hero-icon{
+.tenor-card:hover .tenor-card-icon,.section-header:hover .section-icon,.light-hero-card:hover .hero-icon{
     transform: scale(1.25) rotate(-6deg);
 }
 
@@ -145,11 +145,10 @@ div[data-testid="stExpander"] details[open] > div { animation: polishReveal .45s
     60% { transform: scale(1.04); opacity: 1; }
     100% { transform: scale(1); }
 }
-.tenor-card { animation: fadeInUp .6s ease-out, polishGlow 3.6s ease-in-out 1s infinite; }
 .tenor-card:nth-child(2) { animation-delay: 0s, 1.5s; }
 .tenor-card:nth-child(3) { animation-delay: 0s, 2s; }
 .tenor-card:nth-child(4) { animation-delay: 0s, 2.5s; }
-.next-auction-date-beauty span { animation: polishGlow 3s ease-in-out infinite; border-radius: 999px; }
+.next-auction-date-beauty span { border-radius: 999px; }
 .update-message { animation: polishPop .5s var(--polish-ease); }
 
 /* إشعارات Streamlit (toast / alert) تظهر بحركة */
@@ -164,14 +163,12 @@ div[data-testid="stAlert"], div[data-testid="stToast"] { animation: polishPop .4
     .tenor-card:hover, .metric-card:hover, .stButton > button:hover { transform: none !important; }
 }
 
-
 /* =============================================================================
 | v7: خط أحسن، نبض وتوهج أوضح، وألوان متناسقة في الوضعين
 ============================================================================= */
 :root {
     --font-family-main: "Cairo", "Segoe UI", Tahoma, Geneva, Verdana, "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
     --gold-rgb: 251, 191, 36;
-    --violet-rgb: 139, 92, 246;
     --hero-bg: linear-gradient(135deg, rgba(37,99,235,.22) 0%, rgba(139,92,246,.18) 55%, rgba(30,41,59,.9) 100%);
     --btn-bg: linear-gradient(135deg, rgba(59,130,246,.28), rgba(139,92,246,.22));
     --btn-fg: #e2e8f0;
@@ -199,7 +196,7 @@ div[data-testid="stMarkdownContainer"], div[data-baseweb="select"], div[data-bas
 code,pre,.stApp code{ font-family: var(--font-family-code) !important; }
 
 /* ---------- عنوان وبطل الصفحة ---------- */
- .light-hero-card,.card--header{
+ .light-hero-card{
     background: var(--hero-bg) !important;
     border: 1.5px solid rgba(var(--glow-rgb), .45) !important;
     animation: heroGlow 4.5s ease-in-out infinite;
@@ -255,9 +252,8 @@ div[data-testid="stExpander"] summary:hover *, div[data-testid="stExpander"] det
 .divider-icon, .section-icon { filter: drop-shadow(0 0 8px rgba(var(--glow-rgb), .55)); }
 
 @media (prefers-reduced-motion: reduce) {
-     .light-hero-card,.card--header,.hero-icon,.tenor-card-icon,.countdown-remaining,.blinking-text,.stButton > button,div[data-testid="stDownloadButton"] button,.cbe-link-btn{ animation: none !important; }
+     .light-hero-card,.hero-icon,.tenor-card-icon,.countdown-remaining,.blinking-text,.stButton > button,div[data-testid="stDownloadButton"] button,.cbe-link-btn{ animation: none !important; }
 }
-
 
 /* الزر الرئيسي: نفس التدرج ونص أبيض واضح في الوضعين، حتى عند المرور */
 .stApp .stButton > button[kind="primary"],
@@ -301,3 +297,95 @@ div[data-testid="stExpander"] summary svg { color: var(--accent-text) !important
         padding-right: 1rem !important;
     }
 }
+
+/* بدون بهتان أثناء إعادة التشغيل: Streamlit بيخفّت العناصر لـ 33% كل ما تضغط زرار. */
+[data-stale="true"],
+.stale-element {
+    opacity: 1 !important;
+    transition: none !important;
+}
+
+/* ===== توحيد حقول الإدخال في الحاسبتين والمحفظة ===== */
+/* عناوين الحقول الأصلية في Streamlit (الحاسبة الثانوية وباسورد المحفظة) بنفس شكل .input-label في الحاسبة الأساسية */
+.stApp .stNumberInput [data-testid="stWidgetLabel"] p,
+.stApp .stSelectbox [data-testid="stWidgetLabel"] p,
+.stApp .stTextInput [data-testid="stWidgetLabel"] p {
+    font-size: 1rem;
+    font-weight: 600;
+    color: var(--text-secondary);
+    margin-bottom: 0.5rem;
+}
+/* الإطار على الحاوية بس: الحد الداخلي بتاع حقل الرقم/النص كان بيبان كخط أزرق رفيع على الحافة */
+.stApp [data-testid="stNumberInputContainer"],
+.stApp [data-testid="stTextInputRootElement"] {
+    border: 2px solid var(--surface-border) !important;
+    border-radius: 10px !important;
+    overflow: hidden;
+}
+.stApp [data-testid="stNumberInputContainer"] input,
+.stApp [data-testid="stTextInputRootElement"] input {
+    border: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    transform: none !important;
+    background: transparent !important;
+}
+.stApp [data-testid="stNumberInputContainer"]:focus-within,
+.stApp [data-testid="stTextInputRootElement"]:focus-within {
+    border-color: rgba(var(--glow-rgb), .9) !important;
+    box-shadow: 0 0 0 3px rgba(var(--glow-rgb), .22) !important;
+}
+
+/* القوائم المنسدلة: نفس الإطار بتاع حقول الأرقام */
+.stApp div[data-baseweb="select"] > div,
+.stApp [data-testid="stSelectbox"] div:has(> input) {
+    border: 2px solid var(--surface-border) !important;
+    border-radius: 10px !important;
+}
+
+.stApp [data-testid="stSelectbox"] div:has(> input):focus-within {
+    border-color: rgba(var(--glow-rgb), .9) !important;
+}
+
+/* الموبايل: نوقف التوهج المتكرر (بيعمل إعادة رسم مستمرة) ونسيب الحركات الخفيفة */
+@media (max-width: 768px) {
+    .stApp .stButton > button,
+    .stApp div[data-testid="stDownloadButton"] button,
+    .cbe-link-btn,
+    .light-hero-card,
+    .countdown-remaining,
+    .blinking-text,
+    .next-auction-date-beauty span {
+        animation: none !important;
+    }
+    .tenor-card { animation: fadeInUp .6s ease-out !important; }
+}
+
+/* مؤشر القاعدة: عنصر عادي في النص تحت زرار التحديث السريع، وبمسافة فوقه وتحته */
+[data-testid="stElementContainer"]:has(.db-indicator) {
+    display: flex;
+    justify-content: center;
+}
+.db-indicator {
+    pointer-events: none;
+    display: flex;
+    align-items: center;
+    gap: .4rem;
+    padding: .15rem .6rem;
+    font-size: .75rem;
+    font-weight: 700;
+    line-height: 1.4;
+    color: var(--text-secondary);
+    background: var(--surface-color);
+    border: 1px solid var(--surface-border);
+    border-radius: 999px;
+}
+.db-indicator .db-dot {
+    width: .5rem;
+    height: .5rem;
+    border-radius: 50%;
+    background: #22c55e;
+    box-shadow: 0 0 6px rgba(34, 197, 94, .7);
+}
+.db-indicator.db-warn .db-dot { background: #f59e0b; box-shadow: 0 0 6px rgba(245, 158, 11, .7); }
+.db-indicator.db-bad .db-dot { background: #ef4444; box-shadow: 0 0 6px rgba(239, 68, 68, .7); }

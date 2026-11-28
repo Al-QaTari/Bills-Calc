@@ -16,8 +16,6 @@ STREAMLIT_APP_URL = "http://localhost:8501"
 @pytest_asyncio.fixture
 async def browser_page():
     async with async_playwright() as p:
-        # في بيئات التشغيل الآلي (CI)، قد تحتاج لإضافة --no-sandbox
-        # browser = await p.chromium.launch(args=["--no-sandbox"])
         browser = await p.chromium.launch()
         page = await browser.new_page()
         yield page
@@ -46,7 +44,7 @@ async def test_app_main_title_is_visible(browser_page):
 @pytest.mark.asyncio
 async def test_data_center_buttons_exist(browser_page):
     """
-    ✅ تم التعديل: يتحقق من وجود زر التحديث بحالاته الفعلية (مفعل أو معطل).
+    يتحقق من وجود زر التحديث بحالاته الفعلية (مفعل أو معطل).
     ينجح الاختبار إذا وجد الزر بأي من النصين الممكنين له.
     """
     await browser_page.goto(STREAMLIT_APP_URL, timeout=30000)

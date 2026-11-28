@@ -67,6 +67,14 @@ def check_password(candidate: str) -> bool:
     return hmac.compare_digest(candidate.encode("utf-8"), expected.encode("utf-8"))
 
 
+def rerun_here() -> None:
+    """إعادة تشغيل الجزء الحالي بس لو احنا جوه fragment، وإلا الصفحة كلها (من غير ما الشاشة تتسحب)."""
+    try:
+        st.rerun(scope="fragment")
+    except st.errors.StreamlitAPIException:
+        st.rerun()
+
+
 def logout() -> None:
     st.session_state.pop(_AUTH_KEY, None)
     st.session_state.pop(_ATTEMPTS_KEY, None)
@@ -101,7 +109,7 @@ def require_auth(key: str) -> bool:
         if check_password(pwd):
             st.session_state[_AUTH_KEY] = time.time() + C.LEDGER_SESSION_TIMEOUT_SECONDS
             st.session_state[_ATTEMPTS_KEY] = 0
-            st.rerun()
+            rerun_here()
         else:
             _record_global_fail()
             attempts = int(st.session_state.get(_ATTEMPTS_KEY, 0)) + 1

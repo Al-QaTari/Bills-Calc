@@ -7,7 +7,6 @@ import os
 import logging
 from typing import Optional
 import streamlit as st
-from state_manager import StateManager
 import constants as C
 
 logger = logging.getLogger(__name__)
@@ -43,15 +42,6 @@ def load_css(file_path: str) -> None:
             st.markdown(f"<style>{f.read()}</style>", unsafe_allow_html=True)
     else:
         logger.warning(f"CSS file not found at path: {file_path}")
-
-
-def get_streamlit_theme_type() -> Optional[str]:
-    """Return "light" or "dark" from the active Streamlit theme, or None if unknown."""
-    try:
-        theme_type = st.context.theme.type
-    except Exception:
-        return None
-    return theme_type if theme_type in ("light", "dark") else None
 
 
 LIGHT_THEME_ATTR = "data-app-theme"
@@ -179,109 +169,6 @@ def format_currency(value: Optional[float], currency_symbol: str = "جنيه") -
     except (ValueError, TypeError):
         logger.error(f"Could not format value '{value}' as currency.", exc_info=True)
         return str(value)
-
-
-def connect_auction_data_with_calculators() -> None:
-    """
-    Connect auction data with calculators for direct value usage.
-    ربط بيانات العطاءات بالحاسبات للاستخدام المباشر للقيم.
-    """
-    # Ensure data exists before attempting connection
-    if not StateManager.has("df_data"):
-        logger.warning("لا توجد بيانات متاحة لربطها بالحاسبات")
-        return
-
-    df_data = StateManager.get("df_data")
-
-    if df_data is None or df_data.empty:
-        logger.warning("بيانات العطاءات فارغة، لا يمكن الربط")
-        return
-
-    # Store yield rates for each tenor in session state for direct use
-    tenor_yield_map = {}
-
-    # Extract yield rates for each tenor
-    for tenor in sorted(df_data[C.TENOR_COLUMN_NAME].unique()):
-        tenor_data = df_data[df_data[C.TENOR_COLUMN_NAME] == tenor]
-        if not tenor_data.empty:
-            yield_rate = tenor_data[C.YIELD_COLUMN_NAME].iloc[0]
-            tenor_yield_map[tenor] = yield_rate
-            StateManager.set(f"latest_yield_{tenor}", yield_rate)
-
-    # الآجال الحالية للحاسبات (من البيانات نفسها)
-    st.session_state["_df_data_for_tenors"] = df_data.copy()
-    # Store complete map for quick access
-    StateManager.set("tenor_yield_map", tenor_yield_map)
-    logger.info(f"تم ربط بيانات العائد: {tenor_yield_map}")
-
-
-def get_yield_for_tenor(tenor: int) -> Optional[float]:
-    """
-    Get current yield rate for a specific tenor.
-
-    Args:
-        tenor: The tenor in days
-
-    Returns:
-        Current yield rate or None if not available
-    """
-    return StateManager.get(f"latest_yield_{tenor}")
-
-
-def use_latest_auction_data(tenor: int) -> float:
-    """
-    Use latest auction data to set yield rate in calculators.
-
-    Args:
-        tenor: The tenor in days
-
-    Returns:
-        Yield rate to use (default if not available)
-    """
-    default_yield = 25.0  # Default yield if data not available
-
-    yield_rate = get_yield_for_tenor(tenor)
-    if yield_rate is not None:
-        return yield_rate
-
-    # Try to connect data again if not available
-    connect_auction_data_with_calculators()
-
-    # Second attempt to get data after connection
-    yield_rate = get_yield_for_tenor(tenor)
-    return yield_rate if yield_rate is not None else default_yield
-
-
-def render_date_cards(purchase_date: str, sale_date: str, maturity_date: str) -> None:
-    """
-    Render date cards in a centered layout.
-    عرض بطاقات التواريخ في تخطيط متمركز.
-
-    Args:
-        purchase_date: Purchase date string
-        sale_date: Sale date string
-        maturity_date: Maturity date string
-    """
-    date_cards_html = f"""
-    <div class="date-cards-container">
-        <div class="date-card">
-            <div class="date-card-icon">📅</div>
-            <div class="date-card-label">تاريخ الشراء</div>
-            <div class="date-card-value">{prepare_arabic_text(purchase_date)}</div>
-        </div>
-        <div class="date-card">
-            <div class="date-card-icon">💰</div>
-            <div class="date-card-label">تاريخ البيع</div>
-            <div class="date-card-value">{prepare_arabic_text(sale_date)}</div>
-        </div>
-        <div class="date-card">
-            <div class="date-card-icon">🎯</div>
-            <div class="date-card-label">تاريخ الاستحقاق</div>
-            <div class="date-card-value">{prepare_arabic_text(maturity_date)}</div>
-        </div>
-    </div>
-    """
-    st.markdown(date_cards_html, unsafe_allow_html=True)
 
 
 def validate_face_value(value) -> Optional[str]:

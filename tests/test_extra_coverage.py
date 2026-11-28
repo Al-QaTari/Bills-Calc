@@ -68,7 +68,6 @@ def test_enhanced_cache_without_redis_is_safe():
     assert cache.set("df_latest", pd.DataFrame({"a": [1]})) is False
     assert cache.invalidate("df_latest") is False
     assert cache.exists("df_latest") is False
-    assert cache.invalidate_pattern("*") == 0
 
 
 # ---------- AlertManager في update_data ----------

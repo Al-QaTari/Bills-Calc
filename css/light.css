@@ -15,7 +15,6 @@
     --color-success-text: #047857;
     --color-danger-text: #b91c1c;
     --color-warning-text: #b45309;
-    --color-info-text: #0e7490;
 
     --bg-gradient-start: #f8fafc;
     --bg-gradient-mid: #eef2ff;
@@ -34,16 +33,16 @@
 }
 
 /* خطوط الأيقونات (إيموجي) تفضل خطوط الألوان في كل الأنظمة */
-.section-icon,.divider-icon,.hero-icon,.tenor-card-icon,.fee-card-icon{
+.section-icon,.divider-icon,.hero-icon,.tenor-card-icon{
     font-family: "Source Sans", "Segoe UI", "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", "Segoe UI Symbol", sans-serif;
 }
 
 /* --- البطاقات --- */
-.card,.tenor-card,.metric-card,.date-card,.insight-card,.results-card{
+.card,.tenor-card,.metric-card,.date-card{
     background: var(--surface-color);
     border-color: var(--surface-border);
 }
-.card--header,.light-hero-card{
+.light-hero-card{
     background: linear-gradient(135deg, #dbeafe 0%, #ede9fe 100%);
     border: 1.5px solid rgba(37, 99, 235, 0.25);
     box-shadow: var(--shadow-md);
@@ -51,9 +50,6 @@
 .card--section-header, .section-header {
     background: linear-gradient(135deg, #dbeafe 0%, #ede9fe 100%);
     border-color: rgba(37, 99, 235, 0.2);
-}
-.results-card, .card--results {
-    background: linear-gradient(135deg, #eff6ff 0%, #f1f5f9 100%);
 }
 .card::before { background: linear-gradient(90deg, transparent, rgba(37,99,235,0.08), transparent); }
 .light-hero-card h1,.author-info span{
@@ -100,10 +96,7 @@
 .update-message.warning { background: #fffbeb; border-color: #fcd34d; color: #92400e; }
 .update-message.warning .card-msg { background: rgba(245,158,11,0.12); border-color: rgba(245,158,11,0.35); }
 .update-message.success { background: #ecfdf5; border-color: #6ee7b7; color: #065f46; }
-.notes { background-color: #f1f5f9; color: #334155; }
 .next-auction-date-beauty span { background: #fffbeb; box-shadow: 0 2px 10px rgba(15,23,42,0.12); }
-.fee-card-title, .fee-results-label, .fee-results-note { color: #92400e; }
-.fee-card-description { color: #475569; }
 .auction-title-span {
     background: linear-gradient(135deg, #dbeafe 0%, #ede9fe 50%, #fce7f3 100%);
     color: #0f172a;
@@ -116,9 +109,7 @@
 ::-webkit-scrollbar-track { background: #e2e8f0; }
 
 /* لون التوهج في الوضع الفاتح (polish.css) */
-:root { --glow-rgb: 37, 99, 235; }
 div[data-testid="stExpander"] summary, div[data-testid="stExpander"] summary p { color: #0f172a !important; }
-
 
 /* v7: نفس تدرجات الألوان (أزرق/بنفسجي/ذهبي) في الوضع الفاتح */
 :root {

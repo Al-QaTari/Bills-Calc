@@ -30,9 +30,6 @@ from treasury_core.models import PrimaryYieldInput, SecondarySaleInput
 def test_tenors_definition_is_current():
     """الآجال الأساسية 91/182/273/364. 357 و336 هم نفس أذن السنة وبيتوحدوا لـ 364."""
     assert C.TENORS == [91, 182, 273, 364]
-    assert C.INITIAL_DATA[C.TENOR_COLUMN_NAME] == C.TENORS
-    assert len(C.INITIAL_DATA[C.YIELD_COLUMN_NAME]) == len(C.TENORS)
-    assert len(C.INITIAL_DATA[C.SESSION_DATE_COLUMN_NAME]) == len(C.TENORS)
 
 
 def test_no_hardcoded_tenor_lists_in_ui():
