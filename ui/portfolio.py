@@ -452,7 +452,9 @@ def _show_table(df: pd.DataFrame) -> None:
         )
         for c in df.columns
     }
-    st.dataframe(style_table_text(df), width="stretch", hide_index=True, column_config=cfg)
+    st.dataframe(
+        style_table_text(df), width="stretch", hide_index=True, column_config=cfg
+    )
 
 
 def _render_statement_confirmation(store, sel, r) -> None:

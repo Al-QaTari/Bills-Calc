@@ -183,6 +183,6 @@ def test_browser_compatibility():
         if prefixed.startswith("-webkit-scrollbar"):
             continue
         standard = prefixed.replace("-webkit-", "", 1)
-        assert re.search(rf"(?<![-\w]){standard}\s*:", css_no_comments), (
-            f"{prefixed} من غير النسخة القياسية {standard}"
-        )
+        assert re.search(
+            rf"(?<![-\w]){standard}\s*:", css_no_comments
+        ), f"{prefixed} من غير النسخة القياسية {standard}"

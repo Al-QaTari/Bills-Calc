@@ -115,7 +115,11 @@ def test_table_text_is_darkened_only_in_light_mode_and_none_is_a_dash():
 
 
 def test_every_table_uses_the_shared_style_helper():
-    for path in ("ui/portfolio.py", "ui/historical_data_view.py", "secret_admin_panel.py"):
+    for path in (
+        "ui/portfolio.py",
+        "ui/historical_data_view.py",
+        "secret_admin_panel.py",
+    ):
         src = _read(path)
         assert "style_table_text" in src, path
     assert _read("ui/portfolio.py").count("style_table_text(") == 2
