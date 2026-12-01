@@ -275,6 +275,8 @@ purchases = Table(
     Column("actual_proceeds", Float, nullable=True),
     # تاريخ إرسال تنبيه الاستحقاق (مرة واحدة لكل أذن). NULL = لسه ما اتبعتش.
     Column("alerted_on", Date, nullable=True),
+    # آخر مرحلة تنبيه اتبعتت: 1 = قبل الاستحقاق بيوم، 2 = يوم الاستحقاق. NULL = لسه ولا واحدة.
+    Column("alert_stage", Integer, nullable=True),
     # القيم اللي اتأكدت من كشف الحساب واحدة واحدة (مفاتيح مفصولة بفاصلة). NULL = صف قديم.
     Column("confirmed_fields", String, nullable=True),
 )
@@ -336,7 +338,11 @@ class LedgerStore:
         from sqlalchemy import inspect, text
 
         have = {c["name"] for c in inspect(self.engine).get_columns(purchases.name)}
-        wanted = (("alerted_on", "DATE"), ("confirmed_fields", "VARCHAR"))
+        wanted = (
+            ("alerted_on", "DATE"),
+            ("confirmed_fields", "VARCHAR"),
+            ("alert_stage", "INTEGER"),
+        )
         for name, sql_type in wanted:
             if name not in have:
                 with self.engine.begin() as conn:
@@ -346,8 +352,8 @@ class LedgerStore:
                         )
                     )
 
-    def mark_alerted(self, row_id: int, when: date) -> None:
-        self.update_row(row_id, {"alerted_on": when})
+    def mark_alerted(self, row_id: int, when: date, stage: int = 2) -> None:
+        self.update_row(row_id, {"alerted_on": when, "alert_stage": stage})
 
     def add(self, data: Dict[str, Any]) -> int:
         values = {k: v for k, v in data.items() if k in _LEDGER_COLS and k != "id"}
@@ -702,28 +708,36 @@ def cap_timeline(items: List[Dict[str, Any]]):
 # ---------------------------------------------------------------------------
 # تنبيه الاستحقاق (بيرجّع نصوص بس، الإرسال في scripts/ledger_maturity_alert.py)
 # ---------------------------------------------------------------------------
-ALERT_WINDOW_DAYS = 4
+STAGE_DAY_BEFORE = 1
+STAGE_DUE_DAY = 2
 
 
-def due_alerts(
-    rows: List[Dict[str, Any]], today: date, window: int = ALERT_WINDOW_DAYS
-) -> List[Dict[str, Any]]:
+def due_alerts(rows: List[Dict[str, Any]], today: date) -> List[Dict[str, Any]]:
     """
-    أذون مفتوحة بتستحق خلال `window` يوم (أو استحقت ومفيش أرقام كشف)، ولسه ماتنبّهش عليها.
-    الشغل بيتم مرتين في الأسبوع، فبنستخدم نافذة مش يوم بالظبط. alerted_on بيمنع التكرار.
+    تنبيهين لكل أذن مفتوح: قبل الاستحقاق بيوم (stage 1) ويوم الاستحقاق (stage 2).
+    alert_stage بيمنع التكرار. لو يوم فات من غير تشغيل، التنبيه بيتبعت مرة واحدة في أول تشغيل
+    وبيتعلّم متأخر (days_left < 0). لو الأذن اتسجل ويومه هو الاستحقاق، بيتبعت تنبيه اليوم بس.
     """
     out = []
     nums = _numbers_by_id(rows)
     for r in rows:
-        if not is_open(r) or r.get("alerted_on") is not None:
+        if not is_open(r):
             continue
+        done = r.get("alert_stage") or 0
         days_left = (r["maturity_date"] - today).days
-        if days_left > window:
+        if days_left <= 0:
+            stage = STAGE_DUE_DAY
+        elif days_left == 1:
+            stage = STAGE_DAY_BEFORE
+        else:
+            continue
+        if done >= stage:
             continue
         out.append(
             {
                 "id": r["id"],
                 "no": nums[r["id"]],
+                "stage": stage,
                 "days_left": days_left,
                 "maturity_date": r["maturity_date"],
                 "face_value": float(r["face_value"]),
@@ -741,9 +755,9 @@ def alert_text(a: Dict[str, Any]) -> str:
     if d < 0:
         head = f"أذن #{no} استحق من {-d} يوم ({a['maturity_date'].isoformat()}) وأرقام الكشف لسه مش مسجلة"
     elif d == 0:
-        head = f"أذن #{no} بيستحق النهارده ({a['maturity_date'].isoformat()})"
+        head = f"حان الآن موعد استحقاق أذن #{no} ({a['maturity_date'].isoformat()})"
     else:
-        head = f"أذن #{no} بيستحق بعد {d} يوم ({a['maturity_date'].isoformat()})"
+        head = f"أذن #{no} بيستحق بكرة ({a['maturity_date'].isoformat()})"
     return (
         f"⏰ {head}\n"
         f"القيمة الاسمية: {a['face_value']:,.2f} جنيه\n"

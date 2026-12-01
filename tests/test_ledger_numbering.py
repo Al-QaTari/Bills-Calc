@@ -63,12 +63,12 @@ def test_timeline_alerts_and_csv_use_display_number():
     rows = _rows([4, 8])
     items = {i["id"]: i["no"] for i in ledger.timeline_items(rows, TODAY)}
     assert items == {4: 1, 8: 2}
-    alerts = ledger.due_alerts(rows, date(2026, 11, 30))
+    alerts = ledger.due_alerts(rows, date(2026, 12, 1))
     assert {a["id"]: a["no"] for a in alerts} == {4: 1, 8: 2}
     text = ledger.alert_text(alerts[1])
     assert "أذن #2 " in text and "#8" not in text
     # alert for the only bill left is #1
-    only = ledger.due_alerts(_rows([12]), date(2026, 11, 30))
+    only = ledger.due_alerts(_rows([12]), date(2026, 12, 1))
     assert "أذن #1 " in ledger.alert_text(only[0])
 
 
