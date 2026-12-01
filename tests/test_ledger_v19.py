@@ -257,4 +257,16 @@ def test_unavailable_reason_names_cause_without_leaking_details(monkeypatch):
             raise ledger.LedgerUnavailable("x") from inner
     except ledger.LedgerUnavailable as e:
         monkeypatch.setenv("POSTGRES_URI", "postgresql://u:p@h/d")
-        assert "package missing" in m._reason(e)
+        assert "python module missing" in m._reason(e)
+
+
+@pytest.mark.parametrize(
+    "uri", ["postgres://u:p@h/d", "postgresql://u:p@h/d?sslmode=require"]
+)
+def test_engine_always_uses_psycopg2_driver(monkeypatch, uri):
+    """SQLAlchemy 2.1+ بتختار psycopg (v3) لو من غير سائق: لازم السائق يتحدد صراحة."""
+    monkeypatch.setenv("POSTGRES_URI", uri)
+    ledger._ENGINES.clear()
+    eng = ledger._get_engine()
+    assert eng.url.drivername == "postgresql+psycopg2"
+    ledger._ENGINES.clear()
