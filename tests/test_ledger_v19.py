@@ -222,3 +222,39 @@ def test_legacy_alerted_on_does_not_block_new_stages_and_empty_ledger_is_quiet()
     assert ledger.due_alerts([], date(2026, 12, 1)) == []
     sold = _with_id([_bill(date(2026, 9, 2), 91, sold_on=date(2026, 11, 20))])
     assert ledger.due_alerts(sold, date(2026, 12, 2)) == []
+
+
+def test_unavailable_reason_names_cause_without_leaking_details(monkeypatch):
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
+    import ledger_maturity_alert as m
+
+    monkeypatch.setenv("POSTGRES_URI", "postgresql://u:secretpw@host.example/db")
+
+    def wrap(msg):
+        try:
+            try:
+                raise RuntimeError(msg)
+            except RuntimeError as inner:
+                raise ledger.LedgerUnavailable("x") from inner
+        except ledger.LedgerUnavailable as e:
+            return m._reason(e)
+
+    r = wrap(
+        'connection to server at "host.example" failed: unsupported startup parameter in options'
+    )
+    assert "POOLER" in r and "host.example" not in r and "secretpw" not in r
+    assert "wrong user or password" in wrap("password authentication failed for user u")
+    assert "timed out" in wrap("connection timeout expired")
+    assert "ALTER TABLE" in wrap("permission denied for table x")
+    assert "locked" in wrap("canceling statement due to statement timeout")
+    monkeypatch.delenv("POSTGRES_URI")
+    assert "empty or missing" in wrap("anything")
+
+    try:
+        try:
+            raise ModuleNotFoundError("psycopg2")
+        except ModuleNotFoundError as inner:
+            raise ledger.LedgerUnavailable("x") from inner
+    except ledger.LedgerUnavailable as e:
+        monkeypatch.setenv("POSTGRES_URI", "postgresql://u:p@h/d")
+        assert "package missing" in m._reason(e)

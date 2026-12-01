@@ -30,6 +30,50 @@ def send(text: str) -> bool:
     return r.ok
 
 
+def _chain(e: BaseException):
+    seen = []
+    while e is not None and e not in seen:
+        seen.append(e)
+        e = e.__cause__
+    return seen
+
+
+def _reason(e: BaseException) -> str:
+    """سبب آمن للطباعة في لوج عام: تصنيف بس، من غير نص الخطأ (ممكن فيه اسم السيرفر)."""
+    root = e
+    while root.__cause__ is not None:
+        root = root.__cause__
+    msg = (str(e) + " " + str(root)).lower()
+    names = " ".join(type(x).__name__ for x in _chain(e)).lower()
+    if "غير مضبوط" in msg or not os.environ.get("POSTGRES_URI"):
+        return "POSTGRES_URI secret is empty or missing in this repo"
+    if "modulenotfound" in names or "importerror" in names or "nosuchmodule" in names:
+        return f"python package missing or driver not loadable ({type(root).__name__}): check the pip install step"
+    if (
+        "insufficientprivilege" in names
+        or "permission denied" in msg
+        or "must be owner" in msg
+    ):
+        return (
+            "database user has no permission to add the new column: run once as the "
+            "table owner: ALTER TABLE tbill_purchases ADD COLUMN IF NOT EXISTS alert_stage INTEGER, "
+            "ADD COLUMN IF NOT EXISTS alerted_on DATE, ADD COLUMN IF NOT EXISTS confirmed_fields VARCHAR"
+        )
+    if "lock" in names or "querycanceled" in names or "statement timeout" in msg:
+        return "database busy or table locked (statement timeout): will retry next run"
+    if "startup parameter" in msg:
+        return "server rejected startup options: POSTGRES_URI is the POOLER url, use the DIRECT url (no -pooler)"
+    if "password authentication" in msg or "authentication failed" in msg:
+        return "login failed: wrong user or password in POSTGRES_URI"
+    if "timeout expired" in msg or "timed out" in msg:
+        return "connection timed out (database waking up or unreachable)"
+    if "could not translate host" in msg or "name or service" in msg:
+        return "host name not found: check POSTGRES_URI"
+    if "ssl" in msg:
+        return "ssl problem: check sslmode in POSTGRES_URI"
+    return f"{type(root).__name__} (chain: {names})"
+
+
 def run(today: date, rows, enabled: bool, sender=send, store=None) -> int:
     """
     بيرجع عدد التنبيهات المستحقة، أو سالب عدد اللي فشل.
@@ -62,7 +106,7 @@ def main() -> int:
         store = ledger.LedgerStore()
         rows = store.list_all()
     except Exception as e:  # noqa: BLE001  (من غير تفاصيل اتصال في اللوج)
-        print(f"ledger unavailable: {type(e).__name__}. nothing sent.")
+        print(f"ledger unavailable: {_reason(e)}. nothing sent.")
         return 1
     n = run(cairo_now().date(), rows, enabled, store=store)
     if n < 0:
