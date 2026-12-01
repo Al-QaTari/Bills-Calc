@@ -99,7 +99,7 @@ def test_alert_send_failure_is_not_marked_and_retries(capsys):
 
     store = ledger.LedgerStore(engine=create_engine("sqlite://"))
     store.add(_bill(date(2026, 9, 2), 91))
-    d = date(2026, 11, 30)
+    d = date(2026, 12, 1)
     assert m.run(d, store.list_all(), True, sender=lambda t: False, store=store) == -1
     assert store.list_all()[0]["alerted_on"] is None  # هيتعاد بكره
     assert m.run(d, store.list_all(), True, sender=lambda t: True, store=store) == 1
@@ -127,23 +127,20 @@ def test_old_table_without_alerted_on_is_upgraded():
     assert "alerted_on" in cols
 
 
-def test_workflow_step_inside_existing_scrape_job_is_safe():
-    p = os.path.join(ROOT, ".github", "workflows", "scheduled_scrape.yml")
-    src = open(p, encoding="utf-8").read()
-    assert not os.path.exists(
-        os.path.join(ROOT, ".github", "workflows", "ledger_maturity_alert.yml")
-    )
-    i = src.index("Ledger maturity alert")
-    step = src[i : src.index("- name:", i + 10)]
-    assert "continue-on-error: true" in step
-    assert "vars.LEDGER_ALERTS_ENABLED || '0'" in step
-    assert set(re.findall(r"secrets\.([A-Z_]+)", step)) == {
+def test_alert_workflow_is_separate_light_and_scraper_untouched():
+    wf = os.path.join(ROOT, ".github", "workflows")
+    scrape = open(os.path.join(wf, "scheduled_scrape.yml"), encoding="utf-8").read()
+    assert "ledger_maturity_alert" not in scrape  # الـ scraper مالوش علاقة بالتنبيه
+    src = open(os.path.join(wf, "ledger_alerts.yml"), encoding="utf-8").read()
+    assert "vars.LEDGER_ALERTS_ENABLED || '0'" in src
+    assert set(re.findall(r"secrets\.([A-Z_]+)", src)) == {
         "POSTGRES_URI",
         "TELEGRAM_BOT_TOKEN",
         "TELEGRAM_CHAT_ID",
     }
-    # بعد جلب البيانات وقبل الـ commit
-    assert src.index("python update_data.py") < i < src.index("uses: stefanzweifel")
+    assert "permissions: {}" in src and "concurrency" in src
+    assert "git-auto-commit" not in src and "git push" not in src  # من غير commits
+    assert len(re.findall(r"cron:", src)) == 1 and "5,9,13,17" in src  # 4 مرات يوميًا
 
 
 # ---- جلسات وباسورد (AppTest) ----

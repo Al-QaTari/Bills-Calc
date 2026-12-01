@@ -1,0 +1,39 @@
+name: Ledger maturity alerts
+
+# تنبيه تليجرام لأذون «محفظتي»: قبل الاستحقاق بيوم ويوم الاستحقاق.
+# workflow منفصل وخفيف: 4 تشغيلات في اليوم، من غير أي commit، ومش بيلمس الـ scraper ولا جداول CBE.
+# لو الدفتر فاضي أو مفيش أذن مفتوح: استعلام واحد صغير وبيخرج.
+# الإرسال الفعلي بس لو Repository Variable اسمه LEDGER_ALERTS_ENABLED = 1 (غير كده: dry-run).
+on:
+  schedule:
+    - cron: '17 5,9,13,17 * * *'
+  workflow_dispatch:
+
+permissions: {}
+concurrency: { group: ledger-alerts, cancel-in-progress: false }
+
+jobs:
+  alert:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            ledger.py
+            constants.py
+            timeutil.py
+            scripts/ledger_maturity_alert.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install minimal deps
+        run: pip install --quiet requests sqlalchemy psycopg2-binary pytz
+      - name: Send due alerts
+        env:
+          POSTGRES_URI: ${{ secrets.POSTGRES_URI }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          LEDGER_ALERTS_ENABLED: ${{ vars.LEDGER_ALERTS_ENABLED || '0' }}
+        run: python scripts/ledger_maturity_alert.py

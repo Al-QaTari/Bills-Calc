@@ -2,7 +2,7 @@
 
 import os
 import sys
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 from sqlalchemy import create_engine
@@ -78,7 +78,7 @@ def test_timeline_status_colors_and_percent():
     assert ledger.timeline_items(rows, TODAY)[-1]["id"] == 4
 
 
-def test_due_alerts_window_overdue_and_once_per_bill():
+def test_due_alerts_day_before_and_due_day_once_per_bill():
     rows = _with_id(
         [
             _bill(date(2026, 9, 2), 91),  # 2026-12-02
@@ -90,19 +90,26 @@ def test_due_alerts_window_overdue_and_once_per_bill():
                 actual_tax_debit=100.0,
             ),  # منزّل: مايتنبّهش
             _bill(date(2026, 8, 20), 91),  # استحق 2026-11-19 من غير كشف
-            _bill(
-                date(2026, 9, 2), 91, alerted_on=date(2026, 11, 28)
-            ),  # اتنبّه قبل كده
+            _bill(date(2026, 9, 2), 91, alert_stage=1),  # اتنبّه قبلها بيوم
+            _bill(date(2026, 9, 2), 91, alert_stage=2),  # اتنبّه خلاص
         ]
     )
-    ids = lambda d: [a["id"] for a in ledger.due_alerts(rows, d)]  # noqa: E731
-    assert ids(date(2026, 11, 27)) == [4]  # 12-02 بعد 5 أيام: برا النافذة (4)
-    assert ids(date(2026, 11, 28)) == [4, 1]
-    assert ids(date(2026, 12, 1)) == [4, 1, 2]
-    assert ids(date(2026, 11, 20)) == [4]  # 12-02 لسه بعيد (12 يوم)
+
+    def ids(d):
+        return [(a["id"], a["stage"]) for a in ledger.due_alerts(rows, d)]
+
+    assert ids(date(2026, 11, 25)) == [(4, 2)]  # لسه بعيد، والمتأخر بيتبعت
+    assert ids(date(2026, 11, 30)) == [(4, 2)]  # 12-02 بعد يومين: مفيش
+    assert ids(date(2026, 12, 1)) == [(4, 2), (1, 1)]  # بكرة: stage 1 (مش للمنبَّه)
+    assert ids(date(2026, 12, 2)) == [(4, 2), (1, 2), (5, 2)]  # يوم الاستحقاق
+    assert ids(date(2026, 12, 4)) == [(4, 2), (1, 2), (5, 2), (2, 1)]
     assert ids(date(2026, 10, 1)) == []
     txt = ledger.alert_text(ledger.due_alerts(rows, date(2026, 11, 27))[0])
     assert "استحق من" in txt and "تقدير" in txt
+    assert "بكرة" in ledger.alert_text(ledger.due_alerts(rows, date(2026, 12, 1))[1])
+    assert "حان الآن" in ledger.alert_text(
+        ledger.due_alerts(rows, date(2026, 12, 2))[1]
+    )
 
 
 def test_alert_script_dry_run_does_not_send(capsys):
@@ -119,15 +126,21 @@ def test_alert_script_dry_run_does_not_send(capsys):
         sent.append(t)
         return True
 
-    d = date(2026, 11, 30)
+    d = date(2026, 12, 1)
     assert m.run(d, rows, False, sender=ok, store=store) == 1  # dry-run
     assert sent == [] and "dry-run" in capsys.readouterr().out
-    assert store.list_all()[0]["alerted_on"] is None  # مفيش علامة في dry-run
+    assert store.list_all()[0]["alert_stage"] is None  # مفيش علامة في dry-run
     assert m.run(d, rows, True, sender=ok, store=store) == 1
-    assert len(sent) == 1 and store.list_all()[0]["alerted_on"] == d
-    # التشغيلة الجاية (بعد 3 أيام): مفيش تكرار
+    r0 = store.list_all()[0]
+    assert len(sent) == 1 and r0["alerted_on"] == d and r0["alert_stage"] == 1
+    # نفس اليوم تاني: مفيش تكرار
+    assert m.run(d, store.list_all(), True, sender=ok, store=store) == 0
+    # يوم الاستحقاق: تنبيه تاني مرة واحدة بس
+    d2 = date(2026, 12, 2)
+    assert m.run(d2, store.list_all(), True, sender=ok, store=store) == 1
+    assert m.run(d2, store.list_all(), True, sender=ok, store=store) == 0
     assert m.run(date(2026, 12, 3), store.list_all(), True, sender=ok, store=store) == 0
-    assert len(sent) == 1
+    assert len(sent) == 2 and store.list_all()[0]["alert_stage"] == 2
 
 
 def test_send_without_telegram_secrets_returns_false(monkeypatch):
@@ -147,7 +160,7 @@ def test_features_together_on_one_store():
     rows = store.list_all()
     assert ledger.top_summary(rows, TODAY)["open_count"] == 2
     assert len(ledger.timeline_items(rows, TODAY)) == 2
-    assert len(ledger.due_alerts(rows, date(2026, 11, 30))) == 1
+    assert len(ledger.due_alerts(rows, date(2026, 12, 1))) == 1
     assert ledger.rows_to_csv(rows).count("\n") >= 3
     rep = ledger.annual_report(rows, 2026, 2)
     assert (
@@ -169,3 +182,43 @@ def test_ledger_page_isolated_from_calculators_and_admin():
         if os.path.exists(p):
             src = open(p, encoding="utf-8").read()
             assert "import ledger" not in src and "from ledger" not in src
+
+
+def test_four_runs_a_day_no_duplicates_full_lifecycle():
+    """4 تشغيلات في اليوم على مدى أيام: تنبيه بيوم + تنبيه يوم الاستحقاق، ولا تكرار."""
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
+    import ledger_maturity_alert as m
+
+    store = ledger.LedgerStore(engine=create_engine("sqlite://"))
+    store.add(_bill(date(2026, 9, 2), 91))  # 12-02
+    sent = []
+    day = date(2026, 11, 27)
+    while day <= date(2026, 12, 6):
+        for _ in range(4):
+            m.run(
+                day,
+                store.list_all(),
+                True,
+                sender=lambda t: sent.append((day, t)) or True,
+                store=store,
+            )
+        day += timedelta(days=1)
+    assert [d for d, _ in sent] == [date(2026, 12, 1), date(2026, 12, 2)]
+
+
+def test_missed_day_sends_late_alert_once_and_skips_stage_one():
+    store = ledger.LedgerStore(engine=create_engine("sqlite://"))
+    store.add(_bill(date(2026, 9, 2), 91))
+    rows = store.list_all()
+    a = ledger.due_alerts(rows, date(2026, 12, 4))  # GitHub وقع 3 أيام
+    assert len(a) == 1 and a[0]["stage"] == 2 and a[0]["days_left"] == -2
+    store.mark_alerted(a[0]["id"], date(2026, 12, 4), 2)
+    assert ledger.due_alerts(store.list_all(), date(2026, 12, 5)) == []
+
+
+def test_legacy_alerted_on_does_not_block_new_stages_and_empty_ledger_is_quiet():
+    legacy = _with_id([_bill(date(2026, 9, 2), 91, alerted_on=date(2026, 11, 28))])
+    assert len(ledger.due_alerts(legacy, date(2026, 12, 1))) == 1
+    assert ledger.due_alerts([], date(2026, 12, 1)) == []
+    sold = _with_id([_bill(date(2026, 9, 2), 91, sold_on=date(2026, 11, 20))])
+    assert ledger.due_alerts(sold, date(2026, 12, 2)) == []

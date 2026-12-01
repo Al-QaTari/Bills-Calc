@@ -45,7 +45,7 @@ def run(today: date, rows, enabled: bool, sender=send, store=None) -> int:
         if sender(text):
             if store is not None:
                 try:
-                    store.mark_alerted(a["id"], today)
+                    store.mark_alerted(a["id"], today, a["stage"])
                 except Exception as e:  # noqa: BLE001
                     print(f"sent #{a['no']} but could not mark it: {type(e).__name__}")
         else:
