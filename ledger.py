@@ -293,7 +293,11 @@ def _get_engine():
     uri = os.environ.get("POSTGRES_URI")
     if not uri:
         raise LedgerUnavailable("POSTGRES_URI غير مضبوط")
-    uri = uri.replace("postgres://", "postgresql+psycopg2://", 1)
+    # السائق صريح (psycopg2) عشان SQLAlchemy 2.1+ بتستخدم psycopg (v3) لو الرابط postgresql:// من غير سائق
+    for prefix in ("postgres://", "postgresql://"):
+        if uri.startswith(prefix):
+            uri = "postgresql+psycopg2://" + uri[len(prefix) :]
+            break
     try:
         eng = _ENGINES.get(uri)
         if eng is None:

@@ -48,7 +48,8 @@ def _reason(e: BaseException) -> str:
     if "غير مضبوط" in msg or not os.environ.get("POSTGRES_URI"):
         return "POSTGRES_URI secret is empty or missing in this repo"
     if "modulenotfound" in names or "importerror" in names or "nosuchmodule" in names:
-        return f"python package missing or driver not loadable ({type(root).__name__}): check the pip install step"
+        mod = getattr(root, "name", None) or "?"
+        return f"python module missing: {mod} ({type(root).__name__}): add it to the pip install step"
     if (
         "insufficientprivilege" in names
         or "permission denied" in msg
