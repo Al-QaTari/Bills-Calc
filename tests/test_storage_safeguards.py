@@ -324,7 +324,7 @@ def test_backup_script_raises_storage_alert_on_a_really_filled_database(tmp_path
         )
     with e.connect() as c:  # بعد الـ commit: الحجم الحقيقي
         size_mb = c.execute(
-            text("SELECT pg_database_size(current_database())/1048576")
+            text("SELECT sum(pg_database_size(datname))/1048576 FROM pg_database")
         ).scalar()
     try:
         bare = tmp_path / "bk.git"
@@ -395,3 +395,65 @@ def test_backup_script_refuses_a_file_github_would_block():
     assert "99614720" in sh and "GitHub blocks files over 100 MB" in sh
     # الفحص قبل أي commit أو push
     assert sh.index("99614720") < sh.index("git push")
+
+
+def test_backup_script_measures_all_databases_with_a_safe_fallback():
+    sh = _src("scripts", "db_backup.sh")
+    assert "sum(pg_database_size(datname))" in sh and "from pg_database" in sh
+    assert sh.count("|| true") >= 2  # كل استعلام حجم مش بيوقف النسخ لو فشل
+    assert "current_database()" in sh  # البديل لو الجمع فشل
+
+
+@pytest.mark.skipif(not LOCAL_PG, reason="needs a LOCAL PostgreSQL test database")
+def test_storage_size_counts_all_databases_and_falls_back_to_current(tmp_path):
+    import shutil
+
+    if not (shutil.which("gpg") and shutil.which("pg_dump") and shutil.which("psql")):
+        pytest.skip("needs gpg, pg_dump, psql")
+    ver = subprocess.run(
+        ["pg_dump", "--version"], capture_output=True, text=True
+    ).stdout
+    if int(re.findall(r"\d+", ver)[0]) < 17:
+        pytest.skip("pg_dump 17+ needed")
+    e = dm.make_engine()
+    with e.connect() as c:
+        total = c.execute(
+            text("SELECT sum(pg_database_size(datname))/1048576 FROM pg_database")
+        ).scalar()
+        cur = c.execute(
+            text("SELECT pg_database_size(current_database())/1048576")
+        ).scalar()
+    assert total > cur  # فيه قواعد تانية (template0/1, postgres) بتتحسب
+
+    def storage_line(shim: bool):
+        env = dict(
+            os.environ,
+            BACKUP_PASSPHRASE="x",
+            BACKUP_REPO_URL="file:///nonexistent",
+            STORAGE_LIMIT_MB="100000",
+        )
+        if shim:  # psql مزيف بيفشل في استعلام الجمع بس، ويشغّل الحقيقي في الباقي
+            real = shutil.which("psql")
+            fake = tmp_path / "bin"
+            fake.mkdir(exist_ok=True)
+            (fake / "psql").write_text(
+                '#!/bin/bash\ncase "$*" in *"from pg_database"*) exit 1;; esac\nexec '
+                + real
+                + ' "$@"\n'
+            )
+            (fake / "psql").chmod(0o755)
+            env["PATH"] = f"{fake}:{env['PATH']}"
+        r = subprocess.run(
+            ["bash", os.path.join(ROOT, "scripts", "db_backup.sh")],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        m = re.search(r"INFO storage (\d+) MB", r.stdout)
+        assert m, r.stdout + r.stderr  # الفحص بيطبع الحجم قبل ما يوصل لأي خطوة نسخ
+        return int(m.group(1))
+
+    assert abs(storage_line(False) - int(total)) <= 2
+    assert (
+        abs(storage_line(True) - int(cur)) <= 2
+    )  # الجمع فشل: القاعدة الحالية بس، والسكريبت كمل
