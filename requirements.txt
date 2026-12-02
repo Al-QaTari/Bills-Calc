@@ -34,5 +34,6 @@ SQLAlchemy==2.0.31             # ORM and database management (ORM وإدارة �
 # =============================================================================
 pytest==9.2.0                  # Testing framework (إطار الاختبار)
 pytest-asyncio==1.5.0         # Async testing support (دعم الاختبارات المتزامنة)
+pyyaml==6.0.3                  # Workflow file syntax check in tests
 pgserver==0.1.4                # PostgreSQL مدمج للاختبارات (يشغّل اختبارات postgres في الـCI)
 

@@ -8,7 +8,10 @@ case "$POSTGRES_URI" in *-pooler*) echo "FAIL use the direct (non-pooler) URL"; 
 [ "$(pg_dump --version | grep -oE '[0-9]+' | head -1)" -ge 17 ] || { echo "FAIL pg_dump older than 17"; exit 1; }
 # storage alert (Neon free = 1000 MB per project): warn at 70%, critical at 85%. Never blocks the backup.
 LIMIT_MB=${STORAGE_LIMIT_MB:-1000}; DOW=${DOW:-$(date -u +%u)}
-SIZE_MB=$(psql "$POSTGRES_URI" -Atc "select (pg_database_size(current_database())/1048576)::int" 2>/dev/null || true)
+# Neon counts every database on the branch (its own docs query is sum(pg_database_size(datname))), so use that;
+# if the sum query fails, fall back to the current database only. Neither can stop the backup.
+SIZE_MB=$(psql "$POSTGRES_URI" -Atc "select (sum(pg_database_size(datname))/1048576)::int from pg_database" 2>/dev/null || true)
+[[ "$SIZE_MB" =~ ^[0-9]+$ ]] || SIZE_MB=$(psql "$POSTGRES_URI" -Atc "select (pg_database_size(current_database())/1048576)::int" 2>/dev/null || true)
 if [[ "$SIZE_MB" =~ ^[0-9]+$ ]]; then
   LEVEL=""
   [ $((SIZE_MB*100)) -ge $((LIMIT_MB*70)) ] && [ "$DOW" = "7" ] && LEVEL=warn   # warning: once a week (Sunday)
