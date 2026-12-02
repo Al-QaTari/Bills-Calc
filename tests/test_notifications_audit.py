@@ -463,3 +463,36 @@ def test_alarm_rows_stay_constant_over_a_year(alarm_engine):
             text("select sum(length(alert_hash)+length(sent_at)) from sent_alerts")
         ).scalar()
     assert size < 600  # payload bytes: a few hundred, forever
+
+
+def _panel():
+    pytest.importorskip("streamlit")
+    import secret_admin_panel as S
+
+    obj = S.SecretAdminPanel.__new__(S.SecretAdminPanel)
+    obj.telegram_token = TOKEN
+    obj.telegram_chat_id = CHAT
+    return S, obj
+
+
+def test_panel_test_message_ok_and_payload():
+    S, obj = _panel()
+    with mock.patch.object(S.requests, "post", return_value=_resp()) as p:
+        assert obj._send_test_message() == (True, "")
+    assert p.call_args.args[0] == f"https://api.telegram.org/bot{TOKEN}/sendMessage"
+    assert p.call_args.kwargs["json"]["chat_id"] == CHAT
+
+
+def test_panel_test_message_explains_telegram_error_without_token():
+    S, obj = _panel()
+    r = _resp(False, 400)
+    r.json.return_value = {"ok": False, "description": "Bad Request: chat not found"}
+    with mock.patch.object(S.requests, "post", return_value=r):
+        ok, why = obj._send_test_message()
+    assert ok is False and "chat not found" in why and TOKEN not in why
+    err = requests.ConnectionError(f"url /bot{TOKEN}/sendMessage")
+    with mock.patch.object(S.requests, "post", side_effect=err):
+        ok, why = obj._send_test_message()
+    assert ok is False and TOKEN not in why
+    obj.telegram_chat_id = None
+    assert obj._send_test_message()[0] is False
