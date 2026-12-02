@@ -115,7 +115,11 @@ def render_save_to_ledger() -> None:
                 key=f"ledger_purchase_fee_{int(calc['face_value'])}",
                 help="2.5 لكل 100 ألف بحد أقصى 1000 جنيه (حسب جدول الرسوم). مش مؤكد إنه بيتطبق على الإصدار الأولي.",
             )
-            note = st.text_input("ملاحظة (اختياري)", key="ledger_note")
+            note = st.text_input(
+                "ملاحظة (اختياري)",
+                key="ledger_note",
+                max_chars=C.LEDGER_NOTE_MAX_CHARS,
+            )
 
         if st.button("💾 احفظ في المحفظة", key="ledger_save_confirm", type="primary"):
             if maturity <= issue:
@@ -133,12 +137,15 @@ def render_save_to_ledger() -> None:
                         "custody_fee": custody_fee,
                         "fees_confirmed": False,
                         "confirmed_fields": "",
-                        "note": note or None,
+                        "note": (note or "")[: C.LEDGER_NOTE_MAX_CHARS] or None,
                     }
                 )
             except Exception as e:  # noqa: BLE001
                 logger.error("ledger save failed: %s", type(e).__name__)
-                st.error("تعذر الحفظ. مفيش حاجة اتسجلت.")
+                if "LEDGER_MAX_ROWS" in str(e):
+                    st.error("المحفظة وصلت للحد الأقصى للأذون. مفيش حاجة اتسجلت.")
+                else:
+                    st.error("تعذر الحفظ. مفيش حاجة اتسجلت.")
                 return
             st.session_state["ledger_save_open"] = False
             st.session_state["ledger_flash"] = (
