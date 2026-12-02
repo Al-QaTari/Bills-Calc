@@ -14,6 +14,8 @@ on:
 jobs:
   sync-sqlite:
     runs-on: ubuntu-latest
+    # نفس المجموعة للاتنين: بيكتبوا نفس ملف data/cbe_historical_data.db. بنستنى اللي شغال ومنلغيهوش
+    concurrency: { group: data-commit, cancel-in-progress: false }
     permissions:
       # ضروري للسماح بالكتابة على المستودع
       contents: write
