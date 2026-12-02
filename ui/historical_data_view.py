@@ -7,6 +7,7 @@ from utils import prepare_arabic_text, style_table_text
 from state_manager import StateManager
 import constants as C
 import market_compare as mc
+import ledger
 from tenors import normalize_tenor_column
 from datetime import timedelta
 
@@ -222,7 +223,9 @@ def _my_open_bills():
 
         if not ledger_auth.is_authenticated():
             return None
-        return [r for r in ledger.LedgerStore().list_all() if ledger.is_open(r)]
+        # الترقيم على كل الأذون (زي صفحة المحفظة)، وبعدين نفلتر المفتوح بس
+        numbered = ledger.number_rows(ledger.LedgerStore().list_all())
+        return [r for r in numbered if ledger.is_open(r)]
     except Exception:  # noqa: BLE001  (القاعدة مش متاحة: نكمل من غير أذونك)
         return None
 
@@ -259,7 +262,7 @@ def render_market_insights(df: pd.DataFrame, filtered_df: pd.DataFrame) -> None:
                         (
                             f"{int(mc.normalize_tenor(r['tenor_days']))} يوم",
                             float(r["yield_rate"]),
-                            f"أذنك #{r['id']}",
+                            f"أذنك #{ledger.display_no(r)}",
                         )
                     )
                 fig.add_trace(

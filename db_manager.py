@@ -7,7 +7,6 @@ import streamlit as st
 import pytz
 from timeutil import cairo_now
 from sqlalchemy import create_engine, text
-import sys
 from pathlib import Path
 
 from treasury_core.ports import HistoricalDataStore
@@ -178,6 +177,8 @@ class SQLiteDBManager(HistoricalDataStore):
             logger.info(f"💾 {len(df_to_save)} سجل تم حفظه في SQLite.")
         except Exception as e:
             logger.error(f"Failed to save data to database: {e}", exc_info=True)
+            # مهم: لازم الفشل يوصل للمتصل (زي PostgreSQL). لو اتبلع، التحديث كان هيبان نجح وعداد الفشل يتصفّر.
+            raise
 
     def load_latest_data(
         self,
@@ -263,12 +264,6 @@ class SQLiteDBManager(HistoricalDataStore):
 
                 all_dfs.append(chunk_df)
                 offset += chunk_size
-
-                if sys.getsizeof(all_dfs) > 100 * 1024 * 1024:
-                    logger.warning(
-                        "⚠️ استخدام الذاكرة مرتفع، معالجة البيانات على مراحل"
-                    )
-                    return pd.concat(all_dfs)
 
             if all_dfs:
                 return pd.concat(all_dfs)
@@ -478,7 +473,7 @@ class SQLiteDBManager(HistoricalDataStore):
             raise
 
 
-@st.cache_resource
+@st.cache_resource(show_spinner=False)
 def get_db_manager(
     db_filename: str = C.DB_FILENAME,
 ) -> Tuple[HistoricalDataStore, str]:

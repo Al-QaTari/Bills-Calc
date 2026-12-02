@@ -14,7 +14,10 @@
 
 from typing import Iterable, List, Optional
 
+import logging
 import pandas as pd
+
+logger = logging.getLogger(__name__)
 
 NOMINAL_TENORS = [91, 182, 273, 364]
 TOLERANCE_DAYS = 35
@@ -133,6 +136,6 @@ def calc_days(tenor: int, df: Optional[pd.DataFrame]) -> int:
             rows = df[df["tenor"] == tenor]
             if not rows.empty:
                 return int(rows[ACTUAL_DAYS_COL].iloc[0])
-    except Exception:
-        pass
+    except Exception as e:
+        logger.debug(f"actual days fallback to tenor: {e}")
     return int(tenor)

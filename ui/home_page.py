@@ -15,7 +15,7 @@ import pandas as pd
 import pytz
 from datetime import datetime, timedelta
 from html import escape
-from utils import prepare_arabic_text
+from utils import notify, prepare_arabic_text
 from state_manager import StateManager
 from dependency_container import container
 from treasury_core.ports import HistoricalDataStore
@@ -24,74 +24,78 @@ from sqlalchemy import text
 import constants as C
 from tenors import active_tenors, auction_day_groups, group_label
 import logging
-import subprocess
-import sys
-from pathlib import Path
+import update_runner
+
+logger = logging.getLogger(__name__)
 
 
-def update_data_async(force_refresh: bool = False, is_force_update: bool = False):
+def update_data_async(
+    force_refresh: bool = False, is_force_update: bool = False
+) -> bool:
     """
-    Run data update script asynchronously.
-    تشغيل سكريبت تحديث البيانات بشكل غير متزامن.
+    Start the data update in the background (never blocks the page).
+    بيبدأ التحديث في الخلفية ويرجع فورًا. لو فيه تحديث شغال بالفعل مبيبدأش واحد تاني.
 
-    Args:
-        force_refresh: Whether to force refresh and bypass cache
-        is_force_update: Whether this is a force update button click
+    Returns True if a new update started, False if one was already running.
     """
-    st.session_state.update_status = "updating"
+    return update_runner.start(
+        force_refresh=force_refresh, kind="full" if is_force_update else "quick"
+    )
 
-    if is_force_update:
-        st.session_state.update_message = (
-            "🚀 جاري التحديث الشامل من موقع البنك المركزي (مع تجاهل الكاش)..."
-        )
-    else:
-        st.session_state.update_message = (
-            "🔄 جاري التحديث السريع من موقع البنك المركزي..."
-        )
 
-    try:
-        base_dir = Path(__file__).resolve().parent.parent
-        update_script = str(base_dir / "update_data.py")
-
-        # Prepare command with force refresh flag if needed
-        cmd = [sys.executable, update_script]
-        if force_refresh:
-            cmd.append("--force-refresh")
-
-        # Run script and capture output
-        result = subprocess.run(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            # 5 دقائق: السكربت نفسه بيسمح بـ180 ثانية لجلب البيانات، وزيادة لتشغيل بايثون
-            timeout=300,
-        )
-
-        if result.returncode == 0:
-            st.session_state.update_status = "success"
-            if is_force_update:
-                st.session_state.update_message = "✅ تم التحديث الشامل بنجاح - تم جلب أحدث البيانات من موقع البنك المركزي"
-            else:
-                st.session_state.update_message = (
-                    "✅ تم التحديث السريع بنجاح - البيانات محدثة من موقع البنك المركزي"
-                )
-        else:
-            st.session_state.update_status = "failed"
-            error_msg = result.stderr if result.stderr else "خطأ غير معروف"
-            st.session_state.update_message = (
-                f"❌ فشل التحديث من موقع البنك المركزي\n\nتفاصيل الخطأ:\n{error_msg}"
+def _update_result_message(state: dict) -> tuple:
+    """(level, text) لرسالة نتيجة التحديث حسب حالة update_runner."""
+    full = state.get("kind") == "full"
+    status = state.get("status")
+    if status == "success":
+        if full:
+            return (
+                "success",
+                "✅ تم التحديث الشامل بنجاح - تم جلب أحدث البيانات من موقع البنك المركزي",
             )
-
-    except subprocess.TimeoutExpired:
-        st.session_state.update_status = "failed"
-        st.session_state.update_message = "⏰ انتهت مهلة التحديث (5 دقائق) - قد يكون موقع البنك المركزي بطيئًا، حاول مرة أخرى"
-    except Exception as e:
-        st.session_state.update_status = "failed"
-        error_details = str(e)
-        st.session_state.update_message = (
-            f"❌ فشل التحديث من موقع البنك المركزي\n\nتفاصيل الخطأ:\n{error_details}"
+        return (
+            "success",
+            "✅ تم التحديث السريع بنجاح - البيانات محدثة من موقع البنك المركزي",
         )
+    if status == "timeout":
+        return (
+            "error",
+            "⏰ انتهت مهلة التحديث (5 دقائق) - قد يكون موقع البنك المركزي بطيئًا، حاول مرة أخرى",
+        )
+    error_msg = (state.get("stderr") or "").strip() or "خطأ غير معروف"
+    return (
+        "error",
+        f"❌ فشل التحديث من موقع البنك المركزي\n\nتفاصيل الخطأ:\n{error_msg}",
+    )
+
+
+@st.fragment(run_every=2)
+def _update_progress_poller():
+    """
+    بيراجع حالة التحديث الشغال كل ثانيتين من غير ما يعرض أي حاجة (مفيش مؤشر تحميل ظاهر)
+    وبدون ما يوقف باقي الصفحة. أول ما التحديث يخلص بيعمل إعادة تشغيل كاملة عشان البيانات
+    الجديدة والنتيجة تظهر.
+    """
+    if not update_runner.is_running():
+        st.rerun()
+
+
+def render_update_status() -> None:
+    """يعرض التحديث الشغال، أو نتيجة آخر تحديث مرة واحدة لكل جلسة."""
+    state = update_runner.get_state()
+    if state["status"] == "running":
+        _update_progress_poller()
+        return
+    run_id = state.get("run_id", 0)
+    if "update_seen_run" not in st.session_state:
+        # أول فتح للصفحة: نتيجة تحديث قديم مش خبر جديد. بنعتبرها مقروءة.
+        st.session_state.update_seen_run = run_id
+        return
+    if run_id and st.session_state.get("update_seen_run") != run_id:
+        st.session_state.update_seen_run = run_id
+        level, text = _update_result_message(state)
+        # overlay: بيظهر فوق الصفحة في مكان ثابت، من غير ما يزحزح أي عنصر. الفشل بيفضل لحد ما يقفله.
+        notify(level, text)
 
 
 def _shift_days(dt: datetime, days: int) -> datetime:
@@ -282,8 +286,8 @@ def render_home_page():
     try:
         if last_update_date and last_update_date != "البيانات الأولية":
             last_update_dt = datetime.strptime(last_update_date, "%Y-%m-%d")
-    except Exception:
-        pass
+    except Exception as e:
+        logger.debug(f"تعذر قراءة تاريخ آخر تحديث: {e}")
 
     # Calculate next auction date
     now_cairo = datetime.now(pytz.timezone(C.TIMEZONE))
@@ -402,21 +406,13 @@ def render_home_page():
     # مؤشر القاعدة جنب الزر (مش بياخد مكان في الصفحة)
     render_db_indicator()
     if update_btn_clicked:
-        with st.spinner("🔄 جاري التحديث السريع..."):
-            progress = st.progress(0, text="جاري تحديث البيانات...")
-            for i in range(1, 101, 10):
-                import time
-
-                time.sleep(0.08)
-                progress.progress(i, text=f"جاري تحديث البيانات... {i}%")
-            update_data_async(force_refresh=True, is_force_update=False)
-            progress.progress(100, text="تم التحديث!")
-            st.rerun()
+        # بيبدأ في الخلفية ويرجع فورًا: الصفحة متتوقفش، والتقدم بيظهر تحت (render_update_status)
+        update_data_async(force_refresh=True, is_force_update=False)
+        st.rerun()
 
     # زر الانتقال إلى موقع البنك المركزي (بلون داكن وتفاعل hover)
     st.markdown(
         """
-        </style>
         <div class='centered-container'>
             <a href="https://www.cbe.org.eg/ar/auctions/egp-t-bills" target="_blank">
                 <button class="cbe-link-btn">🌐 الانتقال إلى موقع البنك المركزي - عطاءات أذون الخزانة</button>
@@ -426,20 +422,7 @@ def render_home_page():
         unsafe_allow_html=True,
     )
 
-    # Display update status messages with better styling
-    if st.session_state.get("update_status") == "updating":
-        with st.container():
-            st.info(st.session_state.get("update_message", "جاري التحديث..."))
-    elif st.session_state.get("update_status") == "success":
-        with st.container():
-            st.success(st.session_state.get("update_message", "اكتمل التحديث!"))
-        # Clear status after a short delay
-        st.session_state.update_status = None
-    elif st.session_state.get("update_status") == "failed":
-        with st.container():
-            st.error(st.session_state.get("update_message", "فشل التحديث."))
-        # Clear status after a short delay
-        st.session_state.update_status = None
+    render_update_status()
 
     # Display auction results
     # الآجال بتتحدد من البيانات نفسها، فأي أجل جديد بينزل بيظهر تلقائيًا

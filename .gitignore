@@ -51,3 +51,6 @@ backups/
 # SQLite temporary files (WAL mode)
 *.db-shm
 *.db-wal
+
+# صور الأخطاء اللي بيطلّعها السكرابر (DEBUG)
+debug/

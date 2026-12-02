@@ -373,6 +373,34 @@ class CbeScraper(YieldDataSource):
 
         return base_args
 
+    async def _wait_for_table_ready(self, page, timeout_seconds: float) -> None:
+        """
+        ينتظر لحد ما صفوف الجدول تظهر وعدد الصفوف والنص يثبتوا (مرتين متتاليتين)، بدل
+        networkidle وانتظار ثابت ثانيتين. لو حصل أي مشكلة بيرجع للانتظار الثابت القديم
+        (ثانيتين) فالنتيجة متقلش عن الأول.
+        """
+        try:
+            await page.wait_for_function(
+                "() => document.querySelectorAll('table tr td').length > 0",
+                timeout=timeout_seconds * 1000,
+            )
+            last = None
+            stable = 0
+            deadline = asyncio.get_event_loop().time() + 4.0
+            while asyncio.get_event_loop().time() < deadline:
+                sig = await page.evaluate(
+                    "() => { const t = document.querySelectorAll('table'); "
+                    "return t.length + ':' + Array.from(t).map(x => x.innerText.length).join(',') }"
+                )
+                stable = stable + 1 if sig == last else 0
+                last = sig
+                if stable >= 2:
+                    return
+                await asyncio.sleep(0.25)
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"⚠️ تعذر انتظار ثبات الجدول، انتظار ثابت بدلًا منه: {e}")
+            await asyncio.sleep(2)
+
     @backoff_retry(
         max_retries=3,
         base_delay=5.0,
@@ -463,7 +491,7 @@ class CbeScraper(YieldDataSource):
                         response = await page.goto(
                             cbe_url,
                             timeout=timeout_seconds * 1000,
-                            wait_until="networkidle",
+                            wait_until="domcontentloaded",
                         )
 
                         # التحقق من حالة الاستجابة
@@ -485,8 +513,8 @@ class CbeScraper(YieldDataSource):
                         except Exception as e:
                             logger.warning(f"⚠️ تحذير: لم يتم العثور على جداول: {e}")
 
-                        # إضافة انتظار إضافي للتأكد من تحميل المحتوى
-                        await asyncio.sleep(2)
+                        # بدل انتظار ثابت (networkidle + sleep 2): ننتظر لحد ما صفوف الجدول تظهر وتثبت
+                        await self._wait_for_table_ready(page, timeout_seconds)
 
                         # أخذ لقطة شاشة للتوثيق (في وضع التصحيح)
                         if os.environ.get("DEBUG", "").lower() in ["true", "1"]:
@@ -694,18 +722,18 @@ class CbeScraper(YieldDataSource):
     def get_latest_yields(self) -> Optional[pd.DataFrame]:
         """نسخة متزامنة من get_latest_yields_async"""
         try:
-            if self.is_windows:
-                try:
-                    loop = asyncio.get_running_loop()
-                except RuntimeError:
-                    loop = None
-
-                if loop and loop.is_running():
-                    return asyncio.create_task(self.get_latest_yields_async()).result()
-                else:
-                    return asyncio.run(self.get_latest_yields_async())
-            else:
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
                 return asyncio.run(self.get_latest_yields_async())
+            # فيه loop شغال في الخيط ده (ممكن يحصل على Windows): asyncio.run هيرفض،
+            # فبنشغّل الجلب في خيط تاني بـ loop خاص بيه ونستنى النتيجة.
+            from concurrent.futures import ThreadPoolExecutor
+
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                return pool.submit(
+                    lambda: asyncio.run(self.get_latest_yields_async())
+                ).result()
         except Exception as e:
             logger.error(f"❌ خطأ في get_latest_yields: {e}")
             return None

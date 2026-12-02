@@ -2,7 +2,7 @@
 
 بيشتغل dry-run افتراضيًا (بيطبع بس). الإرسال الفعلي بيحتاج:
   LEDGER_ALERTS_ENABLED=1 + TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID + POSTGRES_URI
-بيتشغّل كخطوة داخل scheduled_scrape.yml (continue-on-error)، وبيفضل dry-run لحد ما المتغير LEDGER_ALERTS_ENABLED=1 يتضبط في الريبو.
+بيتشغّل من .github/workflows/ledger_alerts.yml (مجدول)، وبيفضل dry-run لحد ما المتغير LEDGER_ALERTS_ENABLED=1 يتضبط في الريبو.
 """
 
 import os

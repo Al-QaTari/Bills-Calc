@@ -267,12 +267,17 @@ class PostgresDBManager(HistoricalDataStore):
             return pd.DataFrame(), ("البيانات الأولية", None)
 
     def load_all_historical_data(self) -> pd.DataFrame:
-        df = self._load_all_historical_data_raw()
+        try:
+            df = self._load_all_historical_data_raw()
+        except Exception:
+            # الفشل بيتسجل جوه الدالة المخزّنة. هي بترمي الخطأ عشان st.cache_data
+            # ما يخزّنش جدول فاضي لمدة 10 دقايق بعد عطل مؤقت في القاعدة.
+            return pd.DataFrame()
         return normalize_tenor_column(
             df, C.TENOR_COLUMN_NAME, C.SESSION_DATE_COLUMN_NAME
         )
 
-    @st.cache_data(ttl=600, max_entries=2)
+    @st.cache_data(ttl=600, max_entries=2, show_spinner=False)
     def _load_all_historical_data_raw(_self) -> pd.DataFrame:
         try:
             with _self.engine.connect() as conn:
@@ -294,7 +299,7 @@ class PostgresDBManager(HistoricalDataStore):
                 f"❌ فشل تحميل البيانات التاريخية من PostgreSQL: {str(e)}",
                 exc_info=True,
             )
-            return pd.DataFrame()
+            raise
 
     def check_yield_changes(self, threshold_percent: float = 0.5) -> list:
         """
@@ -475,6 +480,6 @@ class PostgresDBManager(HistoricalDataStore):
             return 0
 
 
-@st.cache_resource
+@st.cache_resource(show_spinner=False)
 def get_db_manager() -> HistoricalDataStore:
     return PostgresDBManager()

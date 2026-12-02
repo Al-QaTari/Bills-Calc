@@ -31,6 +31,9 @@ RUN pip install --upgrade pip && \
 
 COPY . .
 
+# entrypoint.sh متسجّل في git من غير صلاحية تشغيل، فلازم نديها هنا
+RUN chmod +x /home/appuser/app/entrypoint.sh
+
 # Set entrypoint
 ENTRYPOINT ["/home/appuser/app/entrypoint.sh"]
 

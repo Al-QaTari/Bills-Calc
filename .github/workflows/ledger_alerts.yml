@@ -37,3 +37,9 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           LEDGER_ALERTS_ENABLED: ${{ vars.LEDGER_ALERTS_ENABLED || '0' }}
         run: python scripts/ledger_maturity_alert.py
+      - name: Telegram alert if this workflow failed
+        if: failure()
+        env:
+          T: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          C: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: curl -sS -m 20 --fail "https://api.telegram.org/bot$T/sendMessage" -d chat_id="$C" --data-urlencode text="Ledger maturity alerts workflow failed (DB or Telegram problem). Open the Actions tab and check the error." >/dev/null

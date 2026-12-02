@@ -22,7 +22,7 @@ echo "------------------------------------------------------------"
 exec gosu appuser bash -c '
   set -e
   echo "--> Now running as user: $(whoami)"
-  # المتصفح مثبّت وقت بناء الصورة (انظر Dockerfile) — لا حاجة لتثبيته عند كل تشغيل
+  # متصفح Chromium مش مثبّت في الصورة: cbe_scraper بيثبّته تلقائيًا أول مرة التحديث يحتاجه (ويتخزّن في PLAYWRIGHT_BROWSERS_PATH)
   echo "🚀 Executing main command: $@"
   exec "$@"
 ' -- "$@"

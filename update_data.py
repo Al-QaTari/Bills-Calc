@@ -331,6 +331,8 @@ def _alarm_last_day(engine, key: str) -> Optional[str]:
             ).fetchone()
         return row[0] if row else None
     except Exception as e:  # noqa: BLE001
+        # قرار مقصود (fail-open): لو القاعدة واقعة ومقدرناش نقرا العلامة، نرجّع None فيتبعت التنبيه.
+        # الأسوأ هنا إن تنبيه عطل حقيقي يتبلع؛ أقصى ضرر تكرار بعدد مرات تشغيل الـ workflow في اليوم.
         logger.warning(f"تعذر قراءة علامة التنبيه ({type(e).__name__})")
         return None
 
@@ -903,6 +905,29 @@ def _check_and_send_telegram_alerts_blocking(db_adapter):
 # ---------------------------
 # الدالة الرئيسية (async)
 # ---------------------------
+class _RunScopedScraper:
+    """
+    يغلّف الـ scraper عشان الجلب الحي يحصل مرة واحدة في التشغيلة الواحدة.
+    قبل كده كل قاعدة بيانات (PostgreSQL ثم SQLite) كانت بتشغّل متصفح وتجلب الصفحة من أول وجديد،
+    فالتحديث كان بياخد ضعف الوقت. دلوقتي القاعدة التانية بتاخد نفس البيانات اللي اتجلبت.
+    """
+
+    def __init__(self, inner):
+        self._inner = inner
+        self._latest = None
+
+    async def get_latest_yields_async(self, force_refresh: bool = False):
+        if self._latest is not None:
+            return self._latest.copy()
+        data = await self._inner.get_latest_yields_async(force_refresh=force_refresh)
+        if data is not None and not data.empty:
+            self._latest = data.copy()
+        return data
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+
 async def main(force_refresh: bool):
     """الدالة الرئيسية للتحديث (async)"""
     # ملاحظة: تثبيت متصفح Playwright يتم مرة واحدة عند بناء الحاوية (entrypoint.sh)
@@ -925,7 +950,7 @@ async def main(force_refresh: bool):
         _check_required_env_vars()
         # تهيئة مديري قواعد البيانات
         adapters = _initialize_services()
-        scraper_adapter = CbeScraper()
+        scraper_adapter = _RunScopedScraper(CbeScraper())
         # ربط عداد الفشل المتتالي بقاعدة البيانات ليبقى محفوظًا بين التشغيلات
         _init_failure_tracker(engine=getattr(adapters[0], "engine", None))
 
@@ -957,17 +982,27 @@ async def main(force_refresh: bool):
 
                 # إذا تم التحديث بنجاح، احفظ في باقي قواعد البيانات
                 for adapter in adapters[1:]:
+                    name = type(adapter).__name__
                     try:
-                        await safe_fetch_and_update(
+                        extra = await safe_fetch_and_update(
                             scraper_adapter, adapter, force_refresh
                         )
-                        logger.info(
-                            f"✅ تم تحديث البيانات في {type(adapter).__name__} أيضاً."
-                        )
                     except Exception as e:
+                        extra = None
+                        logger.error(f"❌ فشل الحفظ في {name}: {e}", exc_info=True)
+                    # النتيجة بتتفحص فعلًا: None = الحفظ فشل (قبل كده كان بيتسجل "تم" حتى لو فشل)
+                    if extra is True:
+                        logger.info(f"✅ تم تحديث البيانات في {name} أيضاً.")
+                    elif extra is False:
+                        logger.info(f"ℹ️ {name} محدّثة بالفعل (بيانات مطابقة).")
+                    else:
                         logger.error(
-                            f"❌ فشل الحفظ في {type(adapter).__name__}: {e}",
-                            exc_info=True,
+                            f"❌ لم يتم الحفظ في {name} (القاعدة الرئيسية اتحدّثت)."
+                        )
+                        _send_alert(
+                            f"القاعدة الرئيسية اتحدّثت لكن الحفظ في {name} فشل",
+                            severity="warning",
+                            kind="secondary_save_failed",
                         )
 
             elif updated_result is False:
