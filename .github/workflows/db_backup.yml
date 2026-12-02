@@ -39,4 +39,5 @@ jobs:
           C: ${{ secrets.TELEGRAM_CHAT_ID }}
           LEVEL: ${{ steps.backup.outputs.size_level }}
           SIZE: ${{ steps.backup.outputs.size_mb }}
-        run: curl -sS -m 20 "https://api.telegram.org/bot$T/sendMessage" -d chat_id="$C" --data-urlencode text="⚠️ Neon storage ($LEVEL): ${SIZE} MB of 1000 MB. Plan: VACUUM FULL on tbill_purchases, then archive old sent_alerts (scripts/db_maintenance.py)." >/dev/null
+        run: |
+          curl -sS -m 20 "https://api.telegram.org/bot$T/sendMessage" -d chat_id="$C" --data-urlencode text="⚠️ Neon storage ($LEVEL): ${SIZE} MB of 1000 MB. Plan: VACUUM FULL on tbill_purchases, then archive old sent_alerts (scripts/db_maintenance.py)." >/dev/null
