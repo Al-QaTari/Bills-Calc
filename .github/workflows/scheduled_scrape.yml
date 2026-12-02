@@ -47,6 +47,8 @@ jobs:
     needs: gate
     if: needs.gate.outputs.run == 'true'
     runs-on: ubuntu-latest
+    # نفس المجموعة للاتنين: بيكتبوا نفس ملف data/cbe_historical_data.db. بنستنى اللي شغال ومنلغيهوش
+    concurrency: { group: data-commit, cancel-in-progress: false }
     permissions:
       # هذا الإذن ضروري للسماح لـ git-auto-commit-action بالكتابة على المستودع
       contents: write

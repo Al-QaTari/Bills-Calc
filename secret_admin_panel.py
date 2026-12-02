@@ -389,7 +389,9 @@ class SecretAdminPanel:
                         else:
                             st.error(f"❌ فشل الاتصال: {response.status_code}")
                     except requests.exceptions.RequestException as e:
-                        logger.error(f"Telegram connection test failed: {e}")
+                        logger.error(
+                            f"Telegram connection test failed: {type(e).__name__}"
+                        )
                         st.error("❌ خطأ في الاتصال")
 
         st.markdown("### 🚀 التحديث الشامل")
@@ -589,7 +591,7 @@ class SecretAdminPanel:
             )
             return response.ok
         except requests.exceptions.RequestException as e:
-            logger.error(f"خطأ في إرسال تليجرام: {str(e)}")
+            logger.error(f"خطأ في إرسال تليجرام: {type(e).__name__}")
             return False
 
     @st.fragment

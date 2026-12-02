@@ -291,30 +291,105 @@ def _send_telegram_alert_sync(alert: Dict[str, Any]) -> bool:
         return False
 
     message = _generate_telegram_message(alert)
-    url = f"https://api.telegram.org/bot{token}/sendMessage"
-    payload = {"chat_id": chat_id, "text": message, "parse_mode": "HTML"}
+    if _telegram_post(token, chat_id, message):
+        logger.info(f"✅ تم إرسال تنبيه تليجرام بنجاح للأجل: {alert.get('tenor')}")
+        return True
+    return False
 
+
+def _telegram_post(token: str, chat_id: str, text_html: str) -> bool:
+    """إرسال واحد لتليجرام. نص خطأ الشبكة فيه الرابط (وفيه التوكن)، فبنسجّل نوع الخطأ بس."""
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    payload = {"chat_id": chat_id, "text": text_html, "parse_mode": "HTML"}
     try:
-        # استخدم session مُعَدّ مسبقًا
         response = HTTP_SESSION.post(url, json=payload, timeout=10)
         if response.ok:
-            logger.info(f"✅ تم إرسال تنبيه تليجرام بنجاح للأجل: {alert.get('tenor')}")
             return True
-        else:
-            logger.error(
-                f"❌ فشل إرسال تنبيه تليجرام: {response.status_code} - {response.text}"
-            )
-            return False
+        logger.error(
+            f"❌ فشل إرسال تنبيه تليجرام: {response.status_code} - {response.text}"
+        )
+        return False
     except requests.RequestException as e:
-        logger.error(f"❌ خطأ في الاتصال بتليجرام: {e}")
+        logger.error(f"❌ خطأ في الاتصال بتليجرام: {type(e).__name__}")
+        return False
+
+
+# حد الإرسال لتنبيهات الأعطال: مرة واحدة في اليوم (بتوقيت القاهرة) لكل نوع.
+# العلامة صف واحد ثابت لكل نوع في sent_alerts (بيتحدّث بتاريخ اليوم، مش بيتزود)، وبتتسجل بعد نجاح الإرسال بس.
+_ALARM_ENGINE = None
+_ALARM_ICONS = {"warning": "⚠️", "critical": "🚨"}
+
+
+def _alarm_last_day(engine, key: str) -> Optional[str]:
+    if engine is None:
+        return None
+    try:
+        with engine.connect() as conn:
+            row = conn.execute(
+                text("SELECT sent_at FROM sent_alerts WHERE alert_hash = :h"),
+                {"h": key},
+            ).fetchone()
+        return row[0] if row else None
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"تعذر قراءة علامة التنبيه ({type(e).__name__})")
+        return None
+
+
+def _alarm_mark_day(engine, key: str, day: str) -> None:
+    if engine is None:
+        return
+    try:
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO sent_alerts (alert_hash, sent_at) VALUES (:h, :t) "
+                    "ON CONFLICT (alert_hash) DO UPDATE SET sent_at = EXCLUDED.sent_at"
+                ),
+                {"h": key, "t": day},
+            )
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"تعذر حفظ علامة التنبيه ({type(e).__name__})")
+
+
+def _telegram_alarm(kind: str, text: str, severity: str = "critical") -> bool:
+    """تنبيه عطل على تليجرام: مرة في اليوم لكل kind، ومبيرميش استثناء أبدًا."""
+    try:
+        token = os.environ.get("TELEGRAM_BOT_TOKEN")
+        chat_id = os.environ.get("TELEGRAM_CHAT_ID")
+        if not token or not chat_id:
+            return False
+        manager = AlertManager(engine=_ALARM_ENGINE)
+        today = cairo_now().date().isoformat()
+        # صف ثابت لكل نوع (بيتحدّث، مابيتزودش): الحجم محدود بعدد الأنواع مهما طال الزمن
+        key = hashlib.md5(f"alarm|{kind}".encode("utf-8")).hexdigest()
+        if manager.cache.get("alarms", {}).get(kind) == today:
+            return False
+        if _alarm_last_day(_ALARM_ENGINE, key) == today:
+            return False
+        icon = _ALARM_ICONS.get(severity, "⚠️")
+        if not _telegram_post(token, chat_id, f"{icon} {escape(text)}"):
+            return False
+        manager.cache.setdefault("alarms", {})[kind] = today
+        _alarm_mark_day(_ALARM_ENGINE, key, today)
+        manager._save_cache_atomic()
+        return True
+    except Exception as e:  # noqa: BLE001
+        logger.error(f"❌ تعذر إرسال تنبيه العطل على تليجرام: {type(e).__name__}")
         return False
 
 
 # ---------------------------
 # إرسال تنبيهات عامة (Sentry, Slack, Email placeholder)
 # ---------------------------
-def _send_alert(message: str, severity: str = "info"):
-    """إرسال التنبيهات عبر Sentry و Slack"""
+def _send_alert(
+    message: str,
+    severity: str = "info",
+    kind: Optional[str] = None,
+    telegram_text: Optional[str] = None,
+):
+    """إرسال التنبيهات عبر Sentry و Slack، وعلى تليجرام لو اتحدد kind (مرة في اليوم لكل kind)."""
+    if kind and severity in ("warning", "critical"):
+        _telegram_alarm(kind, telegram_text or message, severity)
     # Sentry
     if SENTRY_AVAILABLE and os.environ.get("SENTRY_DSN"):
         try:
@@ -475,7 +550,8 @@ def _get_failure_tracker() -> FailureTracker:
 
 def _init_failure_tracker(engine=None) -> FailureTracker:
     """يربط العداد بمحرك قاعدة البيانات بعد تهيئة الخدمات."""
-    global _FAILURE_TRACKER
+    global _FAILURE_TRACKER, _ALARM_ENGINE
+    _ALARM_ENGINE = engine
     _FAILURE_TRACKER = FailureTracker(engine=engine)
     return _FAILURE_TRACKER
 
@@ -486,6 +562,7 @@ def _consecutive_failures_alert(count: int):
         _send_alert(
             f"فشل التحديث {count} مرة متتالية - تحقق من سكرابر البنك المركزي أو خطوط الاتصال",
             severity="critical",
+            kind="failure_streak",
         )
 
 
@@ -749,10 +826,15 @@ def _process_update_result_blocking(updated: Optional[bool], db_adapter):
                         severity=(
                             "warning" if log_level == logging.WARNING else "critical"
                         ),
+                        kind="stale_data",
                     )
             else:
                 logger.warning("⚠️ لا توجد بيانات في قاعدة البيانات بعد")
-                _send_alert("لا توجد بيانات في قاعدة البيانات بعد", severity="warning")
+                _send_alert(
+                    "لا توجد بيانات في قاعدة البيانات بعد",
+                    severity="warning",
+                    kind="no_data",
+                )
 
             # استدعاء دالة فحص التنبيهات دائمًا
             _check_and_send_telegram_alerts_blocking(db_adapter)
@@ -769,7 +851,11 @@ def _process_update_result_blocking(updated: Optional[bool], db_adapter):
 
         elif updated is None:
             logger.error("❌ فشل في تحديث البيانات - خطأ غير متوقع")
-            _send_alert("فشل غير متوقع في تحديث البيانات", severity="critical")
+            _send_alert(
+                "فشل غير متوقع في تحديث البيانات",
+                severity="critical",
+                kind="unexpected",
+            )
         else:
             logger.info("ℹ️ لا توجد بيانات جديدة للتحديث.")
             _check_and_send_telegram_alerts_blocking(db_adapter)
@@ -939,7 +1025,11 @@ async def main(force_refresh: bool):
             except Exception:
                 pass
         _send_alert(
-            f"فشل التحديث: {str(e)} (فشل متتالي رقم {count})", severity="critical"
+            f"فشل التحديث: {str(e)} (فشل متتالي رقم {count})",
+            severity="critical",
+            kind="update_failed",
+            # على تليجرام: نوع الخطأ بس (نص الخطأ ممكن يحمل روابط أو بيانات اتصال)
+            telegram_text=f"فشل التحديث ({type(e).__name__}) - فشل متتالي رقم {count}",
         )
         _consecutive_failures_alert(count)
         raise

@@ -22,11 +22,16 @@ def send(text: str) -> bool:
     chat_id = os.environ.get("TELEGRAM_CHAT_ID")
     if not token or not chat_id:
         return False
-    r = requests.post(
-        f"https://api.telegram.org/bot{token}/sendMessage",
-        json={"chat_id": chat_id, "text": text},
-        timeout=10,
-    )
+    try:
+        r = requests.post(
+            f"https://api.telegram.org/bot{token}/sendMessage",
+            json={"chat_id": chat_id, "text": text},
+            timeout=10,
+        )
+    except requests.RequestException as e:
+        # نص الخطأ فيه الرابط (وفيه التوكن): نطبع النوع بس ونكمّل، والتنبيه بيتعاد في التشغيل الجاي
+        print(f"telegram request failed: {type(e).__name__}")
+        return False
     return r.ok
 
 
