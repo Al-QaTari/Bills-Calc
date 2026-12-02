@@ -29,6 +29,7 @@ from sqlalchemy import (
     String,
     Table,
     delete,
+    func,
     insert,
     select,
     update,
@@ -363,6 +364,10 @@ class LedgerStore:
         values = {k: v for k, v in data.items() if k in _LEDGER_COLS and k != "id"}
         values.setdefault("confirmed_fields", "")  # صف جديد: ولا قيمة متأكدة لسه
         with self.engine.begin() as conn:
+            # سقف أمان ضد النمو بلا حدود: بيمنع الإضافة الجديدة بس، ومابيمسحش ولا بيعدّل أي صف قديم
+            total = conn.execute(select(func.count()).select_from(purchases)).scalar()
+            if int(total or 0) >= C.LEDGER_MAX_ROWS:
+                raise ValueError("LEDGER_MAX_ROWS reached")
             res = conn.execute(insert(purchases).values(**values))
             return int(res.inserted_primary_key[0])
 

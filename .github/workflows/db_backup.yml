@@ -20,6 +20,7 @@ jobs:
           sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client-18
           echo "/usr/lib/postgresql/18/bin" >> "$GITHUB_PATH"
       - name: Backup
+        id: backup
         env:
           POSTGRES_URI: ${{ secrets.POSTGRES_URI }}
           BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
@@ -31,3 +32,11 @@ jobs:
           T: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           C: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: curl -sS -m 20 "https://api.telegram.org/bot$T/sendMessage" -d chat_id="$C" --data-urlencode text="Backup failed for Bills-Calc DB. Open the Actions tab and check the error." >/dev/null
+      - name: Storage alert
+        if: always() && steps.backup.outputs.size_level != ''
+        env:
+          T: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          C: ${{ secrets.TELEGRAM_CHAT_ID }}
+          LEVEL: ${{ steps.backup.outputs.size_level }}
+          SIZE: ${{ steps.backup.outputs.size_mb }}
+        run: curl -sS -m 20 "https://api.telegram.org/bot$T/sendMessage" -d chat_id="$C" --data-urlencode text="⚠️ Neon storage ($LEVEL): ${SIZE} MB of 1000 MB. Plan: VACUUM FULL on tbill_purchases, then archive old sent_alerts (scripts/db_maintenance.py)." >/dev/null

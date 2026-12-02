@@ -1,0 +1,397 @@
+"""حماية مساحة Neon: سقف الملاحظة، تنبيه الحجم في سكريبت النسخ الاحتياطي، وإجراءات الصيانة (C و D)."""
+
+import csv
+import os
+import re
+import subprocess
+import sys
+from datetime import datetime
+
+import pytest
+from sqlalchemy import create_engine, text
+
+import constants as C
+
+ROOT = os.path.join(os.path.dirname(__file__), "..")
+sys.path.insert(0, os.path.join(ROOT, "scripts"))
+import db_maintenance as dm  # noqa: E402
+
+
+def _src(*parts):
+    return open(os.path.join(ROOT, *parts), encoding="utf-8").read()
+
+
+def test_note_cap_is_on_new_input_only():
+    assert C.LEDGER_NOTE_MAX_CHARS == 500
+    src = _src("ui", "portfolio.py")
+    assert "max_chars=C.LEDGER_NOTE_MAX_CHARS" in src
+    assert '(note or "")[: C.LEDGER_NOTE_MAX_CHARS] or None' in src
+    # طبقة الدفتر مابتقصّش أي حاجة: الملاحظات القديمة الطويلة بتفضل زي ما هي
+    assert "LEDGER_NOTE_MAX_CHARS" not in _src("ledger.py")
+
+
+def test_backup_script_has_storage_alert_that_never_blocks_backup():
+    sh = _src("scripts", "db_backup.sh")
+    subprocess.run(
+        ["bash", "-n", os.path.join(ROOT, "scripts", "db_backup.sh")], check=True
+    )
+    assert "pg_database_size" in sh and "|| true" in sh  # فشل الاستعلام ما بيوقفش النسخ
+    assert "LIMIT_MB*70" in sh and "LIMIT_MB*85" in sh
+    wf = _src(".github", "workflows", "db_backup.yml")
+    assert "id: backup" in wf and "steps.backup.outputs.size_level" in wf
+    assert set(re.findall(r"secrets\.([A-Z_]+)", wf)) == {
+        "POSTGRES_URI",
+        "BACKUP_PASSPHRASE",
+        "BACKUP_REPO_TOKEN",
+        "BACKUP_REPO",
+        "TELEGRAM_BOT_TOKEN",
+        "TELEGRAM_CHAT_ID",
+    }
+
+
+@pytest.fixture
+def eng():
+    e = create_engine("sqlite://")
+    with e.begin() as k:
+        k.execute(
+            text(
+                "CREATE TABLE sent_alerts (alert_hash VARCHAR(64) PRIMARY KEY, sent_at VARCHAR(40))"
+            )
+        )
+        k.execute(
+            text("CREATE TABLE tbill_purchases (id INTEGER PRIMARY KEY, note TEXT)")
+        )
+        k.execute(text("INSERT INTO tbill_purchases VALUES (1, 'keep me')"))
+        rows = [
+            ("a1", "2024-01-05T10:00:00"),  # أقدم من سنة
+            ("a2", "2025-06-01T10:00:00"),
+            ("a3", "2026-11-30T10:00:00"),
+            ("bad", "garbage"),  # تاريخ مش مفهوم: بيفضل
+            ("nul", None),
+        ]
+        for h, t in rows:
+            k.execute(text("INSERT INTO sent_alerts VALUES (:h, :t)"), {"h": h, "t": t})
+    return e
+
+
+NOW = datetime(2026, 12, 2, 12, 0, 0)
+
+
+def _count(e, table):
+    with e.connect() as k:
+        return k.execute(text(f"SELECT count(*) FROM {table}")).scalar()
+
+
+def test_archive_dry_run_changes_nothing(eng, tmp_path, capsys):
+    f = str(tmp_path / "a.csv")
+    assert dm.archive_alerts(eng, 365, f, False, False, now=NOW) == 0
+    assert _count(eng, "sent_alerts") == 5 and not os.path.exists(f)
+    assert "DRY-RUN" in capsys.readouterr().out
+
+
+def test_archive_apply_needs_backup_flag(eng, tmp_path):
+    f = str(tmp_path / "a.csv")
+    assert dm.archive_alerts(eng, 365, f, True, False, now=NOW) == 2
+    assert _count(eng, "sent_alerts") == 5 and not os.path.exists(f)
+
+
+def test_archive_deletes_only_old_rows_and_keeps_a_matching_file(eng, tmp_path):
+    f = str(tmp_path / "a.csv")
+    assert dm.archive_alerts(eng, 365, f, True, True, now=NOW) == 0
+    rows = list(csv.reader(open(f, encoding="utf-8")))
+    assert rows == [
+        ["alert_hash", "sent_at"],
+        ["a1", "2024-01-05T10:00:00"],
+        ["a2", "2025-06-01T10:00:00"],
+    ]
+    with eng.connect() as k:
+        left = {r[0] for r in k.execute(text("SELECT alert_hash FROM sent_alerts"))}
+    assert left == {"a3", "bad", "nul"}
+    assert _count(eng, "tbill_purchases") == 1  # الدفتر ما اتلمسش
+    assert (
+        dm.archive_alerts(eng, 365, f, True, True, now=NOW) == 0
+    )  # تاني: مفيش حاجة قديمة
+
+
+def test_archive_refuses_to_overwrite_existing_file(eng, tmp_path):
+    f = tmp_path / "a.csv"
+    f.write_text("x")
+    assert dm.archive_alerts(eng, 365, str(f), True, True, now=NOW) == 2
+    assert _count(eng, "sent_alerts") == 5 and f.read_text() == "x"
+
+
+def test_pooler_url_and_missing_uri_are_refused(monkeypatch):
+    monkeypatch.delenv("POSTGRES_URI", raising=False)
+    with pytest.raises(SystemExit):
+        dm.make_engine("")
+    with pytest.raises(SystemExit):
+        dm.make_engine("postgresql://u:p@ep-x-pooler.eu.neon.tech/db")
+    assert (
+        dm.make_engine("postgresql://u:p@h/db").url.drivername == "postgresql+psycopg2"
+    )
+
+
+@pytest.mark.skipif(
+    not os.environ.get("POSTGRES_URI"), reason="needs a PostgreSQL test database"
+)
+def test_vacuum_ledger_on_real_postgres_keeps_every_row():
+    import ledger
+
+    e = dm.make_engine()
+    store = ledger.LedgerStore()
+    ids = []
+    from tests.test_ledger_v19 import _bill  # noqa: PLC0415
+    from datetime import date
+
+    for i in range(30):
+        r = _bill(date(2026, 1, 1 + i % 28), 91)
+        r["note"] = "n" * 100
+        r.pop("id", None)
+        ids.append(store.add(r))
+    for rnd in range(5):
+        for i in ids:
+            store.update_row(i, {"note": "n" * 100 + str(rnd)})
+    try:
+        assert dm.vacuum_ledger(e, False, False) == 0
+        assert dm.vacuum_ledger(e, True, False) == 2
+        assert dm.vacuum_ledger(e, True, True) == 0
+    finally:
+        with e.begin() as k:
+            k.execute(
+                text("DELETE FROM tbill_purchases WHERE id = ANY(:i)"), {"i": ids}
+            )
+
+
+# ---------------------------------------------------------------------------
+# محاولات ملء القاعدة: كل مسار كتابة لازم يفضل محدود
+# ---------------------------------------------------------------------------
+PG = os.environ.get("POSTGRES_URI")
+# اختبارات الملء بتعمل وتمسح جداول: بتشتغل على قاعدة محلية بس، مش على Neon الحقيقية أبدًا
+LOCAL_PG = (
+    bool(PG) and re.search(r"@(localhost|127\.0\.0\.1)[:/]", PG or "") is not None
+)
+
+
+def test_ledger_row_cap_blocks_new_rows_and_never_touches_old_ones(monkeypatch):
+    import datetime as dt
+
+    import ledger
+
+    e = create_engine("sqlite://")
+    store = ledger.LedgerStore(e)
+    monkeypatch.setattr(C, "LEDGER_MAX_ROWS", 5)
+    d = dt.date(2026, 1, 1)
+    base = dict(
+        created_on=d,
+        face_value=1000.0,
+        yield_rate=27.0,
+        tenor_days=91,
+        tax_rate=0.2,
+        purchase_price=900.0,
+        gross_return=100.0,
+        tax_amount=20.0,
+        issue_date=d,
+        maturity_date=d + dt.timedelta(days=91),
+        note="n",
+    )
+    for _ in range(5):
+        store.add(base)
+    before = store.list_all()
+    for _ in range(50):  # محاولة إغراق
+        with pytest.raises(ValueError, match="LEDGER_MAX_ROWS"):
+            store.add(base)
+    assert store.list_all() == before  # لا صف اتزاد ولا اتغير ولا اتمسح
+
+
+def test_ledger_cap_default_is_far_above_real_use():
+    assert C.LEDGER_MAX_ROWS >= 5000
+
+
+def test_repeated_scrape_saves_do_not_grow_the_table():
+    # نفس نمط postgres_manager.save_data: حذف الجلسة ثم إدخالها. 500 تشغيل = نفس عدد الصفوف.
+    e = create_engine("sqlite://")
+    with e.begin() as k:
+        k.execute(
+            text(
+                "CREATE TABLE t (tenor INTEGER NOT NULL, y REAL, session_date TEXT NOT NULL, PRIMARY KEY (tenor, session_date))"
+            )
+        )
+        for _ in range(500):
+            k.execute(text("DELETE FROM t WHERE session_date IN ('01/12/2026')"))
+            k.execute(
+                text("INSERT INTO t VALUES (:t, 1.0, '01/12/2026')"),
+                [{"t": t} for t in (91, 182, 273, 364)],
+            )
+    assert _count(e, "t") == 4
+
+
+def test_same_alert_marked_1000_times_is_one_row(tmp_path):
+    import update_data
+
+    e = create_engine("sqlite://")
+    m = update_data.AlertManager(cache_file=tmp_path / "c.json", engine=e)
+    alert = {
+        "tenor": 91,
+        "latest_date": "01/12/2026",
+        "previous_date": "24/11/2026",
+        "change_percent": 0.75,
+    }
+    for _ in range(1000):
+        m.mark_sent(alert)
+    assert _count(e, "sent_alerts") == 1
+    # ملف التنبيهات المحلي كمان محدود (بيتنضف بعد 24 ساعة)
+    assert len(m.cache["alerts"]) == 1
+
+
+def test_failure_counter_upserts_stay_one_row(tmp_path):
+    import update_data
+
+    e = create_engine("sqlite://")
+    c = update_data.FailureTracker(engine=e, state_file=tmp_path / "s.json")
+    for i in range(2000):
+        c._db_set(i % 5)
+    assert _count(e, "update_state") == 1
+
+
+@pytest.mark.skipif(not LOCAL_PG, reason="needs a LOCAL PostgreSQL test database")
+def test_archive_without_shrink_frees_nothing_and_with_shrink_gives_space_back(
+    tmp_path,
+):
+    e = dm.make_engine()
+    with e.begin() as c:
+        c.execute(text("DROP TABLE IF EXISTS sent_alerts"))
+        c.execute(
+            text(
+                "CREATE TABLE sent_alerts (alert_hash VARCHAR(64) PRIMARY KEY, sent_at VARCHAR(40))"
+            )
+        )
+        c.execute(
+            text(
+                "INSERT INTO sent_alerts SELECT md5(g::text), '2020-01-01T00:00:00' "
+                "FROM generate_series(1, 200000) g"
+            )
+        )
+        c.execute(text("ALTER TABLE sent_alerts SET (autovacuum_enabled = false)"))
+
+    def size():
+        with e.connect() as c:
+            return c.execute(
+                text("SELECT pg_total_relation_size('sent_alerts')")
+            ).scalar()
+
+    big = size()
+    assert dm.archive_alerts(e, 365, str(tmp_path / "a.csv"), True, True) == 0
+    assert size() >= big * 0.9  # الحذف لوحده مابيرجّعش مساحة
+    # جولة تانية بصفوف جديدة مع shrink: المساحة ترجع
+    with e.begin() as c:
+        c.execute(
+            text(
+                "INSERT INTO sent_alerts SELECT md5(g::text), '2020-01-01T00:00:00' "
+                "FROM generate_series(1, 200000) g"
+            )
+        )
+    assert (
+        dm.archive_alerts(e, 365, str(tmp_path / "c.csv"), True, True, shrink=True) == 0
+    )
+    assert size() < big * 0.1
+    with open(tmp_path / "c.csv", encoding="utf-8") as f:
+        assert sum(1 for _ in f) - 1 == 200000
+    with e.begin() as c:
+        c.execute(text("DROP TABLE IF EXISTS sent_alerts"))
+
+
+@pytest.mark.skipif(not LOCAL_PG, reason="needs a LOCAL PostgreSQL test database")
+def test_backup_script_raises_storage_alert_on_a_really_filled_database(tmp_path):
+    import shutil
+
+    if not (shutil.which("gpg") and shutil.which("pg_dump") and shutil.which("psql")):
+        pytest.skip("needs gpg, pg_dump, psql")
+    ver = subprocess.run(
+        ["pg_dump", "--version"], capture_output=True, text=True
+    ).stdout
+    if int(re.findall(r"\d+", ver)[0]) < 17:
+        pytest.skip("pg_dump 17+ needed")
+    e = dm.make_engine()
+    with e.begin() as c:
+        c.execute(text("DROP TABLE IF EXISTS fill_test"))
+        c.execute(
+            text(
+                "CREATE TABLE fill_test AS SELECT g, md5(g::text) m FROM generate_series(1, 200000) g"
+            )
+        )
+        c.execute(
+            text("CREATE TABLE IF NOT EXISTS tbill_purchases (id SERIAL PRIMARY KEY)")
+        )
+    with e.connect() as c:  # بعد الـ commit: الحجم الحقيقي
+        size_mb = c.execute(
+            text("SELECT pg_database_size(current_database())/1048576")
+        ).scalar()
+    try:
+        bare = tmp_path / "bk.git"
+        subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
+        w = tmp_path / "w"
+        subprocess.run(
+            ["git", "clone", "-q", str(bare), str(w)], check=True, capture_output=True
+        )
+        subprocess.run(
+            [
+                "git",
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "i",
+            ],
+            cwd=w,
+            check=True,
+        )
+        subprocess.run(
+            ["git", "push", "-q", "origin", "HEAD"],
+            cwd=w,
+            check=True,
+            capture_output=True,
+        )
+
+        def run(limit, dow):
+            out = tmp_path / f"out{limit}{dow}"
+            env = dict(
+                os.environ,
+                BACKUP_PASSPHRASE="x",
+                BACKUP_REPO_URL=f"file://{bare}",
+                GITHUB_OUTPUT=str(out),
+                STORAGE_LIMIT_MB=str(limit),
+                DOW=str(dow),
+                MAX_AGE_DAYS="0",
+            )
+            r = subprocess.run(
+                ["bash", os.path.join(ROOT, "scripts", "db_backup.sh")],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            return r.stdout, (out.read_text() if out.exists() else "")
+
+        # حد صغير بالنسبة للحجم الحقيقي: critical كل يوم، والنسخة الاحتياطية لسه بتنجح
+        out, gh = run(int(size_mb * 100 / 90) + 1, 1)  # حجمنا = ~90% من الحد
+        assert "ALERT storage critical" in out and "size_level=critical" in gh
+        assert "PASS backup saved" in out
+        out, gh = run(int(size_mb * 100 / 75) + 1, 1)  # ~75%: تحذير بس يوم الأحد
+        assert "ALERT" not in out and gh == ""
+        out, gh = run(int(size_mb * 100 / 75) + 1, 7)
+        assert "ALERT storage warn" in out and "size_level=warn" in gh
+        out, gh = run(100000, 7)  # القاعدة صغيرة جدًا بالنسبة للحد: مفيش تنبيه
+        assert "ALERT" not in out and gh == ""
+    finally:
+        with e.begin() as c:
+            c.execute(text("DROP TABLE IF EXISTS fill_test"))
+
+
+def test_backup_script_refuses_a_file_github_would_block():
+    sh = _src("scripts", "db_backup.sh")
+    assert "99614720" in sh and "GitHub blocks files over 100 MB" in sh
+    # الفحص قبل أي commit أو push
+    assert sh.index("99614720") < sh.index("git push")
