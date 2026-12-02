@@ -394,6 +394,13 @@ class SecretAdminPanel:
                         )
                         st.error("❌ خطأ في الاتصال")
 
+            if st.button("📨 إرسال رسالة اختبار", width="stretch"):
+                ok, detail = self._send_test_message()
+                if ok:
+                    st.success("✅ الرسالة اتبعتت. افتح تليجرام وتأكد إنها وصلت")
+                else:
+                    st.error(f"❌ مابعتتش: {detail}")
+
         st.markdown("### 🚀 التحديث الشامل")
         st.info("تشغيل اسكريبت التحديث لجلب أحدث البيانات")
 
@@ -593,6 +600,29 @@ class SecretAdminPanel:
         except requests.exceptions.RequestException as e:
             logger.error(f"خطأ في إرسال تليجرام: {type(e).__name__}")
             return False
+
+    def _send_test_message(self):
+        """رسالة اختبار حقيقية (sendMessage، مش getMe بس): بترجّع (نجح؟، السبب). مفيش بيانات ولا توكن في الرسالة."""
+        if not self.telegram_token or not self.telegram_chat_id:
+            return False, "TELEGRAM_BOT_TOKEN أو TELEGRAM_CHAT_ID مش مضبوط"
+        try:
+            response = requests.post(
+                f"https://api.telegram.org/bot{self.telegram_token}/sendMessage",
+                json={
+                    "chat_id": self.telegram_chat_id,
+                    "text": "✅ رسالة اختبار من حاسبة أذون الخزانة. لو وصلتك يبقى التنبيهات شغالة.",
+                },
+                timeout=10,
+            )
+        except requests.exceptions.RequestException as e:
+            return False, f"خطأ اتصال ({type(e).__name__})"
+        if response.ok:
+            return True, ""
+        try:
+            desc = str(response.json().get("description", ""))[:200]
+        except ValueError:
+            desc = ""
+        return False, f"{response.status_code} {desc}".strip()
 
     @st.fragment
     def _render_danger_tab(self):
