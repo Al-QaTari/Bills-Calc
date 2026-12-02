@@ -6,6 +6,7 @@ import time
 
 import pandas as pd
 import streamlit as st
+from utils import notify
 import streamlit.components.v1 as components
 
 import ledger
@@ -51,7 +52,7 @@ def render_save_to_ledger() -> None:
     calc = st.session_state.get(LAST_CALC_KEY)
     flash = st.session_state.pop("ledger_flash", None)
     if flash:
-        st.success(flash)
+        notify("success", flash)
     if not calc:
         return
 
@@ -123,7 +124,7 @@ def render_save_to_ledger() -> None:
 
         if st.button("💾 احفظ في المحفظة", key="ledger_save_confirm", type="primary"):
             if maturity <= issue:
-                st.error("الاستحقاق لازم يكون بعد الإصدار.")
+                notify("error", "الاستحقاق لازم يكون بعد الإصدار.")
                 return
             try:
                 new_id = store.add(
@@ -143,9 +144,11 @@ def render_save_to_ledger() -> None:
             except Exception as e:  # noqa: BLE001
                 logger.error("ledger save failed: %s", type(e).__name__)
                 if "LEDGER_MAX_ROWS" in str(e):
-                    st.error("المحفظة وصلت للحد الأقصى للأذون. مفيش حاجة اتسجلت.")
+                    notify(
+                        "error", "المحفظة وصلت للحد الأقصى للأذون. مفيش حاجة اتسجلت."
+                    )
                 else:
-                    st.error("تعذر الحفظ. مفيش حاجة اتسجلت.")
+                    notify("error", "تعذر الحفظ. مفيش حاجة اتسجلت.")
                 return
             st.session_state["ledger_save_open"] = False
             st.session_state["ledger_flash"] = (
@@ -201,7 +204,7 @@ def render_sale_to_ledger(inputs, result) -> None:
     """زر "بعت هذا الأذن" تحت نتائج حاسبة البيع الثانوي: بيسجل البيع على أذن مفتوح في المحفظة."""
     flash = st.session_state.pop("ledger_flash_sale", None)
     if flash:
-        st.success(flash)
+        notify("success", flash)
     if not inputs or result is None:
         return
     if st.button(
@@ -265,7 +268,7 @@ def render_sale_to_ledger(inputs, result) -> None:
                 )
             except Exception as e:  # noqa: BLE001
                 logger.error("ledger sale failed: %s", type(e).__name__)
-                st.error("تعذر الحفظ. مفيش حاجة اتسجلت.")
+                notify("error", "تعذر الحفظ. مفيش حاجة اتسجلت.")
                 return
             st.session_state["ledger_sale_open"] = False
             st.session_state["ledger_flash_sale"] = (
@@ -531,7 +534,7 @@ def _render_statement_confirmation(store, sel, r) -> None:
                     )
                 except Exception as e:  # noqa: BLE001
                     logger.error("ledger confirm failed: %s", type(e).__name__)
-                    st.error("تعذر الحفظ (القاعدة مش متاحة). مفيش حاجة اتغيرت.")
+                    notify("error", "تعذر الحفظ (القاعدة مش متاحة). مفيش حاجة اتغيرت.")
                     return
                 ledger_auth.rerun_here()
     missing = [
@@ -556,7 +559,7 @@ def render_portfolio() -> None:
 
     flash_del = st.session_state.pop("ledger_flash_del", None)
     if flash_del:
-        st.success(flash_del)
+        notify("success", flash_del)
 
     _, mid, _ = st.columns([2, 1, 2])
     with mid:
@@ -691,7 +694,7 @@ def render_portfolio() -> None:
                 store.delete_row(sel)
             except Exception as e:  # noqa: BLE001
                 logger.error("ledger delete failed: %s", type(e).__name__)
-                st.error("تعذر الحذف (القاعدة مش متاحة). مفيش حاجة اتمسحت.")
+                notify("error", "تعذر الحذف (القاعدة مش متاحة). مفيش حاجة اتمسحت.")
                 return
             st.session_state["ledger_flash_del"] = (
                 f"🗑️ اتحذف الأذن #{ledger.display_no(r)}."

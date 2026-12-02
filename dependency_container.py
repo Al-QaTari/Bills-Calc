@@ -3,12 +3,10 @@ Dependency injection container for the Treasury Bills Calculator application.
 حاوية حقن التبعيات لتطبيق حاسبة أذون الخزانة.
 """
 
-import os
 from typing import Dict, Type, Any
 from treasury_core.ports import YieldDataSource, HistoricalDataStore
 from cbe_scraper import CbeScraper
-from db_manager import SQLiteDBManager
-from postgres_manager import PostgresDBManager
+from db_manager import get_db_manager
 
 
 class DependencyContainer:
@@ -60,10 +58,10 @@ class DependencyContainer:
         Returns:
             A data store instance (PostgreSQL or SQLite)
         """
-        if os.environ.get("POSTGRES_URI"):
-            return PostgresDBManager()
-        else:
-            return SQLiteDBManager()
+        # نفس منطق باقي التطبيق (get_db_manager): PostgreSQL أولًا، ولو الاتصال فشل
+        # بنرجع لـ SQLite بدل ما الصفحة الرئيسية تقع. ونفس المحرك المشترك.
+        manager, _name = get_db_manager()
+        return manager
 
 
 # Global container instance for use throughout the application

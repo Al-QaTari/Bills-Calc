@@ -10,10 +10,14 @@
 
 قواعد الأمان (مهمة):
 - الكتابة بس مع --apply، جوه معاملة واحدة. الإضافة بـ INSERT ... ON CONFLICT DO NOTHING.
-  الاستثناء الوحيد عمود "issue_date" (تاريخ الإصدار الرسمي، إضافة بس): بيتضاف للجدول
-  لو مش موجود، وبيتملي للصف اللي فاضي فيه بـ UPDATE ... WHERE issue_date IS NULL
-  بعد مطابقة واضحة (الأجل + العائد + الأسبوع) مع الصفحة الرسمية. مفيش حذف، ومفيش
-  أي عمود تاني بيتغيّر، وأي مطابقة مش واضحة بتتساب فاضية وبتتسجّل.
+  الاستثناءات (كلها UPDATE بشرط ضيق على جدول العوائد بس، ومفيش حذف أبدًا):
+  1) عمود "issue_date" (تاريخ الإصدار الرسمي): بيتضاف للجدول لو مش موجود، وبيتملي للصف
+     اللي فاضي فيه بـ UPDATE ... WHERE issue_date IS NULL بعد مطابقة واضحة (الأجل +
+     العائد + الأسبوع) مع الصفحة الرسمية.
+  2) تاريخ الحفظ (scrape_date): بيتصلّح بس للصف اللي تاريخه متأخر عن القيمة المتوقعة
+     بأكتر من SCRAPE_DATE_REPAIR_AFTER_DAYS (apply_scrape_repairs).
+  3) العائد: بيتصلّح بس للصف اللي عائده لسه القيمة القديمة المتوقعة بالظبط (apply_stale_fixes).
+  أي مطابقة مش واضحة بتتساب زي ما هي وبتتسجّل. جدول المحفظة (tbill_purchases) مش بيتلمس.
 - الهدف الافتراضي PostgreSQL (POSTGRES_URI): لو المتغير مش موجود بيقف، مفيش بديل صامت.
   --target sqlite:المسار بيضيف نسخة SQLite المحفوظة في المستودع (data/cbe_historical_data.db)
   عشان تفضل زي PostgreSQL. كل هدف مستقل: فشل واحد مايوقفش التاني.
@@ -103,6 +107,7 @@ def parse_official_rows(
 ) -> Tuple[List[OfficialAuction], List[Tuple[Any, str]]]:
     """حوّل صفوف الجدول النصية لعطاءات، وارفض أي صف مش سليم مع ذكر السبب."""
     accepted: Dict[Tuple[int, date], OfficialAuction] = {}
+    conflicted = set()  # مفاتيح اتعارضت: أي صف تالت لنفس المفتاح مايرجّعهاش
     rejected: List[Tuple[Any, str]] = []
     for raw in raw_rows:
         row = [str(cell).strip() for cell in raw]
@@ -137,10 +142,14 @@ def parse_official_rows(
             yield_pct=round(yield_pct, 3),
         )
         key = (tenor, issue)
+        if key in conflicted:
+            rejected.append((row, "نفس الأجل والإصدار بعائدين مختلفين"))
+            continue
         previous = accepted.get(key)
         if previous is not None and previous.yield_pct != auction.yield_pct:
             rejected.append((row, "نفس الأجل والإصدار بعائدين مختلفين"))
             accepted.pop(key)
+            conflicted.add(key)
             continue
         accepted[key] = auction
     ordered = sorted(accepted.values(), key=lambda a: (a.issue, a.tenor))
@@ -513,7 +522,8 @@ def plan_issue_fills(
             exact = [
                 a for a in found if infer_session_date(a.tenor, a.issue)[0] == session
             ]
-            found = exact
+            if exact:
+                found = exact
         if len(found) == 1:
             candidates.append((key, int(tenor), found[0].issue, yield_pct))
         elif len(found) > 1:
@@ -892,7 +902,8 @@ def format_report(plan: Plan, since: date, apply: bool, label: str = "") -> str:
             f"({row['reason']})"
         )
     lines.append(
-        "وضع التنفيذ: هيتضاف الصف الناقص بس (INSERT فقط، مفيش تعديل ولا حذف)."
+        "وضع التنفيذ: INSERT للصفوف الناقصة، وUPDATE للأعمدة المذكورة فوق بس "
+        "(إصدار فاضي، تاريخ حفظ متأخر، عائد قديم مطابق للأسبوع اللي قبله). مفيش حذف."
         if apply
         else "تجربة فقط (dry-run): لم يتم تعديل أي شيء. أضف --apply للتنفيذ."
     )
@@ -935,6 +946,15 @@ def _open_target(spec: str, since_arg: Optional[str]) -> Target:
     except Exception:
         engine.dispose()
         raise
+
+
+class _VerifyFailed(Exception):
+    """التحقق جوه المعاملة فشل: بنرمي الاستثناء عشان الـ rollback يحصل."""
+
+    def __init__(self, problems: Sequence[str], summary: str):
+        super().__init__(summary)
+        self.problems = list(problems)
+        self.summary = summary
 
 
 def _process_target(
@@ -998,37 +1018,45 @@ def _process_target(
         )
     if ensure_issue_column(target.engine, target.kind):
         print(f"[{target.name}] اتضاف عمود {ISSUE_DATE_COLUMN} (فاضي لحد ما يتملي).")
-    with target.engine.connect() as conn:
-        with conn.begin():
-            fixed = apply_stale_fixes(conn, plan.stale_fixes)
-            filled = apply_issue_fills(conn, plan.issue_fills)
-            repaired = apply_scrape_repairs(conn, target.kind, plan.scrape_repairs)
-            inserted = insert_missing(conn, target.kind, plan.to_insert)
-    with target.engine.connect() as conn:
-        after = load_db_rows(conn)
-        after_issue = load_issue_dates(conn)
-        after_scrape = load_scrape_dates(conn)
-    problems = verify_after_apply(rows_after_fix, after, plan.to_insert)
-    problems += verify_issue_dates(
-        target.issue_map, after_issue, plan.issue_fills, plan.to_insert
-    )
-    problems += verify_scrape_dates(
-        target.scrape_map, after_scrape, plan.scrape_repairs, plan.to_insert
-    )
-    if (
-        problems
-        or inserted != len(plan.to_insert)
-        or filled != len(plan.issue_fills)
-        or repaired != len(plan.scrape_repairs)
-        or fixed != len(plan.stale_fixes)
-    ):
-        for problem in problems:
+    # التنفيذ والتحقق جوه نفس المعاملة: لو أي فحص فشل بنعمل rollback والقاعدة ترجع
+    # زي ما كانت بالظبط (قبل كده التحقق كان بعد الـ commit، فالصف الغلط كان بيفضل).
+    try:
+        with target.engine.connect() as conn:
+            with conn.begin():
+                fixed = apply_stale_fixes(conn, plan.stale_fixes)
+                filled = apply_issue_fills(conn, plan.issue_fills)
+                repaired = apply_scrape_repairs(conn, target.kind, plan.scrape_repairs)
+                inserted = insert_missing(conn, target.kind, plan.to_insert)
+                after = load_db_rows(conn)
+                after_issue = load_issue_dates(conn)
+                after_scrape = load_scrape_dates(conn)
+                problems = verify_after_apply(rows_after_fix, after, plan.to_insert)
+                problems += verify_issue_dates(
+                    target.issue_map, after_issue, plan.issue_fills, plan.to_insert
+                )
+                problems += verify_scrape_dates(
+                    target.scrape_map, after_scrape, plan.scrape_repairs, plan.to_insert
+                )
+                counts_ok = (
+                    inserted == len(plan.to_insert)
+                    and filled == len(plan.issue_fills)
+                    and repaired == len(plan.scrape_repairs)
+                    and fixed == len(plan.stale_fixes)
+                )
+                if problems or not counts_ok:
+                    raise _VerifyFailed(
+                        problems,
+                        f"اتضاف {inserted} من {len(plan.to_insert)}"
+                        f" واتملى إصدار {filled} من {len(plan.issue_fills)}"
+                        f" واتصلّح تاريخ حفظ {repaired} من {len(plan.scrape_repairs)}"
+                        f" واتصلّح عائد {fixed} من {len(plan.stale_fixes)}",
+                    )
+    except _VerifyFailed as failure:
+        for problem in failure.problems:
             print(f"[{target.name}] خطأ تحقق: {problem}")
+        print(f"[{target.name}] {failure.summary}")
         print(
-            f"[{target.name}] اتضاف {inserted} من {len(plan.to_insert)}"
-            f" واتملى إصدار {filled} من {len(plan.issue_fills)}"
-            f" واتصلّح تاريخ حفظ {repaired} من {len(plan.scrape_repairs)}"
-            f" واتصلّح عائد {fixed} من {len(plan.stale_fixes)}"
+            f"[{target.name}] التحقق فشل: اتعمل rollback ومفيش حاجة اتغيّرت في القاعدة."
         )
         return 1
     print(

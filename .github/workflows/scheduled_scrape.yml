@@ -10,7 +10,7 @@ on:
     # عشان كده الجدولة واسعة (تغطي الحالتين) وخطوة "gate" تحت بتقارن بالساعة الفعلية
     # بتوقيت القاهرة (بتتظبط لوحدها مع الـ DST) وتكمّل بس جوه النافذة المطلوبة.
 
-    # يومي الأحد والخميس، كل ساعة من 4 عصراً حتى 12 مساءً بتوقيت القاهرة
+    # يومي الأحد والخميس (بتوقيت UTC)، كل ساعة من 4 عصراً بتوقيت القاهرة، وآخر تشغيل 11 مساءً شتاءً / 12 منتصف الليل صيفًا
     - cron: '0 13-21 * * 0,4'
 
     # مرة واحدة يومياً الساعة 8 صباحاً بتوقيت القاهرة كفحص احتياطي
@@ -87,16 +87,29 @@ jobs:
           fi
 
       - name: Run data update script
+        id: update
         # --- التعديل الأول: تمرير كل الأسرار المطلوبة للسكريبت ---
         env:
           SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
           POSTGRES_URI: ${{ secrets.POSTGRES_URI }}
+          # الاسم قديم (Aiven) لكن القيمة حالياً رابط Upstash Redis. متغيّرش الاسم عشان الكاش مايتقفلش بدون ما تحس.
           AIVEN_REDIS_URI: ${{ secrets.AIVEN_REDIS_URI }}
           SENTRY_ENVIRONMENT: ${{ secrets.SENTRY_ENVIRONMENT }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           ALERTS_THRESHOLD: ${{ secrets.ALERTS_THRESHOLD || '0.5' }}
-        run: python update_data.py
+        # --force-refresh: بدونه الجلب كان بيقرأ من كاش Redis (صلاحيته 12 ساعة). لو أول تشغيلة في
+        # النافذة جابت صفحة قديمة قبل نزول العطاء، التشغيلات اللي بعدها كانت هتاخد نفس القديم من الكاش.
+        run: python update_data.py --force-refresh
+
+      # لو سكريبت التحديث نفسه وقع قبل ما يبعت تنبيه (مثلًا crash)، بنبعت رسالة تليجرام واحدة ثابتة.
+      # بتتخطى لو الفشل في خطوة التحديث نفسها لأن السكريبت بيبعت تنبيهه بنفسه.
+      - name: Telegram alert if the job failed outside the update script
+        if: failure() && steps.update.outcome != 'failure'
+        env:
+          T: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          C: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: curl -sS -m 20 --fail "https://api.telegram.org/bot$T/sendMessage" -d chat_id="$C" --data-urlencode text="CBE scrape workflow failed in a step after or before the update script. Open the Actions tab and check the error." >/dev/null
 
       # --- ملء الجلسات الناقصة تلقائيًا من صفحة "البيانات التاريخية" الرسمية ---
       # بيضيف الجلسات الناقصة بس (INSERT ... ON CONFLICT DO NOTHING)، مستحيل يعدّل أو يمسح

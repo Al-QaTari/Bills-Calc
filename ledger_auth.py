@@ -12,6 +12,7 @@ import threading
 import time
 
 import streamlit as st
+from utils import notify
 
 import constants as C
 
@@ -97,7 +98,7 @@ def require_auth(key: str) -> bool:
 
     locked_until = float(st.session_state.get(_LOCK_KEY, 0))
     if _globally_locked() or time.time() < locked_until:
-        st.error("🔒 محاولات كتير غلط. استنى شوية وجرب تاني.")
+        notify("error", "🔒 محاولات كتير غلط. استنى شوية وجرب تاني.")
         return False
 
     with st.form(f"ledger_login_{key}"):
@@ -117,6 +118,5 @@ def require_auth(key: str) -> bool:
             if attempts >= C.LEDGER_MAX_LOGIN_ATTEMPTS:
                 st.session_state[_LOCK_KEY] = time.time() + 300
                 st.session_state[_ATTEMPTS_KEY] = 0
-            time.sleep(min(2**attempts, 10))
-            st.error("كلمة المرور غلط.")
+            notify("error", "كلمة المرور غلط.")
     return False

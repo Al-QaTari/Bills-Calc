@@ -1,8 +1,14 @@
 # ui/primary_yield_calculator.py
 import streamlit as st
+from utils import notify
 from factories import InputModelFactory
 from treasury_core.calculations import calculate_primary_yield
-from utils import prepare_arabic_text, format_currency, validate_face_value
+from utils import (
+    prepare_arabic_text,
+    format_currency,
+    quiet_spinner,
+    validate_face_value,
+)
 from state_manager import Repository, StateManager
 from treasury_core.models import PrimaryYieldResult
 import constants as C
@@ -128,7 +134,7 @@ def render_primary_yield_calculator():
 
         face_value_error = validate_face_value(face_value)
         if face_value_error:
-            st.error(prepare_arabic_text(face_value_error))
+            notify("error", prepare_arabic_text(face_value_error))
 
         # زر الحساب وسط الشاشة
         calculate_button = st.button(
@@ -140,7 +146,7 @@ def render_primary_yield_calculator():
 
     if calculate_button:
         try:
-            with st.spinner(prepare_arabic_text("جاري الحساب...")):
+            with quiet_spinner():
                 input_model = InputModelFactory.create_primary_yield_input(
                     {
                         "face_value": face_value,
@@ -172,7 +178,7 @@ def render_primary_yield_calculator():
                     tax_rate,
                 )
         except Exception as e:
-            st.error(f"خطأ في الحساب: {str(e)}")
+            notify("error", f"خطأ في الحساب: {str(e)}")
     elif not face_value_error and primary_results_repo.exists("latest"):
         # نفس العرض الكامل بعد أي إعادة تشغيل (كان بيختفي كارتين وبيتسحب الصفحة)
         display_primary_results(

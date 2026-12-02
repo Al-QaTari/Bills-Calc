@@ -1,5 +1,7 @@
 import streamlit as st
+from utils import notify
 from timeutil import cairo_now
+import threading
 import time
 import os
 import logging
@@ -9,12 +11,11 @@ from tenors import active_tenors
 from datetime import datetime, timedelta
 import hashlib
 import json
-import sys
-import subprocess
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError, InvalidHashError
 import constants as C
-from utils import style_table_text
+import update_runner
+from utils import quiet_spinner, style_table_text
 
 # تهيئة logger
 logging.basicConfig(
@@ -25,10 +26,51 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 # Constants
-ALERT_CACHE_FILE = "sent_alerts_cache.json"
+# نفس المسار اللي update_data.py بيستخدمه (جنب الكود، مش حسب مجلد التشغيل)
+ALERT_CACHE_FILE = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "sent_alerts_cache.json"
+)
 CACHE_DURATION = 24  # ساعة
 PANEL_TIMEOUT = 300  # 5 دقائق
 MAX_LOGIN_ATTEMPTS = 3
+
+
+# حماية التخمين من غير أي انتظار: عدّاد لكل جلسة + عدّاد عام لكل الجلسات (بيتفحص فورًا).
+ADMIN_LOCK_SECONDS = 300
+_ADMIN_GLOBAL_MAX_FAILS = 10
+_ADMIN_GLOBAL_WINDOW = 600
+_admin_fails: list = []
+_admin_global_locked_until = 0.0
+_admin_lock = threading.Lock()
+
+
+def _record_admin_fail() -> None:
+    global _admin_global_locked_until
+    now = time.time()
+    with _admin_lock:
+        _admin_fails[:] = [t for t in _admin_fails if now - t < _ADMIN_GLOBAL_WINDOW]
+        _admin_fails.append(now)
+        if len(_admin_fails) >= _ADMIN_GLOBAL_MAX_FAILS:
+            _admin_global_locked_until = now + ADMIN_LOCK_SECONDS
+            _admin_fails.clear()
+
+
+def _admin_login_locked() -> bool:
+    if time.time() < _admin_global_locked_until:
+        return True
+    return time.time() < float(st.session_state.get("admin_locked_until", 0))
+
+
+def _rerun_here() -> None:
+    """
+    إعادة تشغيل الجزء الحالي بس لو احنا جوه إعادة تشغيل fragment، وإلا الصفحة كلها.
+    st.rerun(scope="fragment") بيطلّع StreamlitInvalidLayoutContextError لو اتنفّذ وفيه
+    تشغيل كامل شغال (مثلاً الضغط على زر القفل أثناء التحديث).
+    """
+    try:
+        st.rerun(scope="fragment")
+    except st.errors.StreamlitAPIException:
+        st.rerun()
 
 
 class AlertManager:
@@ -262,7 +304,7 @@ class UIManager:
         )
 
 
-@st.cache_resource
+@st.cache_resource(show_spinner=False)
 def _get_auth_system(_password: str) -> AuthSystem:
     """يتبني مرة واحدة لكل بروسيس بدل كل rerun (argon2 hash غالي)."""
     return AuthSystem()
@@ -297,28 +339,33 @@ class SecretAdminPanel:
             st.session_state.panel_clicks = st.session_state.get("panel_clicks", 0) + 1
             if st.session_state.panel_clicks >= 1:
                 st.session_state.password_requested = True
-                st.rerun(scope="fragment")
+                _rerun_here()
 
         if st.session_state.get("password_requested", False):
             with st.form("admin_login_form"):
                 password = st.text_input("كلمة المرور:", type="password")
                 submitted = st.form_submit_button("تسجيل الدخول")
             if submitted:
-                if self.auth.verify(password):
+                # القفل بيتفحص الأول وبشكل فوري: مفيش sleep ولا انتظار، والرد بيظهر في نفس اللحظة
+                if _admin_login_locked():
+                    notify("error", "🔒 محاولات كتير غلط. استنى شوية وجرب تاني.")
+                elif self.auth.verify(password):
                     st.session_state.panel_active = True
                     st.session_state.panel_expiry = time.time() + PANEL_TIMEOUT
                     st.session_state.attempts = 0
                     st.rerun()
                 else:
                     st.session_state.attempts += 1
-                    # تأخير تصاعدي بعد كل محاولة فاشلة: بيغلّظ التخمين حتى مع جلسة جديدة
-                    delay = min(2**st.session_state.attempts, 30)
-                    time.sleep(delay)
-                    remaining = MAX_LOGIN_ATTEMPTS - st.session_state.attempts
+                    _record_admin_fail()
                     if st.session_state.attempts >= MAX_LOGIN_ATTEMPTS:
-                        st.error("تم تجاوز الحد الأقصى لمحاولات الدخول")
+                        st.session_state.admin_locked_until = (
+                            time.time() + ADMIN_LOCK_SECONDS
+                        )
+                        st.session_state.attempts = 0
+                        notify("error", "تم تجاوز الحد الأقصى لمحاولات الدخول")
                         return True
-                    st.error(f"خطأ! {remaining} محاولة متبقية")
+                    remaining = MAX_LOGIN_ATTEMPTS - st.session_state.attempts
+                    notify("error", f"خطأ! {remaining} محاولة متبقية")
         return False
 
     def _panel_still_active(self) -> bool:
@@ -368,16 +415,16 @@ class SecretAdminPanel:
 
         with col1:
             if st.button("🔍 اختبار قاعدة البيانات", width="stretch"):
-                with st.spinner("جاري الاختبار..."):
+                with quiet_spinner():
                     if self.db_manager.get_latest_data().empty:
-                        st.error("❌ لا توجد بيانات")
+                        notify("error", "❌ لا توجد بيانات")
                     else:
-                        st.success("✅ قاعدة البيانات متاحة")
+                        notify("success", "✅ قاعدة البيانات متاحة")
 
         with col2:
             if st.button("📱 اختبار تليجرام", width="stretch"):
                 if not self.telegram_token or not self.telegram_chat_id:
-                    st.error("❌ إعدادات تليجرام غير مكتملة")
+                    notify("error", "❌ إعدادات تليجرام غير مكتملة")
                 else:
                     try:
                         response = requests.get(
@@ -385,48 +432,54 @@ class SecretAdminPanel:
                             timeout=5,
                         )
                         if response.ok:
-                            st.success("✅ اتصال تليجرام نشط")
+                            notify("success", "✅ اتصال تليجرام نشط")
                         else:
-                            st.error(f"❌ فشل الاتصال: {response.status_code}")
+                            notify("error", f"❌ فشل الاتصال: {response.status_code}")
                     except requests.exceptions.RequestException as e:
                         logger.error(
                             f"Telegram connection test failed: {type(e).__name__}"
                         )
-                        st.error("❌ خطأ في الاتصال")
+                        notify("error", "❌ خطأ في الاتصال")
 
-            if st.button("📨 إرسال رسالة اختبار", width="stretch"):
+            with st.container(horizontal_alignment="center"):
+                send_clicked = st.button("📨 إرسال", width="content")
+            if send_clicked:
                 ok, detail = self._send_test_message()
                 if ok:
-                    st.success("✅ الرسالة اتبعتت. افتح تليجرام وتأكد إنها وصلت")
+                    notify("success", "✅ الرسالة اتبعتت. افتح تليجرام وتأكد إنها وصلت")
                 else:
-                    st.error(f"❌ مابعتتش: {detail}")
+                    notify("error", f"❌ مابعتتش: {detail}")
 
         st.markdown("### 🚀 التحديث الشامل")
         st.info("تشغيل اسكريبت التحديث لجلب أحدث البيانات")
 
+        state = update_runner.get_state()
+        running = state["status"] == "running"
         if st.button("🚀 تشغيل التحديث", type="primary", width="stretch"):
-            with st.spinner("جاري التحديث..."):
-                try:
-                    process = subprocess.Popen(
-                        [sys.executable, "update_data.py", "--force-refresh"],
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.PIPE,
-                        text=True,
-                        encoding="utf-8",
-                        errors="replace",
-                    )
-                    stdout, stderr = process.communicate(timeout=300)
+            # بيشتغل في الخلفية: الواجهة مبتقفش وأي زرار تاني يفضل شغال
+            update_runner.start(force_refresh=True, kind="full")
+            st.rerun()
 
-                    if process.returncode == 0:
-                        st.success("✅ تم التحديث بنجاح!")
-                        with st.expander("📄 سجل التحديث"):
-                            st.code(stdout, language="log")
-                    else:
-                        st.error("❌ فشل التحديث")
-                        with st.expander("🔍 التفاصيل"):
-                            st.code(stderr, language="log")
-                except Exception as e:
-                    st.error(f"❌ خطأ: {str(e)}")
+        # رسالة نتيجة التحديث بتظهر مرة واحدة لكل تشغيل (مش مع كل ضغطة زرار)، والتفاصيل تفضل في الـ expander
+        run_id = state.get("run_id", 0)
+        fresh = bool(run_id) and st.session_state.get("admin_seen_run") != run_id
+        if not running and fresh:
+            st.session_state.admin_seen_run = run_id
+        if running:
+            pass  # شغال في الخلفية من غير أي مؤشر تحميل
+        elif state["status"] == "success":
+            if fresh:
+                notify("success", "✅ تم التحديث بنجاح!")
+            with st.expander("📄 سجل التحديث"):
+                st.code(state["stdout"], language="log")
+        elif state["status"] == "timeout":
+            if fresh:
+                notify("error", "⏰ انتهت مهلة التحديث (5 دقائق)")
+        elif state["status"] == "failed":
+            if fresh:
+                notify("error", "❌ فشل التحديث")
+            with st.expander("🔍 التفاصيل"):
+                st.code(state["stderr"], language="log")
 
     @st.fragment
     def _render_database_tab(self):
@@ -498,7 +551,7 @@ class SecretAdminPanel:
             if self.alert_manager.clear_cache():
                 # نقرا الكاش من جديد عشان العدّاد تحت يتحدّث من غير rerun للصفحة كلها
                 self.alert_manager = AlertManager()
-                st.success("تم المسح بنجاح")
+                notify("success", "تم المسح بنجاح")
 
         st.markdown("---")
 
@@ -506,12 +559,12 @@ class SecretAdminPanel:
             "**الإرسال العادي:** يرسل التنبيهات الجديدة فقط التي لم يتم إرسالها من قبل."
         )
         if st.button("🔍 فحص وإرسال التنبيهات الجديدة", width="stretch"):
-            with st.spinner("جاري فحص التنبيهات الجديدة..."):
+            with quiet_spinner():
                 threshold = float(os.environ.get("ALERTS_THRESHOLD", "0.5"))
                 alerts = self.db_manager.check_yield_changes(threshold)
 
                 if not alerts:
-                    st.info("لا توجد تغييرات.")
+                    notify("info", "لا توجد تغييرات.")
                     return
 
                 new_alerts = [
@@ -519,8 +572,9 @@ class SecretAdminPanel:
                 ]
 
                 if not new_alerts:
-                    st.success(
-                        "✅ لا توجد تنبيهات جديدة لإرسالها. البيانات لم تتغير بشكل كبير."
+                    notify(
+                        "success",
+                        "✅ لا توجد تنبيهات جديدة لإرسالها. البيانات لم تتغير بشكل كبير.",
                     )
                     return
 
@@ -531,8 +585,9 @@ class SecretAdminPanel:
                         self.alert_manager.mark_sent(alert)
                         success += 1
 
-                st.success(
-                    f"تم إرسال {success} من أصل {len(new_alerts)} تنبيه جديد بنجاح."
+                notify(
+                    "success",
+                    f"تم إرسال {success} من أصل {len(new_alerts)} تنبيه جديد بنجاح.",
                 )
 
         st.markdown("---")
@@ -543,13 +598,13 @@ class SecretAdminPanel:
         if st.button(
             "🚀 إرسال إجباري لجميع التنبيهات", type="primary", width="stretch"
         ):
-            with st.spinner("جاري الفحص والإرسال الإجباري..."):
+            with quiet_spinner():
                 try:
                     # استخدمنا 0.0 كحد أدنى لإرسال كل التغيرات
                     alerts = self.db_manager.check_yield_changes(0.0)
 
                     if not alerts:
-                        st.info("لا توجد تغييرات ليتم إرسالها.")
+                        notify("info", "لا توجد تغييرات ليتم إرسالها.")
                     else:
                         success_count = 0
                         for alert in alerts:
@@ -558,9 +613,11 @@ class SecretAdminPanel:
                                 self.alert_manager.mark_sent(alert)
                                 success_count += 1
 
-                        st.success(f"✅ تم إرسال {success_count} تنبيه بشكل إجباري.")
+                        notify(
+                            "success", f"✅ تم إرسال {success_count} تنبيه بشكل إجباري."
+                        )
                 except Exception as e:
-                    st.error(f"⚠️ حدث خطأ أثناء الإرسال الإجباري: {e}")
+                    notify("error", f"⚠️ حدث خطأ أثناء الإرسال الإجباري: {e}")
 
     def _generate_alert_message(self, alert: dict) -> str:
         """توليد رسالة تنبيه"""
@@ -636,10 +693,10 @@ class SecretAdminPanel:
         if st.button("🚫 مسح جميع البيانات", disabled=(user_input != "امسح كل شيء")):
             try:
                 self.db_manager.clear_all_data()
-                st.success("تم المسح بنجاح!")
-                st.rerun(scope="fragment")
+                notify("success", "تم المسح بنجاح!")
+                _rerun_here()
             except Exception as e:
-                st.error(f"❌ خطأ: {str(e)}")
+                notify("error", f"❌ خطأ: {str(e)}")
 
 
 def render_secret_admin_panel(data_store):
@@ -669,7 +726,7 @@ def render_secret_admin_panel(data_store):
 
     except Exception as e:
         logger.error(f"خطأ في عرض اللوحة: {str(e)}", exc_info=True)
-        st.error(f"حدث خطأ فادح في لوحة التحكم: {e}")
+        # مفيش st.error: الدالة دي بتتنفذ لكل زائر، ونص الخطأ ممكن يكشف تفاصيل داخلية. اللوج كفاية.
 
 
 if __name__ == "__main__":

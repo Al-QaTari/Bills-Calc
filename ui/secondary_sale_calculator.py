@@ -11,6 +11,7 @@ from datetime import datetime, timedelta
 import pytz
 
 import streamlit as st
+from utils import notify
 
 import constants as C
 from tenors import active_tenors, calc_days
@@ -19,7 +20,12 @@ from state_manager import Repository
 from treasury_core.calculations import analyze_secondary_sale
 from ui.portfolio import render_sale_to_ledger
 from treasury_core.models import SecondarySaleResult
-from utils import format_currency, prepare_arabic_text, validate_face_value
+from utils import (
+    format_currency,
+    prepare_arabic_text,
+    quiet_spinner,
+    validate_face_value,
+)
 
 # Initialize a repository to persist secondary sale results in the session state
 secondary_results_repo = Repository[SecondarySaleResult]("secondary_sale")
@@ -208,7 +214,7 @@ def render_secondary_sale_calculator():
 
     face_value_error = validate_face_value(face_value)
     if face_value_error:
-        st.error(prepare_arabic_text(face_value_error))
+        notify("error", prepare_arabic_text(face_value_error))
 
     calculate_button = st.button(
         "💸 تحليل البيع الثانوي",
@@ -221,7 +227,7 @@ def render_secondary_sale_calculator():
 
     if calculate_button:
         try:
-            with st.spinner("جاري تحليل البيع..."):
+            with quiet_spinner():
                 inputs = {
                     "face_value": face_value,
                     "original_yield": original_yield,
@@ -238,7 +244,7 @@ def render_secondary_sale_calculator():
                 result_to_display = result
 
         except Exception as e:
-            st.error(f"خطأ في التحليل: {e}")
+            notify("error", f"خطأ في التحليل: {e}")
 
     elif not face_value_error:
         # On first load or rerun, try to get the last saved result

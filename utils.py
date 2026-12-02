@@ -7,6 +7,9 @@ import os
 import logging
 from typing import Optional
 import pandas as pd
+import html
+import uuid
+
 import streamlit as st
 import constants as C
 
@@ -45,6 +48,41 @@ def load_css(file_path: str) -> None:
         logger.warning(f"CSS file not found at path: {file_path}")
 
 
+# مدة ظهور رسالة النجاح (ثواني): أقل من حد الـ 15 ثانية
+TOAST_SUCCESS_SECONDS = 12
+
+
+def notify(level: str, text, *, seconds=None) -> None:
+    """رسالة نتيجة بتظهر في كارت ثابت أعلى الشاشة (position:fixed)، فمبتزحزحش أي حاجة في التخطيط.
+    النجاح بيختفي لوحده بعد TOAST_SUCCESS_SECONDS. الخطأ/التحذير بيفضل ظاهر لحد ما تقفله بالـ X.
+    أول سطر = العنوان، والباقي تفاصيل. الكارت بينعمل في المتصفح من _TOAST_JS.
+    (st.toast مش مستخدم: Streamlit 1.65 بيتجاهل أي toast جديد طول ما toast قديم لسه ظاهر.)
+    """
+    icon = {"success": "✅", "error": "❌", "warning": "⚠️"}.get(level, "ℹ️")
+    if seconds is None:
+        seconds = TOAST_SUCCESS_SECONDS if level in ("success", "info") else 0
+    elif seconds == "infinite":
+        seconds = 0
+    lines = [ln.strip() for ln in str(text).strip().splitlines() if ln.strip()]
+    if not lines:
+        return
+    if ord(lines[0][0]) < 0x2000:  # النص مش بادئ بإيموجي
+        lines[0] = f"{icon} {lines[0]}"
+    body = "".join(f"<p>{html.escape(ln)}</p>" for ln in lines)
+    kind = level if level in ("success", "error", "warning") else "info"
+    st.html(
+        f'<div class="bc-toast-src" data-id="{uuid.uuid4().hex}" data-level="{kind}" '
+        f'data-ms="{int(seconds) * 1000}">{body}</div>'
+    )
+
+
+def quiet_spinner(*_args, **_kwargs):
+    """بديل st.spinner من غير أي مؤشر تحميل ظاهر: الشغل بيتم عادي والواجهة مبتعرضش حاجة."""
+    from contextlib import nullcontext
+
+    return nullcontext()
+
+
 LIGHT_THEME_ATTR = "data-app-theme"
 
 # يقرأ لون خلفية Streamlit الفعلي (مش إعداد الجهاز) ويكتب data-app-theme على <html>.
@@ -72,6 +110,28 @@ _THEME_SYNC_JS = """
     window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', function () { setTimeout(apply, 50); });
   }
   setInterval(apply, 1000);
+})();
+"""
+
+
+# الوضع الغامق هو الأساس في كل جلسة وكل تحديث للصفحة، حتى لو الموبايل أو المتصفح على الفاتح.
+# Streamlit بيخزن اختيار الثيم في localStorage (القيم: "System" / "Light" / "Dark") ويقراه
+# وقت تحميل الصفحة بس، فلو القيمة مش "Dark" بنكتبها ونعمل reload مرة واحدة.
+# الحارس (sessionStorage) بيمنع تكرار الـ reload، والمستخدم يقدر يختار الفاتح من
+# الإعدادات بعد كده وبيفضل كده لحد ما الصفحة تتحمل من جديد.
+_DARK_DEFAULT_JS = """
+(function () {
+  if (window.__bcDarkDefault) { return; }
+  window.__bcDarkDefault = true;
+  try {
+    var key = 'stActiveTheme-' + window.location.pathname + '-v2';
+    var last = Number(window.sessionStorage.getItem('bcDarkForcedAt') || 0);
+    if (window.localStorage.getItem(key) !== '"Dark"' && Date.now() - last > 15000) {
+      window.localStorage.setItem(key, '"Dark"');
+      window.sessionStorage.setItem('bcDarkForcedAt', String(Date.now()));
+      window.location.reload();
+    }
+  } catch (e) { /* التخزين محجوب: نكمل بالثيم الافتراضي */ }
 })();
 """
 
@@ -104,6 +164,61 @@ def scope_css_to_light_theme(css: str) -> str:
     return "\n".join(out)
 
 
+_TOAST_JS = """
+(function () {
+  if (window.__bcToastMgr) { return; }
+  window.__bcToastMgr = true;
+  var seen = {};
+  function root() {
+    var r = document.getElementById('bc-toast-root');
+    if (!r) {
+      r = document.createElement('div');
+      r.id = 'bc-toast-root';
+      r.setAttribute('role', 'region');
+      r.setAttribute('aria-label', 'Notifications');
+      document.body.appendChild(r);
+    }
+    return r;
+  }
+  function show(src) {
+    var id = src.getAttribute('data-id');
+    if (!id || seen[id]) { return; }
+    seen[id] = 1;
+    var lvl = src.getAttribute('data-level') || 'info';
+    var ms = parseInt(src.getAttribute('data-ms') || '0', 10);
+    var card = document.createElement('div');
+    var cls = {success: 'bc-success', error: 'bc-error', warning: 'bc-warning'};
+    card.className = 'bc-toast ' + (cls[lvl] || 'bc-info');
+    card.setAttribute('role', lvl === 'error' ? 'alert' : 'status');
+    var body = document.createElement('div');
+    body.className = 'bc-toast-body';
+    body.innerHTML = src.innerHTML;
+    var x = document.createElement('button');
+    x.type = 'button';
+    x.className = 'bc-toast-x';
+    x.setAttribute('aria-label', 'إغلاق');
+    x.textContent = '\\u00D7';
+    function close() {
+      if (!card.parentNode) { return; }
+      card.classList.add('bc-out');
+      setTimeout(function () { if (card.parentNode) { card.parentNode.removeChild(card); } }, 220);
+    }
+    x.addEventListener('click', close);
+    card.appendChild(body);
+    card.appendChild(x);
+    root().appendChild(card);
+    if (ms > 0) { setTimeout(close, ms); }
+  }
+  function scan() {
+    var list = document.querySelectorAll('.bc-toast-src');
+    for (var i = 0; i < list.length; i++) { show(list[i]); }
+  }
+  new MutationObserver(scan).observe(document.body, {childList: true, subtree: true});
+  scan();
+})();
+"""
+
+
 def load_light_theme_css(css_dir: str) -> None:
     """
     Inject css/light.css scoped to html[data-app-theme="light"].
@@ -113,13 +228,17 @@ def load_light_theme_css(css_dir: str) -> None:
     the page is light, whatever the device setting or st.context.theme says.
     """
     light_path = os.path.join(css_dir, "light.css")
-    if not os.path.exists(light_path):
+    if os.path.exists(light_path):
+        with open(light_path, encoding="utf-8") as f:
+            css = scope_css_to_light_theme(f.read())
+        st.markdown(f"<style>{css}</style>", unsafe_allow_html=True)
+    else:
+        # السكربت (الثيم الداكن الافتراضي + كارت الرسائل notify) لازم يتحمّل حتى لو light.css ناقص
         logger.warning(f"Light theme CSS not found at path: {light_path}")
-        return
-    with open(light_path, encoding="utf-8") as f:
-        css = scope_css_to_light_theme(f.read())
-    st.markdown(f"<style>{css}</style>", unsafe_allow_html=True)
-    st.html(f"<script>{_THEME_SYNC_JS}</script>", unsafe_allow_javascript=True)
+    st.html(
+        f"<script>{_THEME_SYNC_JS}\n{_DARK_DEFAULT_JS}\n{_TOAST_JS}</script>",
+        unsafe_allow_javascript=True,
+    )
 
 
 def load_polish_css(css_dir: str) -> None:

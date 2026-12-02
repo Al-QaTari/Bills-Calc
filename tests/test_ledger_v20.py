@@ -191,7 +191,7 @@ def test_wrong_password_never_enters(monkeypatch):
         at.text_input[0].set_value("nope")
         at.button[0].click().run()
         assert not any("INSIDE" in m.value for m in at.markdown)
-    assert not at.text_input and at.error  # مقفول ومفيش نموذج
+    assert not at.text_input and (at.error or at.get("html"))  # مقفول ومفيش نموذج
     assert not at.exception
     ledger_auth._GLOBAL_FAILS.clear()
 

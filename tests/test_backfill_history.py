@@ -572,3 +572,140 @@ def test_postgres_end_to_end(monkeypatch, official_file):
     finally:
         m.dispose_shared_engines()
         srv.cleanup()
+
+
+def test_parse_conflicting_key_stays_rejected_for_a_third_row():
+    other = OFFICIAL[0][:9] + ["24.5"]
+    parsed, rejected = bf.parse_official_rows([OFFICIAL[0], other, OFFICIAL[0]])
+    assert parsed == []  # الصف التالت مايرجّعش المفتاح المتعارض
+    assert len(rejected) == 2
+
+
+def test_apply_mode_report_does_not_claim_insert_only():
+    text = bf.format_report(bf.Plan(), bf.date(2026, 1, 1), apply=True, label="t")
+    assert "مفيش تعديل ولا حذف" not in text
+    assert "UPDATE" in text and "مفيش حذف" in text
+
+
+# ------------------------------------------- التحقق جوه المعاملة (قاعدة PG حقيقية)
+@pytest.fixture
+def pg_backfill(monkeypatch):
+    pgserver = pytest.importorskip("pgserver")
+    import tempfile
+
+    from sqlalchemy import text
+
+    import postgres_manager as m
+
+    srv = pgserver.get_server(tempfile.mkdtemp(prefix="pgverify_"))
+    monkeypatch.setenv(
+        "POSTGRES_URI", srv.get_uri().replace("postgresql://", "postgres://", 1)
+    )
+    m.dispose_shared_engines()
+    db = m.PostgresDBManager()
+    with db.engine.begin() as conn:
+        for t, s, y in DB_ROWS:
+            conn.execute(
+                text(
+                    "INSERT INTO cbe_t_bills (tenor, yield, session_date, scrape_date) "
+                    "VALUES (:t, :y, :s, '2026-01-01 00:00:00+00')"
+                ),
+                {"t": t, "y": y, "s": s},
+            )
+
+    def dump():
+        with db.engine.connect() as conn:
+            rows = conn.execute(
+                text("SELECT tenor, yield, session_date, scrape_date FROM cbe_t_bills")
+            ).fetchall()
+        return sorted(rows)
+
+    def issue_filled():
+        with db.engine.connect() as conn:
+            return conn.execute(
+                text("SELECT count(*) FROM cbe_t_bills WHERE issue_date IS NOT NULL")
+            ).scalar()
+
+    try:
+        yield db, dump, issue_filled
+    finally:
+        m.dispose_shared_engines()
+
+
+def test_pg_verification_failure_rolls_everything_back(
+    pg_backfill, official_file, monkeypatch, capsys
+):
+    db, dump, issue_filled = pg_backfill
+    before = dump()
+    monkeypatch.setattr(
+        bf, "verify_after_apply", lambda *a, **k: ["مشكلة مصطنعة في التحقق"]
+    )
+    assert _run("--apply", "--official-json", official_file) == 1
+    assert dump() == before  # ولا صف اتضاف ولا اتغيّر
+    assert issue_filled() == 0  # ولا تاريخ إصدار اتملى (rollback كامل)
+    out = capsys.readouterr().out
+    assert "rollback" in out
+
+
+def test_pg_partial_failure_after_insert_rolls_back_fills_too(
+    pg_backfill, official_file, monkeypatch
+):
+    db, dump, issue_filled = pg_backfill
+    before = dump()
+    real = bf.insert_missing
+
+    def insert_then_crash(conn, kind, rows):
+        real(conn, kind, rows)
+        raise RuntimeError("انقطع الاتصال بعد الإضافة")
+
+    monkeypatch.setattr(bf, "insert_missing", insert_then_crash)
+    assert _run("--apply", "--official-json", official_file) == 2
+    assert dump() == before
+    assert issue_filled() == 0
+
+
+def test_pg_concurrent_insert_rolls_back_then_rerun_succeeds_and_is_idempotent(
+    pg_backfill, official_file, monkeypatch, capsys
+):
+    from sqlalchemy import text
+
+    db, dump, issue_filled = pg_backfill
+    before = dump()
+    real = bf.insert_missing
+
+    def with_racing_writer(conn, kind, rows):
+        row = rows[0]  # كاتب تاني سبقنا على أول صف (في معاملة منفصلة)
+        with db.engine.begin() as other:
+            other.execute(
+                text(
+                    "INSERT INTO cbe_t_bills (tenor, yield, session_date, scrape_date) "
+                    "VALUES (:t, :y, :s, '2026-08-22 22:00:00+00')"
+                ),
+                {"t": row["tenor"], "y": row["yield"], "s": row["session_date"]},
+            )
+        return real(conn, kind, rows)
+
+    monkeypatch.setattr(bf, "insert_missing", with_racing_writer)
+    assert _run("--apply", "--official-json", official_file) == 1
+    racing = set(dump()) - set(before)
+    assert len(racing) == 1  # صف الكاتب التاني بس، ومفيش أي حاجة من تنفيذنا
+    assert issue_filled() == 0
+    capsys.readouterr()
+
+    monkeypatch.setattr(bf, "insert_missing", real)
+    assert _run("--apply", "--official-json", official_file) == 0
+    after = dump()
+    assert len(after) == len(before) + 2 and set(before) <= set(after)
+    assert _run("--apply", "--official-json", official_file) == 0
+    assert dump() == after  # إعادة التشغيل ما بتغيّرش حاجة
+
+
+def test_pg_valid_apply_is_not_rejected_by_in_transaction_verification(
+    pg_backfill, official_file
+):
+    db, dump, issue_filled = pg_backfill
+    before = dump()
+    assert _run("--apply", "--official-json", official_file) == 0
+    after = dump()
+    assert len(after) == len(before) + 2 and set(before) <= set(after)
+    assert issue_filled() == len(after)
