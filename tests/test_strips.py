@@ -1,8 +1,7 @@
 """الشريطان المتحركان: الترتيب، الخصوصية (المبالغ مبتوصلش للصفحة وهي مقفولة)، ولون اسم الزر."""
 
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 
-import pytest
 from sqlalchemy import create_engine, event
 
 import ledger
@@ -52,12 +51,39 @@ def _gen(**kw):
     return strips.general_items(**args)
 
 
+def test_telegram_label_shows_date_and_12h_clock():
+    # 21:12 UTC = 23:12 القاهرة، الأحد 29-11-2026
+    assert (
+        strips.telegram_sent_label("2026-11-29T21:12:00")
+        == "الأحد \u206629-11-2026\u2069 11:12 م"
+    )
+    # 00:05 UTC = 02:05 القاهرة (ص)
+    assert (
+        strips.telegram_sent_label("2026-11-30T00:05:00")
+        == "الإثنين \u206630-11-2026\u2069 2:05 ص"
+    )
+    # 10:00 UTC = 12:00 القاهرة (الظهر = م، والساعة 12 مش 0)
+    assert (
+        strips.telegram_sent_label("2026-11-30T10:00:00")
+        == "الإثنين \u206630-11-2026\u2069 12:00 م"
+    )
+    # 09:07 UTC = 11:07 القاهرة (ص، من غير صفر زيادة)
+    assert (
+        strips.telegram_sent_label("2026-11-30T09:07:00")
+        == "الإثنين \u206630-11-2026\u2069 11:07 ص"
+    )
+    assert strips.telegram_sent_label(None) == ""
+    assert strips.telegram_sent_label("not-a-date") == ""
+
+
 def test_general_order_is_telegram_auction_db():
     items = _gen()
     assert [c for c, _ in items] == ["", "b", ""]
-    assert items[0][1] == "تليجرام: تم إرسال تنبيه الخميس 20:15"  # 18:15 UTC = 20:15 القاهرة
+    assert (
+        items[0][1] == "تليجرام: تم إرسال تنبيه الخميس \u206603-12-2026\u2069 8:15 م"
+    )  # 18:15 UTC = 20:15 القاهرة
     assert items[1][1] == "العطاء القادم: الأحد 2026-12-06، بعد 3 أيام"
-    assert items[2][1] == "قاعدة البيانات: PostgreSQL تمام"
+    assert items[2][1] == "قاعدة البيانات: PostgreSQL متصلة"
 
 
 def test_db_states_and_colors():
@@ -70,8 +96,12 @@ def test_db_states_and_colors():
 
 
 def test_stale_item_only_when_true():
-    assert not any("آخر تحديث" in t for _, t in _gen(stale_date="2026-12-01", stale_days=2))
-    assert not any("آخر تحديث" in t for _, t in _gen(stale_date="2026-11-30", stale_days=3))
+    assert not any(
+        "آخر تحديث" in t for _, t in _gen(stale_date="2026-12-01", stale_days=2)
+    )
+    assert not any(
+        "آخر تحديث" in t for _, t in _gen(stale_date="2026-11-30", stale_days=3)
+    )
     last = _gen(stale_date="2026-11-28", stale_days=5)[-1]
     assert last == (
         "a",
@@ -106,7 +136,9 @@ def test_locked_never_contains_amounts_even_if_rows_carry_them():
     assert strips.MASK in html
     for needle in SECRET_TXT + ("987654",):
         assert needle not in html
-    assert [t for _, t in items][0].startswith("أذن رقم 2 · القيمة •••••• · يستحق بعد 12 يوم")
+    assert [t for _, t in items][0].startswith(
+        "أذن رقم 2 · القيمة •••••• · يستحق بعد 12 يوم"
+    )
 
 
 def test_unlocked_shows_value():
@@ -145,10 +177,27 @@ def test_portfolio_dot_colors_and_overdue():
     assert items[1][1].endswith("يستحق النهارده")
 
 
-def test_strip_html_is_escaped_and_doubled():
+def test_strip_html_is_escaped_and_repeated():
     html = strips.strip_html([("a", "<script>x</script>")], general=True)
     assert "<script>" not in html and "&lt;script&gt;" in html
-    assert html.count('class="grp"') == 2 and 'aria-hidden="true"' in html
+    copies = strips.strip_copies(len("<script>x</script>") + 6)
+    assert html.count('class="grp"') == copies
+    assert html.count('aria-hidden="true"') == copies - 1
+    assert f"copies-{copies}" in html
+
+
+def test_strip_copies_always_cover_the_widest_screen():
+    """اللفة بتزحزح نسخة واحدة، فلازم يفضل بعدها محتوى يغطي الشاشة، وإلا فيه فراغ ونطة."""
+    for chars in (20, 40, 60, 90, 120, 160, 200, 260, 320, 400, 600):
+        copies = strips.strip_copies(chars)
+        assert 2 <= copies <= strips.COPIES_MAX
+        est = max(240.0, chars * strips.CHAR_PX)
+        if copies < strips.COPIES_MAX:
+            assert (copies - 1) * est >= strips.WIDEST_STRIP_PX
+    # محتوى طويل: نسختين كفاية
+    assert strips.strip_copies(400) == 2
+    # محتوى قصير: نسخ أكتر
+    assert strips.strip_copies(20) > 2
 
 
 # ---------------- القراءة الضيقة من القاعدة ----------------
@@ -178,10 +227,19 @@ def _store(tmp_path):
 def test_locked_read_never_selects_amount_columns(tmp_path):
     st, eng = _store(tmp_path)
     seen = []
-    event.listen(eng, "before_cursor_execute", lambda c, cur, stmt, *a: seen.append(stmt))
+    event.listen(
+        eng, "before_cursor_execute", lambda c, cur, stmt, *a: seen.append(stmt)
+    )
     rows = st.list_strip_rows(include_amounts=False)
     sql = " ".join(seen).lower()
-    for col in ("face_value", "purchase_price", "gross_return", "tax_amount", "note", "yield_rate"):
+    for col in (
+        "face_value",
+        "purchase_price",
+        "gross_return",
+        "tax_amount",
+        "note",
+        "yield_rate",
+    ):
         assert col not in sql
     assert "face_value" not in rows[0]
     # اللي اتسجل مبلغه مش بيتسرب: بس "معروف" بقيمة بديلة
@@ -238,14 +296,25 @@ def test_label_color_green_red_none_and_expiry(monkeypatch):
     fake = _St()
     monkeypatch.setattr(utils, "st", fake)
     now = time.time()
-    utils.render_button_result({"key": "update_button_real", "result": "new", "at": now - 3})
-    assert "#4ade80" in fake.calls[0] and ".st-key-update_button_real button[kind] p" in fake.calls[0]
+    utils.render_button_result(
+        {"key": "update_button_real", "result": "new", "at": now - 3}
+    )
+    assert (
+        "#4ade80" in fake.calls[0]
+        and ".st-key-update_button_real button[kind] p" in fake.calls[0]
+    )
     assert "animation-delay:-3." in fake.calls[0] and "<script" not in fake.calls[0]
-    utils.render_button_result({"key": "update_button_real", "result": "fail", "at": now})
+    utils.render_button_result(
+        {"key": "update_button_real", "result": "fail", "at": now}
+    )
     assert "#f87171" in fake.calls[1]
     n = len(fake.calls)
-    utils.render_button_result({"key": "update_button_real", "result": "none", "at": now})
-    utils.render_button_result({"key": "update_button_real", "result": "new", "at": now - 16})
+    utils.render_button_result(
+        {"key": "update_button_real", "result": "none", "at": now}
+    )
+    utils.render_button_result(
+        {"key": "update_button_real", "result": "new", "at": now - 16}
+    )
     utils.render_button_result(None)
     assert len(fake.calls) == n  # أبيض/منتهي/لا حاجة: مفيش CSS
 
@@ -263,7 +332,10 @@ def test_parse_result():
     assert update_runner.parse_result("BC_RESULT: no_new_data") == "no_new_data"
     assert update_runner.parse_result("BC_RESULT: failed") == "failed"
     assert update_runner.parse_result("BC_RESULT: weird") is None
-    assert update_runner.parse_result("") is None and update_runner.parse_result(None) is None
+    assert (
+        update_runner.parse_result("") is None
+        and update_runner.parse_result(None) is None
+    )
 
 
 def test_update_data_sets_marker_values():
@@ -316,3 +388,37 @@ def test_failed_marker_shows_error_not_success():
         {"status": "success", "kind": "quick", "result": "no_new_data"}
     )
     assert level == "success"
+
+
+# ---------------- كاش حالة تليجرام (5 دقايق) ----------------
+def test_telegram_status_cache_ttl_is_five_minutes_and_it_refreshes(monkeypatch):
+    import inspect
+
+    from ui import home_page
+
+    # الـ ttl متسجل في الديكوريتور على السطر اللي قبل الدالة
+    src = inspect.getsource(home_page)
+    i = src.index("def _cached_telegram_status")
+    deco = src[src.rindex("@st.cache_data(", 0, i) : i]
+    assert "ttl=300" in deco
+
+    monkeypatch.setenv("ALERTS_ENABLED", "true")
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "dummy")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "dummy")
+    calls = {"n": 0}
+
+    class FakeAdapter:
+        engine = None
+
+        def check_yield_changes(self, threshold_percent=0.5):
+            calls["n"] += 1
+            return []
+
+    home_page._cached_telegram_status.clear()
+    first = home_page._cached_telegram_status(FakeAdapter(), "Fake")
+    second = home_page._cached_telegram_status(FakeAdapter(), "Fake")
+    assert first == second and calls["n"] == 1  # الضربة التانية من الكاش
+    # اللي بيحصل بعد ما الـ ttl يخلص: الكاش بيتفرغ فالقراءة تروح للقاعدة تاني
+    home_page._cached_telegram_status.clear()
+    home_page._cached_telegram_status(FakeAdapter(), "Fake")
+    assert calls["n"] == 2

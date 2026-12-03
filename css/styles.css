@@ -89,9 +89,6 @@ html, body {
 @keyframes fadeInUp { from { opacity: 0; transform: translateY(30px); } to { opacity: 1; transform: translateY(0); } } /* ظهور العنصر من أسفل لأعلى */
 @keyframes bounce { 0%,20%,50%,80%,100%{transform:translateY(0);} 40%{transform:translateY(-10px);} 60%{transform:translateY(-5px);} } /* حركة ارتدادية */
 @keyframes rotate { from{transform:rotate(0deg);} to{transform:rotate(360deg);} } /* دوران كامل */
-@keyframes pulse { 0%,100%{transform:scale(1);} 50%{transform:scale(1.05);} } /* تأثير نبض */
-@keyframes shimmer-effect { 0%{left:-100%;} 100%{left:100%;} } /* حركة طفو للبطاقات */
-@keyframes iconGlow { 0%,100%{text-shadow:0 0 5px rgba(59,130,246,0.5);} 50%{text-shadow:0 0 20px rgba(59,130,246,0.8);} } /* حركة ارتداد للنجاح */
 @keyframes metricFadeIn { from{opacity:0;transform:translateY(20px);} to{opacity:1;transform:translateY(0);} } /* حركة طفو لأعلى وأسفل */
 
 /*
@@ -171,10 +168,12 @@ html, body {
 .tenor-card{ /* تنسيق بطاقة عرض أجل الإذن */
     background: linear-gradient(135deg, var(--surface-color) 0%, var(--surface-color-alt) 100%);
     border: 3px solid rgba(246, 255, 0, 0.671);
-    padding: 2.5rem 1.5rem;
+    padding: 1.3rem 0.9rem;
     min-height: 160px;
-    min-width: 450px;
-    max-width: 550px;
+    min-width: 0;
+    max-width: none;
+    width: 100%;
+    box-sizing: border-box;
     display: flex;
     flex-direction: column;
     justify-content: center;
@@ -296,19 +295,23 @@ html, body {
     margin-bottom: 10px;
 }
 
-.tenor-card-icon { /* أيقونة بطاقة الأجل */
+.tenor-card-icon { /* أيقونة بطاقة الأجل: بتنقّز بنفس إيقاع الحبة اللي فوق */
     font-size: 1.4rem;
     margin-bottom: 0.3rem;
-    animation: iconGlow 2s ease-in-out infinite;
+    animation: bcDotGlow 3.6s ease-in-out infinite;
+}
+@keyframes bcDotGlow { /* نبضة الحبة جوه الكارت بلون الأجل */
+    0%, 100% { transform: scale(1); filter: drop-shadow(0 0 4px rgba(var(--bc-glow-rgb), .35)); }
+    50% { transform: scale(1.12); filter: drop-shadow(0 0 12px rgba(var(--bc-glow-rgb), .85)); }
 }
 .tenor-card-label { /* عنوان بطاقة الأجل */
-    font-size: 1.5rem;
+    font-size: 1.6rem;
     font-weight: 700;
     margin-bottom: 0.3rem;
     letter-spacing: 0.2px;
 }
 .tenor-card-value { /* قيمة بطاقة الأجل */
-    font-size: 2.9rem;
+    font-size: 2.4rem;
     font-weight: 900;
     color: #fff;
     margin-bottom: 0.1rem;
@@ -317,67 +320,99 @@ html, body {
 }
 
 /* تخصيص ألوان خلفية بطاقات الأجل */
-.tenor-card--default {
-    background: linear-gradient(135deg,#232946 0%,#3b4254 100%);
-}
-.tenor-card--blue {
-    background: linear-gradient(135deg,#232946 0%,#4e54c8 100%);
-}
-.tenor-card--green {
-    background: linear-gradient(135deg,#232946 0%,#059669 100%);
-}
-.tenor-card--purple {
-    background: linear-gradient(135deg,#232946 0%,#8b5cf6 100%);
-}
-.tenor-card--yellow {
-    background: linear-gradient(135deg,#232946 0%,#f59e0b 100%);
-}
+/* ألوان البطاقات المعتمدة: نفس الكحلي للكل، ولون الأجل في الإطار (زي لون الحبة فوقه) */
+.tenor-card--default,
+.tenor-card--blue,
+.tenor-card--green,
+.tenor-card--purple,
+.tenor-card--yellow,
 .tenor-card--white {
-    background: linear-gradient(135deg,#232946 0%,#94a3b8 100%);
+    background: linear-gradient(135deg,#1a2130 0%,#28324a 100%);
+    --bc-glow-rgb: 96,165,250; /* لون افتراضي لو الأجل مش من الأربعة المعروفين */
+    /* نبض التوهج حوالين الإطار بلون الأجل، وبيتنبض مع الحبة اللي فوقه */
+    animation: bcCardGlow 3.6s ease-in-out infinite;
+}
+.tenor-card--blue { --bc-glow-rgb: 96,165,250; border-color: #60a5fa; }
+.tenor-card--green { --bc-glow-rgb: 34,197,94; border-color: #22c55e; }
+.tenor-card--purple { --bc-glow-rgb: 167,139,250; border-color: #a78bfa; }
+.tenor-card--yellow { --bc-glow-rgb: 251,191,36; border-color: #fbbf24; }
+.tenor-card--white { --bc-glow-rgb: 148,163,184; border-color: #94a3b8; }
+@keyframes bcCardGlow { /* توهج الإطار: هادي ثم أقوى */
+    0%, 100% { box-shadow: 0 0 10px rgba(var(--bc-glow-rgb), .22), 0 8px 22px rgba(0,0,0,.30); }
+    50% { box-shadow: 0 0 24px rgba(var(--bc-glow-rgb), .70), 0 10px 30px rgba(0,0,0,.30); }
 }
 
 .auction-title-container { /* حاوية عنوان المزاد */
     text-align: center;
-    margin: 2rem 0 1rem 0;
+    margin: 0.6rem auto 0.3rem auto;
+    max-width: 980px;
 }
-.auction-title-span { /* تنسيق عنوان المزاد نفسه */
-    display: inline-block;
-    font-size: 2rem;
-    font-weight: 700;
+.auction-day-heading { /* اسم يوم العطاء وتاريخه فوق البطاقات */
+    font-size: 1.15rem;
+    font-weight: 800;
     color: var(--text-primary);
-    padding: 1rem 2rem;
-    background: linear-gradient(135deg, rgba(59,130,246,0.2) 0%, rgba(139,92,246,0.2) 50%, rgba(236,72,153,0.2) 100%);
-    border-radius: var(--border-radius-lg);
-    border: 2px solid var(--surface-border);
-    position: relative;
-    overflow: hidden;
-    animation: pulse 2s ease-in-out infinite;
+    margin-bottom: 0.45rem;
+    animation: bcHeadingBreath 4.5s ease-in-out infinite; /* نبض التوهج زي العنوان القديم */
 }
-.auction-title-span::before { /* تأثير اللمعان لعنوان المزاد */
-    content: '';
-    position: absolute;
-    top: 0;
-    left: -100%;
-    width: 100%;
-    height: 100%;
-    background: linear-gradient(90deg, transparent, rgba(255,255,255,0.2), transparent);
-    animation: shimmer-effect 3s infinite;
+.auction-day-text { /* لمعان متحرك على نص العنوان، زي اللمعة اللي كانت في الشريط القديم */
+    background: linear-gradient(100deg, #dbeafe 0%, #ffffff 40%, #f5dbe6 50%, #ffffff 60%, #dbeafe 100%);
+    background-size: 320% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+    text-fill-color: transparent;
+    animation: bcHeadingShimmer 7s linear infinite;
 }
-.auction-info-container { /* حاوية معلومات المزاد */
-    text-align: center;
-    margin: 1rem 0;
-    padding: 1rem;
-    background: var(--surface-color);
-    border-radius: 10px;
-    border: 1px solid var(--surface-border);
-    animation: fadeInUp 1s ease-out;
-}
-.auction-info-note { /* ملاحظة داخل معلومات المزاد */
+.auction-day-date { /* التاريخ تحت اسم اليوم، نفس اللمعان بحجم أصغر */
     display: block;
+    font-size: 0.82em;
+    letter-spacing: 0.02em;
+    margin-top: 0.1rem;
+}
+.auction-day-emoji { /* الإيموجي برة اللمعان عشان يفضل ملوّن */
+    -webkit-text-fill-color: initial;
+    text-fill-color: initial;
+}
+@keyframes bcHeadingShimmer { /* حركة اللمعة على النص */
+    from { background-position: 0% 50%; }
+    to { background-position: 100% 50%; }
+}
+@keyframes bcHeadingBreath { /* نبض التوهج والحجم الخفيف زي العنوان القديم */
+    0%, 100% {
+        text-shadow: 0 0 8px rgba(96,165,250,.30), 0 0 18px rgba(139,92,246,.14);
+        transform: scale(1);
+    }
+    50% {
+        text-shadow: 0 0 14px rgba(96,165,250,.75), 0 0 30px rgba(139,92,246,.35);
+        transform: scale(1.015);
+    }
+}
+.auction-tenor-pills { /* بادجات الآجال: شبكة زي الكروت، كل بادج فوق كارته */
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1rem;
+    max-width: 980px;
+    margin: 0 auto;
+    justify-items: center;
+}
+.auction-tenor-pill { /* بادج أجل واحد، بلون بطاقته */
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.25rem 0.7rem;
+    border-radius: 999px;
     font-size: 0.9rem;
-    color: var(--text-muted);
-    margin-top: 0.5rem;
-    font-style: italic;
+    font-weight: 700;
+    border: 1.5px solid var(--surface-border);
+    background: rgba(255, 255, 255, 0.04);
+}
+.auction-tenor-pill--yellow { --bc-glow-rgb: 251,191,36; border-color: #fbbf24; color: #fcd34d; animation: bcPillGlow 3.6s ease-in-out infinite; }
+.auction-tenor-pill--blue { --bc-glow-rgb: 96,165,250; border-color: #60a5fa; color: #93c5fd; animation: bcPillGlow 3.6s ease-in-out infinite; }
+.auction-tenor-pill--purple { --bc-glow-rgb: 167,139,250; border-color: #a78bfa; color: #c4b5fd; animation: bcPillGlow 3.6s ease-in-out infinite; }
+.auction-tenor-pill--white { --bc-glow-rgb: 148,163,184; border-color: #94a3b8; color: #e2e8f0; animation: bcPillGlow 3.6s ease-in-out infinite; }
+@keyframes bcPillGlow { /* نبض توهج الحبة، بنفس إيقاع الإطار */
+    0%, 100% { box-shadow: 0 0 7px rgba(var(--bc-glow-rgb), .28); }
+    50% { box-shadow: 0 0 18px rgba(var(--bc-glow-rgb), .75); }
 }
 .light-hero-card { /* بطاقة الرأس الرئيسية */
     background: #23272f;
@@ -440,7 +475,18 @@ html, body {
     color: #ffffff;
     transform: translateY(-2px) scale(1.04);
 }
-.tenor-cards-container, .date-cards-container { /* حاوية بطاقات الأجل والتاريخ */
+.tenor-cards-container .tenor-card { /* البطاقات جوه الشبكة مالهاش هوامش خارجية */
+    margin: 0;
+}
+.tenor-cards-container { /* بطاقتان في الصف، بنفس عرض شريط التاريخ */
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1rem;
+    align-items: stretch;
+    max-width: 980px;
+    margin: 1.9rem auto 0.6rem auto;
+}
+.date-cards-container { /* حاوية بطاقات التاريخ */
     display: flex;
     justify-content: center;
     align-items: stretch;
@@ -540,13 +586,19 @@ div[data-testid="stVerticalBlock"] .card,div[data-testid="stHorizontalBlock"] .c
     }
     .section-header .section-title { font-size: 1.5rem !important; }
     .section-header .section-subtitle { font-size: 1rem !important; }
+    .tenor-cards-container { gap: 0.55rem; margin: 1.85rem auto 0.6rem auto; }
     .tenor-card {
-        padding: 1rem 0.3rem;
-        min-width: 280px;
-        min-height: 90px;
+        padding: 0.8rem 0.35rem;
+        min-width: 0;
+        min-height: 0;
     }
-    .tenor-card-label { font-size: 0.85rem; }
-    .tenor-card-value { font-size: 1rem; }
+    .tenor-card-icon { font-size: 1.05rem; margin-bottom: 0.05rem; }
+    .tenor-card-label { font-size: 0.9rem; margin-bottom: 0.1rem; }
+    .tenor-card-value { font-size: 1.4rem; }
+    .auction-title-container { margin: 0.6rem auto 0.25rem auto; }
+    .auction-day-heading { font-size: 0.95rem; margin-bottom: 0.35rem; }
+    .auction-tenor-pills { gap: 0.55rem; }
+    .auction-tenor-pill { font-size: 0.72rem; padding: 0.2rem 0.55rem; gap: 0.25rem; }
     .date-cards-container {
         flex-direction: column;
         align-items: center;
@@ -665,4 +717,29 @@ div[data-testid="stVerticalBlock"] .card,div[data-testid="stHorizontalBlock"] .c
     overflow: hidden !important;
     transition: opacity .35s ease, max-height .35s ease,
                 margin .35s ease, padding .35s ease, border-width .35s ease;
+}
+
+/* اللي مفعّل عنده تقليل الحركة: بنطفي النبض واللمعان ونسيب التوهج ثابت */
+@media (prefers-reduced-motion: reduce) {
+    .tenor-card,
+    .tenor-card-icon,
+    .auction-tenor-pill,
+    .auction-day-heading,
+    .auction-day-text {
+        animation: none !important;
+    }
+    .tenor-card-icon {
+        filter: drop-shadow(0 0 6px rgba(var(--bc-glow-rgb), .45)) !important;
+    }
+    .tenor-card--default,
+    .tenor-card--blue,
+    .tenor-card--green,
+    .tenor-card--purple,
+    .tenor-card--yellow,
+    .tenor-card--white {
+        box-shadow: 0 0 14px rgba(var(--bc-glow-rgb), .45), 0 8px 22px rgba(0,0,0,.30) !important;
+    }
+    .auction-tenor-pill {
+        box-shadow: 0 0 12px rgba(var(--bc-glow-rgb), .45) !important;
+    }
 }

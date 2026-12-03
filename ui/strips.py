@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import math
 from datetime import date, datetime, timezone
 from html import escape
 from typing import Any, Dict, Iterable, List, Optional, Tuple
@@ -19,6 +20,20 @@ import constants as C
 Item = Tuple[str, str]  # (css class: "" | "b" | "a" | "g" | "r", text)
 
 MASK = "••••••"
+# الشريط بيتكرر كذا نسخة عشان يغطي عرض الشاشة في كل لحظة (شرحه في strip_html).
+COPIES_MAX = 6
+# كلاس الشريط حسب عدد النسخ (المفاتيح موجودة في css/polish.css كـ copies-3 ... copies-6)
+_COPIES_CLASS = {
+    2: "copies-2",
+    3: "copies-3",
+    4: "copies-4",
+    5: "copies-5",
+    6: "copies-6",
+}
+WIDEST_STRIP_PX = 1920
+# تقدير متحفظ لعرض الحرف (16px semi-bold عربي): أقل من الحقيقي، فبيزوّد النسخ مش بيقلّلها.
+CHAR_PX = 6.8
+
 PORTFOLIO_MAX_ITEMS = 5
 STALE_DAYS = 3
 
@@ -34,7 +49,7 @@ _DAY_NAMES = {
 
 
 def days_phrase(days: int) -> str:
-    """"النهارده" / "بكرة" / "بعد يومين" / "بعد 3 أيام" / "بعد 12 يوم"."""
+    """ "النهارده" / "بكرة" / "بعد يومين" / "بعد 3 أيام" / "بعد 12 يوم"."""
     if days <= 0:
         return "النهارده"
     if days == 1:
@@ -48,7 +63,7 @@ def days_phrase(days: int) -> str:
 
 def telegram_sent_label(sent_at: Optional[str]) -> str:
     """
-    "الخميس 20:15" بتوقيت القاهرة من وقت الإرسال المسجل في sent_alerts.
+    "الخميس 03-12-2026 8:15 م" بتوقيت القاهرة (تاريخ + ساعة 12) من وقت الإرسال المسجل في sent_alerts.
     الوقت المسجل من غير منطقة زمنية (datetime.now على السيرفر)، والسيرفرات (GitHub Actions و
     Streamlit Cloud) على UTC، فبنعتبره UTC ونحوله للقاهرة. لو مش مقروء: بنرجع نص فاضي.
     """
@@ -63,7 +78,12 @@ def telegram_sent_label(sent_at: Optional[str]) -> str:
         dt = dt.astimezone(pytz.timezone(C.TIMEZONE))
     except Exception:  # noqa: BLE001
         return ""
-    return f"{_DAY_NAMES[dt.weekday()]} {dt:%H:%M}"
+    hour12 = dt.hour % 12 or 12
+    suffix = "ص" if dt.hour < 12 else "م"
+    # علامتا عزل LTR (U+2066/U+2069) حوالين التاريخ: من غيرهم المتصفح بيعكس ترتيب الأرقام
+    # في النص العربي، فيطلع "2026-11-29" بدل "29-11-2026".
+    date_txt = f"\u2066{dt:%d-%m-%Y}\u2069"
+    return f"{_DAY_NAMES[dt.weekday()]} {date_txt} {hour12}:{dt:%M} {suffix}"
 
 
 def general_items(
@@ -107,7 +127,7 @@ def general_items(
     elif db_state == "fallback":
         items.append(("a", "قاعدة البيانات: SQLite (احتياطي)"))
     elif db_state == "ok":
-        items.append(("", f"قاعدة البيانات: {db_name} تمام"))
+        items.append(("", f"قاعدة البيانات: {db_name} متصلة"))
 
     if stale_date and stale_days > STALE_DAYS:
         items.append(
@@ -169,19 +189,37 @@ def _group(items: List[Item], hidden: bool = False) -> str:
     return f'<div class="grp"{" aria-hidden=" + chr(34) + "true" + chr(34) if hidden else ""}>{spans}</div>'
 
 
+def strip_copies(chars: int) -> int:
+    """
+    كام نسخة من المحتوى نحتاج في الشريط عشان الحركة تلف من غير قفزة.
+
+    الحركة بتزحزح الشريط مقدار نسخة واحدة كل لفة. عشان الكادر يفضل مليان طول الوقت،
+    لازم يفضل بعده محتوى يغطي عرض الشاشة: (copies-1) × عرض النسخة ≥ عرض الشاشة.
+    لو المحتوى قصير والنسخ قليلة، بيتفضى جزء من الشريط قبل اللفة وبعدها بينط نطة باينة.
+    """
+    est = max(240.0, chars * CHAR_PX)
+    need = math.ceil(WIDEST_STRIP_PX / est) + 1
+    return max(2, min(COPIES_MAX, need))
+
+
 def strip_html(
     items: List[Item], *, label: Optional[str] = None, general: bool = False
 ) -> str:
-    """HTML الشريط: المجموعة مكررة مرتين عشان الحركة المتصلة (الثانية aria-hidden)."""
+    """
+    HTML الشريط: المحتوى مكرر كذا نسخة (strip_copies)، أول نسخة هي المقروءة
+    والباقي aria-hidden عشان قارئ الشاشة يقرا مرة واحدة بس.
+    """
     if not items:
         return ""
     chars = sum(len(t) + 6 for _, t in items)
     seconds = max(20, round(chars * 0.3))
+    copies = strip_copies(chars)
     head = f'<div class="bc-lbl">{escape(label)}</div>' if label else ""
     cls = "bc-mq gen" if general else "bc-mq"
+    groups = "".join(_group(items, hidden=(i > 0)) for i in range(copies))
     return (
-        f'{head}<div class="{cls}" tabindex="0" role="region" '
+        f'{head}<div class="{cls} {_COPIES_CLASS[copies]}" tabindex="0" role="region" '
         f'aria-label="{escape(label or "الحالة")}">'
         f'<div class="track" style="animation-duration:{seconds}s">'
-        f"{_group(items)}{_group(items, hidden=True)}</div></div>"
+        f"{groups}</div></div>"
     )

@@ -52,7 +52,7 @@
          url("https://fonts.gstatic.com/s/notocoloremoji/v50/Yq6P-KqIXTD0t4D9z1ESnKM3-HpFab4.ttf") format("truetype");
     unicode-range: U+1F000-1FAFF, U+2600-27BF, U+231A-231B, U+23E9-23FA, U+2139, U+2B50, U+2B06, U+2B07, U+2705, U+2728, U+FE0F, U+200D, U+2764;
 }
-.auction-title-span, .auction-info-container, .cbe-link-btn, .tenor-card-label {
+.cbe-link-btn, .tenor-card-label {
     font-family: "Source Sans", "Segoe UI", "Noto Color Emoji", "Apple Color Emoji", "Segoe UI Emoji", sans-serif;
 }
 .section-icon,.divider-icon,.hero-icon,.tenor-card-icon{
@@ -72,7 +72,7 @@
 .card,.light-hero-card,.date-card,.section-header{
     border-radius: var(--radius-card) !important;
 }
-.tenor-card, .metric-card, .auction-title-span, .auction-info-container {
+.tenor-card, .metric-card {
     border-radius: 18px !important;
 }
 .stButton > button, .cbe-link-btn, div[data-testid="stDownloadButton"] button {
@@ -202,7 +202,7 @@ div[data-testid="stMarkdownContainer"], div[data-baseweb="select"], div[data-bas
 .stApp { line-height: 1.7; font-weight: 500; }
 .stApp h1,.stApp h2,.stApp h3,.light-hero-card h1{ font-weight: 800; line-height: 1.35; }
 /* أرقام ثابتة العرض عشان الأرقام ما تتحركش */
-.metric-value, .tenor-card, .auction-title-span, div[data-testid="stMetricValue"], .stNumberInput input, table {
+.metric-value, .tenor-card, div[data-testid="stMetricValue"], .stNumberInput input, table {
     font-variant-numeric: tabular-nums lining-nums;
 }
 /* الكود والمعادلات فقط بخط ثابت العرض */
@@ -469,7 +469,7 @@ html[data-app-theme="light"] .bc-toast-x { background: rgba(15, 23, 42, 0.08); c
 .bc-mq::before{right:0;background:linear-gradient(270deg,#141c30,transparent)}
 .bc-mq::after{left:0;background:linear-gradient(90deg,#141c30,transparent)}
 .bc-mq .track{display:flex;width:max-content;animation:bcMarquee 28s linear infinite}
-.bc-mq .grp{display:flex;gap:34px;padding-inline:16px;white-space:nowrap;font-size:16px;font-weight:600;color:#cbd5e1}
+.bc-mq .grp{display:flex;gap:34px;padding-inline:17px;white-space:nowrap;font-size:16px;font-weight:600;color:#cbd5e1}
 .bc-mq .it{display:inline-flex;gap:9px;align-items:center}
 .bc-mq .it i{width:9px;height:9px;border-radius:50%;background:#22c55e;flex:none}
 .bc-mq .it.b i{background:#60a5fa}
@@ -479,8 +479,16 @@ html[data-app-theme="light"] .bc-toast-x { background: rgba(15, 23, 42, 0.08); c
 .bc-mq.gen .it.a{color:#fcd34d}
 .bc-mq.gen .it.r{color:#fca5a5}
 @keyframes bcMarquee{to{transform:translateX(50%)}}
+@keyframes bcMq3{to{transform:translateX(33.3333%)}}
+@keyframes bcMq4{to{transform:translateX(25%)}}
+@keyframes bcMq5{to{transform:translateX(20%)}}
+@keyframes bcMq6{to{transform:translateX(16.6667%)}}
+.bc-mq.copies-3 .track{animation-name:bcMq3}
+.bc-mq.copies-4 .track{animation-name:bcMq4}
+.bc-mq.copies-5 .track{animation-name:bcMq5}
+.bc-mq.copies-6 .track{animation-name:bcMq6}
 .bc-mq:hover .track,.bc-mq:focus-within .track,.bc-mq:focus .track,.bc-mq:active .track{animation-play-state:paused}
-.bc-lbl{font-size:14px;font-weight:600;color:#fbbf24;margin:2px 2px 4px}
+.bc-lbl{font-size:14px;font-weight:600;color:#fbbf24;margin:2px 2px 4px;text-align:center}
 @media (prefers-reduced-motion: reduce){
     .bc-mq{height:auto;min-height:46px}
     .bc-mq .track{animation:none !important;width:auto}
@@ -495,3 +503,24 @@ html[data-app-theme="light"] .bc-toast-x { background: rgba(15, 23, 42, 0.08); c
 .stApp.stApp .st-key-update_button_real button[kind]{border:1.5px solid rgba(99,130,246,.55) !important;background:linear-gradient(135deg,rgba(59,130,246,.28),rgba(139,92,246,.22)) !important;border-radius:14px !important;font-weight:700 !important;color:#ffffff !important}
 @property --bcl{syntax:'<color>';inherits:false;initial-value:#ffffff}
 .stApp.stApp .st-key-update_button_real button[kind] p{font-size:17px !important;white-space:nowrap;font-weight:700;color:var(--bcl) !important}
+
+/* ---------- سطر التغيّر في بطاقات الآجال (مقارنة بالعطاء السابق) ---------- */
+.tenor-card-change{
+    display:inline-block;
+    margin-top:.5rem;
+    padding:2px 10px;
+    border-radius:999px;
+    background:rgba(15,23,42,.45);
+    font-size:.9rem;
+    font-weight:700;
+    line-height:1.5;
+    direction:rtl;
+    color:#cbd5e1;
+}
+.tenor-card-change--up{color:#22c55e}
+.tenor-card-change--down{color:#ef4444}
+.tenor-card-change--flat{color:#cbd5e1}
+.tenor-card-change--none{color:#cbd5e1}
+@media (max-width:768px){
+    .tenor-card-change{font-size:.68rem;margin-top:.35rem;padding:1px 6px;max-width:100%;white-space:normal}
+}
