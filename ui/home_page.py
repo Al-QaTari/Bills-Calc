@@ -10,12 +10,20 @@ This module contains the home page functionality including:
 """
 
 import os
+import time
 import streamlit as st
 import pandas as pd
 import pytz
 from datetime import datetime, timedelta
-from html import escape
-from utils import notify, prepare_arabic_text
+from utils import (
+    notify,
+    prepare_arabic_text,
+    render_button_spinner,
+    render_button_result,
+)
+import ledger
+import ledger_auth
+from ui import strips
 from state_manager import StateManager
 from dependency_container import container
 from treasury_core.ports import HistoricalDataStore
@@ -47,6 +55,11 @@ def _update_result_message(state: dict) -> tuple:
     """(level, text) لرسالة نتيجة التحديث حسب حالة update_runner."""
     full = state.get("kind") == "full"
     status = state.get("status")
+    if status == "success" and state.get("result") == "failed":
+        return (
+            "error",
+            "❌ التحديث ما اكتملش - السكريبت خلص بس من غير ما يحفظ بيانات (شوف السجل في لوحة الأدمن)",
+        )
     if status == "success":
         if full:
             return (
@@ -62,10 +75,12 @@ def _update_result_message(state: dict) -> tuple:
             "error",
             "⏰ انتهت مهلة التحديث (5 دقائق) - قد يكون موقع البنك المركزي بطيئًا، حاول مرة أخرى",
         )
+    # التفاصيل التقنية (traceback) في سجل السيرفر بس، والمستخدم يشوف رسالة قصيرة
     error_msg = (state.get("stderr") or "").strip() or "خطأ غير معروف"
+    logger.error("quick update failed (returncode=%s): %s", state.get("returncode"), error_msg[-2000:])
     return (
         "error",
-        f"❌ فشل التحديث من موقع البنك المركزي\n\nتفاصيل الخطأ:\n{error_msg}",
+        "❌ فشل التحديث من موقع البنك المركزي - جرّب تاني بعد شوية (التفاصيل في سجل التطبيق)",
     )
 
 
@@ -84,6 +99,7 @@ def render_update_status() -> None:
     """يعرض التحديث الشغال، أو نتيجة آخر تحديث مرة واحدة لكل جلسة."""
     state = update_runner.get_state()
     if state["status"] == "running":
+        render_button_spinner("update_button_real", "admin_update_run")
         _update_progress_poller()
         return
     run_id = state.get("run_id", 0)
@@ -93,9 +109,98 @@ def render_update_status() -> None:
         return
     if run_id and st.session_state.get("update_seen_run") != run_id:
         st.session_state.update_seen_run = run_id
+        _cached_latest_data.clear()
+        _cached_telegram_status.clear()
         level, text = _update_result_message(state)
+        # لون اسم الزر بعد التحديث: أخضر (فيه جديد) / أبيض (مفيش جديد) / أحمر (فشل). بيفضل 15 ثانية وبيرجع.
+        st.session_state["update_label"] = {
+            "key": "admin_update_run" if state.get("kind") == "full" else "update_button_real",
+            "result": "fail" if level == "error" else (
+                "new" if state.get("result") == "new_data" else "none"
+            ),
+            "at": time.time(),
+        }
         # overlay: بيظهر فوق الصفحة في مكان ثابت، من غير ما يزحزح أي عنصر. الفشل بيفضل لحد ما يقفله.
         notify(level, text)
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def _cached_telegram_status(_db_adapter, _name: str) -> dict:
+    """
+    حالة تنبيه تليجرام (استعلامات على القاعدة): بتتخزن دقيقة عشان فتح الصفحة ميستناش القاعدة كل مرة.
+    state: off | unconfigured | sent | pending | none، ومعاه وقت الإرسال المسجل لو sent.
+    """
+    db_adapter = _db_adapter
+    out = {"state": "none", "sent_at": None}
+    try:
+        from update_data import AlertManager
+
+        if os.environ.get("ALERTS_ENABLED", "true").lower() != "true":
+            out["state"] = "off"
+        elif not os.environ.get("TELEGRAM_BOT_TOKEN") or not os.environ.get(
+            "TELEGRAM_CHAT_ID"
+        ):
+            out["state"] = "unconfigured"
+        else:
+            threshold = float(os.environ.get("ALERTS_THRESHOLD", "0.5"))
+            alerts = db_adapter.check_yield_changes(threshold_percent=threshold)
+            if alerts:
+                engine = getattr(db_adapter, "engine", None)
+                manager = AlertManager(engine=engine)
+                if all(manager.is_duplicate(a) for a in alerts):
+                    out["state"] = "sent"
+                    out["sent_at"] = _latest_sent_at(
+                        engine, [manager._generate_hash(a) for a in alerts]
+                    )
+                else:
+                    out["state"] = "pending"
+    except Exception:
+        out = {"state": "none", "sent_at": None}
+    return out
+
+
+def _latest_sent_at(engine, hashes) -> str:
+    """أحدث وقت إرسال مسجل لتنبيهات التغيير الحالية (من sent_alerts)، أو None."""
+    if engine is None or not hashes:
+        return None
+    try:
+        from sqlalchemy import bindparam
+
+        stmt = text("SELECT sent_at FROM sent_alerts WHERE alert_hash IN :h").bindparams(
+            bindparam("h", expanding=True)
+        )
+        with engine.connect() as conn:
+            vals = [r[0] for r in conn.execute(stmt, {"h": list(hashes)}) if r[0]]
+        return max(vals) if vals else None
+    except Exception:
+        return None
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def _cached_strip_rows(_name: str) -> list:
+    """صفوف شريط المحفظة بدون أي مبلغ (للكل)، مخزنة دقيقة. لو الدفتر مش متاح: قائمة فاضية."""
+    try:
+        return ledger.LedgerStore().list_strip_rows(include_amounts=False)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("portfolio strip skipped: %s", type(e).__name__)
+        return []
+
+
+def _portfolio_strip_rows(unlocked: bool) -> list:
+    if not unlocked:
+        return _cached_strip_rows("ledger")
+    # داخل بالباسورد: قراءة طازة فيها القيمة (مش مخزنة، عشان مبلغ ميتخزنش في كاش مشترك)
+    try:
+        return ledger.LedgerStore().list_strip_rows(include_amounts=True)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("portfolio strip skipped: %s", type(e).__name__)
+        return []
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def _cached_latest_data(_db_adapter, _name: str):
+    """آخر بيانات للعرض: بتتخزن دقيقة، وبتتمسح أول ما تحديث يخلص."""
+    return _db_adapter.load_latest_data()
 
 
 def _shift_days(dt: datetime, days: int) -> datetime:
@@ -244,28 +349,18 @@ def _db_is_connected(_manager, name: str) -> bool:
         return False
 
 
-def render_db_indicator():
-    """مؤشر القاعدة: PostgreSQL أو SQLite + لون الحالة، بموضع ثابت من غير ما يأثر على تخطيط الصفحة."""
+def db_status() -> tuple:
+    """(state, name): ok | fallback (SQLite بدل PostgreSQL) | bad (غير متصلة) | unknown."""
     try:
         manager, db_name = get_db_manager()
         if not _db_is_connected(manager, db_name):
-            css_class, label, tip = "db-bad", db_name, f"{db_name}: غير متصلة"
-        elif db_name == "SQLite" and os.environ.get("POSTGRES_URI"):
-            css_class, label = "db-warn", "SQLite"
-            tip = "PostgreSQL مش متاحة، البيانات جاية من SQLite الاحتياطية"
-        else:
-            css_class, label, tip = (
-                "db-ok",
-                db_name,
-                f"البيانات جاية من {db_name} (متصلة)",
-            )
-        st.markdown(
-            f'<div class="db-indicator {css_class}" title="{tip}" dir="ltr">'
-            f'<span class="db-dot"></span><bdi>{label}</bdi></div>',
-            unsafe_allow_html=True,
-        )
+            return "bad", db_name
+        if db_name == "SQLite" and os.environ.get("POSTGRES_URI"):
+            return "fallback", db_name
+        return "ok", db_name
     except Exception as e:
-        logging.warning(f"DB indicator skipped: {str(e)}")
+        logging.warning(f"DB status skipped: {str(e)}")
+        return "unknown", ""
 
 
 def render_home_page():
@@ -273,9 +368,27 @@ def render_home_page():
     Render the home page with latest data and upcoming auctions.
     عرض الصفحة الرئيسية مع أحدث البيانات والعطاءات القادمة.
     """
+    # العنوان أول حاجة تتعرض: قبل أي قراءة من قاعدة البيانات، عشان الشاشة تبان فورًا
+    # ملاحظة: تنسيق .light-hero-card أصبح في styles.css
+    st.markdown(
+        f"""
+        <a id="top"></a>
+        <div class="light-hero-card">
+            <span class="hero-icon">🏦</span>
+            <h1>{prepare_arabic_text(C.APP_TITLE)}</h1>
+            <p>{prepare_arabic_text(C.APP_HEADER)}</p>
+            <div class="author-info">صُمم بواسطة <span>{C.AUTHOR_NAME}</span></div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
     # Load data from database
     db_adapter = container.get(HistoricalDataStore)
-    data_df, last_update = db_adapter.load_latest_data()
+    data_df, last_update = _cached_latest_data(
+        db_adapter, type(db_adapter).__name__
+    )
     StateManager.set("df_data", data_df)
     last_update_date, last_update_time = (
         last_update if last_update else ("البيانات الأولية", None)
@@ -305,106 +418,45 @@ def render_home_page():
                 _shift_days(now_cairo, 1)
             )
 
-    # تحذير لو البيانات المعروضة قديمة. العطاءات أحد وخميس بس، فأكبر فجوة طبيعية
-    # 3 أيام (خميس → أحد)؛ التحذير يظهر بعدها عشان منبّهش في الأيام العادية.
-    # بيتعرض جوه بطاقة العطاء القادم (مكان رسالة "يمكنك تحديث البيانات الآن" القديمة)
-    stale_msg = ""
+    # تحذير لو البيانات المعروضة قديمة (أكتر من 3 أيام). العطاءات أحد وخميس بس، فأكبر فجوة
+    # طبيعية 3 أيام (خميس → أحد). بيظهر كعنصر برتقالي في الشريط لما يكون صحيح بس.
+    stale_date, stale_days = None, 0
     if last_update_dt:
-        days_since = (now_cairo.date() - last_update_dt.date()).days
-        if days_since > 3:
-            stale_msg = (
-                f"ℹ️ البيانات المعروضة آخر تحديث لها {last_update_date} (منذ {days_since} يوم) "
-                "- اضغط «تحديث سريع» لجلب أحدث النتائج."
-            )
+        stale_days = (now_cairo.date() - last_update_dt.date()).days
+        stale_date = last_update_date
 
-    # حالة تنبيه تليجرام لأحدث تغيير في العائد: بتقرأ نفس جدول sent_alerts اللي
-    # بيسجّل فيه update_data.py بعد ما تليجرام يقبل الرسالة، ونفس دالة اكتشاف
-    # التغيير، فاللي يظهر هنا هو بالظبط حالة التنبيه الحقيقية
-    telegram_msg = ""
-    try:
-        from update_data import AlertManager
+    tg = _cached_telegram_status(db_adapter, type(db_adapter).__name__)
+    db_state, db_name = db_status()
+    days_to_auction = (next_auction_dt.date() - now_cairo.date()).days
 
-        if os.environ.get("ALERTS_ENABLED", "true").lower() != "true":
-            telegram_msg = (
-                "🚫 تنبيهات تليجرام معطلة من الإعدادات (ALERTS_ENABLED=false)."
-            )
-        elif not os.environ.get("TELEGRAM_BOT_TOKEN") or not os.environ.get(
-            "TELEGRAM_CHAT_ID"
-        ):
-            telegram_msg = (
-                "⚠️ تنبيهات تليجرام مش مضبوطة في التطبيق "
-                "(التوكن أو الـChat ID ناقص)."
-            )
-        else:
-            threshold = float(os.environ.get("ALERTS_THRESHOLD", "0.5"))
-            alerts = db_adapter.check_yield_changes(threshold_percent=threshold)
-            if alerts:
-                manager = AlertManager(engine=getattr(db_adapter, "engine", None))
-                if all(manager.is_duplicate(a) for a in alerts):
-                    telegram_msg = "✅ تم إرسال تنبيه تليجرام بأحدث تغيير في العائد."
-                else:
-                    telegram_msg = (
-                        "🔔 فيه تغيير في العائد لسه ماتبعتش تنبيهه "
-                        "- اضغط «تحديث سريع»."
-                    )
-    except Exception:
-        telegram_msg = ""
-
-    # Update button logic - Always allow updates
-
-    # Display main header
-    # ملاحظة: تنسيق .light-hero-card أصبح في styles.css
+    general = strips.general_items(
+        telegram_state=tg["state"],
+        telegram_sent_at=tg["sent_at"],
+        next_auction_day=next_auction_day,
+        next_auction_date=next_auction_dt.strftime("%Y-%m-%d"),
+        days_to_auction=days_to_auction,
+        db_state=db_state,
+        db_name=db_name,
+        stale_date=stale_date,
+        stale_days=stale_days,
+    )
+    unlocked = ledger_auth.is_authenticated()
+    portfolio = strips.portfolio_items(
+        _portfolio_strip_rows(unlocked), now_cairo.date(), unlocked
+    )
     st.markdown(
-        f"""
-        <a id="top"></a>
-        <div class="light-hero-card">
-            <span class="hero-icon">🏦</span>
-            <h1>{prepare_arabic_text(C.APP_TITLE)}</h1>
-            <p>{prepare_arabic_text(C.APP_HEADER)}</p>
-            <div class="author-info">صُمم بواسطة <span>{C.AUTHOR_NAME}</span></div>
-        </div>
-        """,
+        strips.strip_html(general, general=True)
+        + strips.strip_html(portfolio, label="محفظتي"),
         unsafe_allow_html=True,
     )
 
-    # Calculate and display countdown
-    # الفرق بالساعة على الحائط (بدون tzinfo) عشان تغيير DST بين النهارده والعطاء
-    # ما يخليش العداد يزيد أو ينقص ساعة
-    time_to_auction = next_auction_dt.replace(tzinfo=None) - now_cairo.replace(
-        tzinfo=None
-    )
-    countdown_str = format_countdown(time_to_auction)
-
-    # بطاقة العطاء القادم: رسالة التحذير بتظهر فيها بس لو البيانات قديمة،
-    # وتحتها سطر حالة تنبيه تليجرام لو فيه ما يُقال
-    card_color = "update-message info"
-    card_msg_html = ""
-    for _msg in (stale_msg, telegram_msg):
-        if _msg:
-            card_msg_html += f"<div class='card-msg'>{escape(_msg)}</div>"
-
-    auction_card = f"""
-    <div class='card {card_color}'>
-        <div class='next-auction-date-beauty'>
-            <span>
-                العطاء القادم: {next_auction_day} {next_auction_dt.strftime('%Y-%m-%d')}
-            </span>
-        </div>
-        <div class='blinking-text countdown-remaining'>⏰ متبقي: {countdown_str}</div>
-        {card_msg_html}
-    </div>
-    """
-    st.markdown(auction_card, unsafe_allow_html=True)
-
-    # زر التحديث السريع مع بروجريس تفاعلي
+    # زر التحديث السريع (أصغر: 44×150، نفس الحجم في كل الحالات)
     update_btn_clicked = st.button(
-        "🔄 تحديث سريع",
+        "⚡ تحديث سريع",
         key="update_button_real",
-        width="stretch",
+        width="content",
         help="جلب أحدث البيانات من موقع البنك المركزي",
     )
-    # مؤشر القاعدة جنب الزر (مش بياخد مكان في الصفحة)
-    render_db_indicator()
     if update_btn_clicked:
         # بيبدأ في الخلفية ويرجع فورًا: الصفحة متتوقفش، والتقدم بيظهر تحت (render_update_status)
         update_data_async(force_refresh=True, is_force_update=False)
@@ -423,6 +475,9 @@ def render_home_page():
     )
 
     render_update_status()
+    # بعد render_update_status عشان نتيجة التحديث اللي لسه خالصة تلوّن الزر في نفس الدورة
+    if not update_runner.is_running():
+        render_button_result(st.session_state.get("update_label"))
 
     # Display auction results
     # الآجال بتتحدد من البيانات نفسها، فأي أجل جديد بينزل بيظهر تلقائيًا

@@ -52,7 +52,7 @@ async def test_data_center_buttons_exist(browser_page):
 
     # تعريف المحددات للحالات الفعلية للزر بناءً على كود home_page.py
     # الحالة 1: الزر قابل للضغط
-    update_button_enabled = browser_page.get_by_role("button", name="🔄 تحديث سريع")
+    update_button_enabled = browser_page.get_by_role("button", name="⚡ تحديث سريع")
     # الحالة 2: الزر الشامل
     update_button_force = browser_page.get_by_role("button", name="🚀 تحديث شامل")
 

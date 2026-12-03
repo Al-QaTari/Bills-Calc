@@ -40,3 +40,9 @@ def test_static_serving_is_enabled():
     with open(os.path.join(ROOT, ".streamlit", "config.toml"), encoding="utf-8") as f:
         text = f.read()
     assert re.search(r"enableStaticServing\s*=\s*true", text)
+
+
+def test_font_display_is_swap_so_text_never_hides():
+    css = _css()
+    assert "font-display: block" not in css
+    assert css.count("font-display: swap") >= 2

@@ -142,8 +142,8 @@ def test_home_update_data_async_uses_runner(monkeypatch):
         ({"status": "success", "kind": "quick"}, "success", "التحديث السريع بنجاح"),
         ({"status": "success", "kind": "full"}, "success", "التحديث الشامل بنجاح"),
         ({"status": "timeout", "kind": "quick"}, "error", "انتهت مهلة"),
-        ({"status": "failed", "stderr": "x1"}, "error", "x1"),
-        ({"status": "failed", "stderr": ""}, "error", "خطأ غير معروف"),
+        ({"status": "failed", "stderr": "x1"}, "error", "فشل التحديث"),
+        ({"status": "failed", "stderr": ""}, "error", "فشل التحديث"),
     ],
 )
 def test_update_result_messages(state, level, needle):
@@ -151,6 +151,17 @@ def test_update_result_messages(state, level, needle):
 
     got_level, text = home_page._update_result_message(state)
     assert got_level == level and needle in text
+
+
+def test_failed_update_toast_hides_traceback_but_logs_it(caplog):
+    from ui import home_page
+
+    with caplog.at_level("ERROR"):
+        _, text = home_page._update_result_message(
+            {"status": "failed", "stderr": "Traceback (most recent call last): boom", "returncode": 1}
+        )
+    assert "Traceback" not in text and "boom" not in text
+    assert "boom" in caplog.text
 
 
 def test_admin_update_button_uses_runner_not_blocking_popen():

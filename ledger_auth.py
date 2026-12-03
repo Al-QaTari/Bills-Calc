@@ -81,6 +81,11 @@ def logout() -> None:
     st.session_state.pop(_ATTEMPTS_KEY, None)
 
 
+def rerun_page() -> None:
+    """إعادة تشغيل الصفحة كلها: شريط "محفظتي" في أولها بيتغير بين مخفي/ظاهر مع الدخول والخروج."""
+    st.rerun()
+
+
 def require_auth(key: str) -> bool:
     """
     بيرجع True لو المستخدم داخل. غير كده بيرسم نموذج الدخول ويرجع False.
@@ -110,7 +115,7 @@ def require_auth(key: str) -> bool:
         if check_password(pwd):
             st.session_state[_AUTH_KEY] = time.time() + C.LEDGER_SESSION_TIMEOUT_SECONDS
             st.session_state[_ATTEMPTS_KEY] = 0
-            rerun_here()
+            rerun_page()
         else:
             _record_global_fail()
             attempts = int(st.session_state.get(_ATTEMPTS_KEY, 0)) + 1

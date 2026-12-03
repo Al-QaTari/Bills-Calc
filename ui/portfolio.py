@@ -565,7 +565,7 @@ def render_portfolio() -> None:
     with mid:
         if st.button("🚪 خروج", key="ledger_logout", width="stretch"):
             ledger_auth.logout()
-            ledger_auth.rerun_here()
+            ledger_auth.rerun_page()
 
     try:
         rows = ledger.number_rows(store.list_all())

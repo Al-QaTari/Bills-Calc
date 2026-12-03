@@ -767,11 +767,19 @@ def _initialize_services() -> List[Any]:
 # ---------------------------
 # معالجة نتيجة التحديث (blocking) — سننفذها في thread لتجنب حجب الـ event loop
 # ---------------------------
+# نتيجة التشغيل للواجهة: new_data (اتحفظ جديد) | no_new_data (مفيش جديد) | failed.
+# بتتطبع في آخر سطر من الـ stdout كـ "BC_RESULT: ..." وupdate_runner بيقراها عشان لون الزر.
+RESULT_MARKER = "BC_RESULT"
+LAST_RESULT = "failed"
+
+
 def _process_update_result_blocking(updated: Optional[bool], db_adapter):
     """
     معالجة نتائج التحديث — دالة متزامنة لأنها تتصل بقاعدة البيانات وتستخدم requests.
     عند الاستخدام داخل الكود async يجب استدعاؤها عبر asyncio.to_thread(...)
     """
+    global LAST_RESULT
+    LAST_RESULT = {True: "new_data", False: "no_new_data"}.get(updated, "failed")
     try:
         if updated is False:
             latest_date = db_adapter.get_latest_session_date()
@@ -1162,6 +1170,7 @@ if __name__ == "__main__":
         with suppress_streamlit_warnings():
             run_main_safely(force_refresh=args.force_refresh)
         print("✅ تم تشغيل السكريبت بنجاح")
+        print(f"{RESULT_MARKER}: {LAST_RESULT}")
         sys.exit(0)
     except KeyboardInterrupt:
         print("\n⏹️ تم إيقاف السكريبت بواسطة المستخدم")

@@ -1,0 +1,318 @@
+"""الشريطان المتحركان: الترتيب، الخصوصية (المبالغ مبتوصلش للصفحة وهي مقفولة)، ولون اسم الزر."""
+
+from datetime import date, datetime, timedelta
+
+import pytest
+from sqlalchemy import create_engine, event
+
+import ledger
+import utils
+import update_runner
+from ui import strips
+
+SECRET = 987654321.0
+SECRET_TXT = ("987654321", "987,654,321", "9.87654321e+08")
+TODAY = date(2026, 12, 3)
+
+
+def _row(i, days, **over):
+    base = dict(
+        id=i,
+        face_value=SECRET,
+        yield_rate=25.0,
+        tenor_days=91,
+        tax_rate=20.0,
+        purchase_price=SECRET - 1,
+        gross_return=SECRET / 10,
+        tax_amount=1.0,
+        issue_date=TODAY - timedelta(days=10),
+        maturity_date=TODAY + timedelta(days=days),
+        created_on=TODAY - timedelta(days=10),
+        sold_on=None,
+        actual_credit_date=None,
+        actual_tax_debit=None,
+        confirmed_fields="",
+    )
+    base.update(over)
+    return base
+
+
+# ---------------- الشريط العام ----------------
+def _gen(**kw):
+    args = dict(
+        telegram_state="sent",
+        telegram_sent_at="2026-12-03T18:15:00",
+        next_auction_day="الأحد",
+        next_auction_date="2026-12-06",
+        days_to_auction=3,
+        db_state="ok",
+        db_name="PostgreSQL",
+    )
+    args.update(kw)
+    return strips.general_items(**args)
+
+
+def test_general_order_is_telegram_auction_db():
+    items = _gen()
+    assert [c for c, _ in items] == ["", "b", ""]
+    assert items[0][1] == "تليجرام: تم إرسال تنبيه الخميس 20:15"  # 18:15 UTC = 20:15 القاهرة
+    assert items[1][1] == "العطاء القادم: الأحد 2026-12-06، بعد 3 أيام"
+    assert items[2][1] == "قاعدة البيانات: PostgreSQL تمام"
+
+
+def test_db_states_and_colors():
+    assert _gen(db_state="fallback", db_name="SQLite")[-1] == (
+        "a",
+        "قاعدة البيانات: SQLite (احتياطي)",
+    )
+    assert _gen(db_state="bad")[-1] == ("r", "قاعدة البيانات: غير متصلة")
+    assert not any("قاعدة" in t for _, t in _gen(db_state="unknown"))
+
+
+def test_stale_item_only_when_true():
+    assert not any("آخر تحديث" in t for _, t in _gen(stale_date="2026-12-01", stale_days=2))
+    assert not any("آخر تحديث" in t for _, t in _gen(stale_date="2026-11-30", stale_days=3))
+    last = _gen(stale_date="2026-11-28", stale_days=5)[-1]
+    assert last == (
+        "a",
+        "البيانات آخر تحديث لها 2026-11-28 (منذ 5 يوم) - اضغط تحديث سريع",
+    )
+
+
+def test_telegram_states():
+    assert _gen(telegram_state="pending")[0] == (
+        "a",
+        "تليجرام: فيه تغيير في العائد لسه ماتبعتش تنبيهه",
+    )
+    assert _gen(telegram_state="none")[0][0] == "b"  # مفيش ما يُقال: العنصر مش بيظهر
+    assert _gen(telegram_state="sent", telegram_sent_at="garbage")[0][1].startswith(
+        "تليجرام: تم إرسال تنبيه"
+    )
+
+
+def test_days_phrase():
+    assert strips.days_phrase(0) == "النهارده"
+    assert strips.days_phrase(1) == "بكرة"
+    assert strips.days_phrase(2) == "بعد يومين"
+    assert strips.days_phrase(3) == "بعد 3 أيام"
+    assert strips.days_phrase(12) == "بعد 12 يوم"
+
+
+# ---------------- شريط المحفظة والخصوصية ----------------
+def test_locked_never_contains_amounts_even_if_rows_carry_them():
+    rows = [_row(1, 45), _row(2, 12), _row(3, 80)]
+    items = strips.portfolio_items(rows, TODAY, unlocked=False)
+    html = strips.strip_html(items, label="محفظتي")
+    assert strips.MASK in html
+    for needle in SECRET_TXT + ("987654",):
+        assert needle not in html
+    assert [t for _, t in items][0].startswith("أذن رقم 2 · القيمة •••••• · يستحق بعد 12 يوم")
+
+
+def test_unlocked_shows_value():
+    items = strips.portfolio_items([_row(1, 45)], TODAY, unlocked=True)
+    assert "987,654,321 جنيه" in items[0][1] and strips.MASK not in items[0][1]
+
+
+def test_portfolio_rules():
+    rows = [_row(i, 10 + i) for i in range(1, 9)]
+    rows[0] = _row(1, 5, sold_on=TODAY)  # اتباع: مش مفتوح
+    rows.append(
+        _row(
+            9,
+            1,
+            actual_credit_date=TODAY,
+            actual_tax_debit=1.0,
+            confirmed_fields="credit_date,tax",
+        )
+    )  # نزلت فلوسه
+    items = strips.portfolio_items(rows, TODAY, False)
+    assert len(items) == 5
+    nums = [t.split("·")[0].strip() for _, t in items]
+    assert "أذن رقم 1" not in nums and "أذن رقم 9" not in nums
+    # رقم العرض بيتحسب من كل الأذون (زي صفحة الدفتر)
+    assert nums[0] == "أذن رقم 2"
+    assert strips.portfolio_items([], TODAY, False) == []
+    assert strips.strip_html([]) == ""
+
+
+def test_portfolio_dot_colors_and_overdue():
+    items = strips.portfolio_items(
+        [_row(1, -2), _row(2, 14), _row(3, 15), _row(4, 0)], TODAY, False
+    )
+    assert items[0] == ("r", "أذن رقم 1 · القيمة •••••• · متأخر 2 يوم")
+    assert [c for c, _ in items] == ["r", "a", "a", "g"]
+    assert items[1][1].endswith("يستحق النهارده")
+
+
+def test_strip_html_is_escaped_and_doubled():
+    html = strips.strip_html([("a", "<script>x</script>")], general=True)
+    assert "<script>" not in html and "&lt;script&gt;" in html
+    assert html.count('class="grp"') == 2 and 'aria-hidden="true"' in html
+
+
+# ---------------- القراءة الضيقة من القاعدة ----------------
+def _store(tmp_path):
+    eng = create_engine(f"sqlite:///{tmp_path / 'l.db'}")
+    st = ledger.LedgerStore(engine=eng)
+    for d in (45, 12):
+        st.add(
+            dict(
+                created_on=TODAY,
+                face_value=SECRET,
+                yield_rate=25.0,
+                tenor_days=91,
+                tax_rate=20.0,
+                purchase_price=SECRET - 5,
+                gross_return=5.0,
+                tax_amount=1.0,
+                issue_date=TODAY,
+                maturity_date=TODAY + timedelta(days=d),
+                actual_tax_debit=777.0,
+                note="سري",
+            )
+        )
+    return st, eng
+
+
+def test_locked_read_never_selects_amount_columns(tmp_path):
+    st, eng = _store(tmp_path)
+    seen = []
+    event.listen(eng, "before_cursor_execute", lambda c, cur, stmt, *a: seen.append(stmt))
+    rows = st.list_strip_rows(include_amounts=False)
+    sql = " ".join(seen).lower()
+    for col in ("face_value", "purchase_price", "gross_return", "tax_amount", "note", "yield_rate"):
+        assert col not in sql
+    assert "face_value" not in rows[0]
+    # اللي اتسجل مبلغه مش بيتسرب: بس "معروف" بقيمة بديلة
+    assert rows[0]["actual_tax_debit"] == 0.0 and 777.0 not in rows[0].values()
+    html = strips.strip_html(strips.portfolio_items(rows, TODAY, False), label="محفظتي")
+    for needle in SECRET_TXT + ("777", "سري"):
+        assert needle not in html
+
+
+def test_unlocked_read_includes_face_value(tmp_path):
+    st, _ = _store(tmp_path)
+    rows = st.list_strip_rows(include_amounts=True)
+    assert rows[0]["face_value"] == SECRET
+
+
+# ---------------- الصفحة: مقفول/مفتوح ----------------
+def test_home_page_wiring_uses_unlocked_flag_and_cache_has_no_amounts():
+    import inspect
+    from ui import home_page
+
+    src = inspect.getsource(home_page)
+    assert "ledger_auth.is_authenticated()" in src
+    cached = inspect.getsource(home_page._cached_strip_rows.__wrapped__)
+    assert "include_amounts=False" in cached and "True" not in cached
+
+
+def test_login_and_logout_rerun_whole_page(monkeypatch):
+    import ledger_auth
+
+    calls = []
+    monkeypatch.setattr(ledger_auth.st, "rerun", lambda *a, **k: calls.append((a, k)))
+    ledger_auth.rerun_page()
+    assert calls == [((), {})]  # من غير scope="fragment"
+    import inspect
+
+    assert "rerun_page()" in inspect.getsource(ledger_auth.require_auth)
+    from ui import portfolio
+
+    assert "ledger_auth.rerun_page()" in inspect.getsource(portfolio.render_portfolio)
+
+
+# ---------------- لون اسم الزر ----------------
+class _St:
+    def __init__(self):
+        self.calls = []
+
+    def markdown(self, html, unsafe_allow_html=False):
+        self.calls.append(html)
+
+
+def test_label_color_green_red_none_and_expiry(monkeypatch):
+    import time
+
+    fake = _St()
+    monkeypatch.setattr(utils, "st", fake)
+    now = time.time()
+    utils.render_button_result({"key": "update_button_real", "result": "new", "at": now - 3})
+    assert "#4ade80" in fake.calls[0] and ".st-key-update_button_real button[kind] p" in fake.calls[0]
+    assert "animation-delay:-3." in fake.calls[0] and "<script" not in fake.calls[0]
+    utils.render_button_result({"key": "update_button_real", "result": "fail", "at": now})
+    assert "#f87171" in fake.calls[1]
+    n = len(fake.calls)
+    utils.render_button_result({"key": "update_button_real", "result": "none", "at": now})
+    utils.render_button_result({"key": "update_button_real", "result": "new", "at": now - 16})
+    utils.render_button_result(None)
+    assert len(fake.calls) == n  # أبيض/منتهي/لا حاجة: مفيش CSS
+
+
+def test_loading_pulses_label(monkeypatch):
+    fake = _St()
+    monkeypatch.setattr(utils, "st", fake)
+    utils.render_button_spinner("update_button_real")
+    assert "bcLblPulse" in fake.calls[0]
+
+
+# ---------------- علامة النتيجة من update_data ----------------
+def test_parse_result():
+    assert update_runner.parse_result("x\nBC_RESULT: new_data\n") == "new_data"
+    assert update_runner.parse_result("BC_RESULT: no_new_data") == "no_new_data"
+    assert update_runner.parse_result("BC_RESULT: failed") == "failed"
+    assert update_runner.parse_result("BC_RESULT: weird") is None
+    assert update_runner.parse_result("") is None and update_runner.parse_result(None) is None
+
+
+def test_update_data_sets_marker_values():
+    import update_data
+
+    class DB:
+        def get_latest_session_date(self):
+            return None
+
+        def detect_data_gaps(self):
+            return []
+
+    for flag, want in ((True, "new_data"), (False, "no_new_data"), (None, "failed")):
+        try:
+            update_data._process_update_result_blocking(flag, DB())
+        except Exception:
+            pass
+        assert update_data.LAST_RESULT == want
+
+
+def test_runner_stores_result_from_stdout():
+    class P:
+        returncode = 0
+
+        def communicate(self, timeout=None):
+            return "log\nBC_RESULT: new_data\n", ""
+
+    update_runner._reset_for_tests()
+    update_runner._state["status"] = "running"
+    update_runner._worker(["x"], 5, popen=lambda *a, **k: P())
+    st = update_runner.get_state()
+    assert st["status"] == "success" and st["result"] == "new_data"
+
+    class Bad(P):
+        returncode = 1
+
+    update_runner._worker(["x"], 5, popen=lambda *a, **k: Bad())
+    assert update_runner.get_state()["result"] == "failed"
+    update_runner._reset_for_tests()
+
+
+def test_failed_marker_shows_error_not_success():
+    from ui import home_page
+
+    level, text = home_page._update_result_message(
+        {"status": "success", "kind": "quick", "result": "failed"}
+    )
+    assert level == "error" and "ما اكتملش" in text
+    level, _ = home_page._update_result_message(
+        {"status": "success", "kind": "quick", "result": "no_new_data"}
+    )
+    assert level == "success"

@@ -5,7 +5,7 @@
     font-family: "CairoLocal";
     font-style: normal;
     font-weight: 200 1000;
-    font-display: block;
+    font-display: swap;
     src: url("/app/static/fonts/Cairo-arabic.woff2") format("woff2");
     unicode-range: U+0600-06FF, U+0750-077F, U+0870-0891, U+0897-08E1, U+08E3-08FF, U+200C-200E, U+2010-2011, U+204F, U+2E41, U+FB50-FDFF, U+FE70-FE74, U+FE76-FEFC, U+102E0-102FB, U+10E60-10E7E, U+10EC2-10EC7, U+10EC9-10EEE, U+10EF0-10EFF, U+1EE00-1EE03, U+1EE05-1EE1F, U+1EE21-1EE22, U+1EE24, U+1EE27, U+1EE29-1EE32, U+1EE34-1EE37, U+1EE39, U+1EE3B, U+1EE42, U+1EE47, U+1EE49, U+1EE4B, U+1EE4D-1EE4F, U+1EE51-1EE52, U+1EE54, U+1EE57, U+1EE59, U+1EE5B, U+1EE5D, U+1EE5F, U+1EE61-1EE62, U+1EE64, U+1EE67-1EE6A, U+1EE6C-1EE72, U+1EE74-1EE77, U+1EE79-1EE7C, U+1EE7E, U+1EE80-1EE89, U+1EE8B-1EE9B, U+1EEA1-1EEA3, U+1EEA5-1EEA9, U+1EEAB-1EEBB, U+1EEF0-1EEF1;
 }
@@ -13,7 +13,7 @@
     font-family: "CairoLocal";
     font-style: normal;
     font-weight: 200 1000;
-    font-display: block;
+    font-display: swap;
     src: url("/app/static/fonts/Cairo-latin.woff2") format("woff2");
     unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
 }
@@ -52,8 +52,7 @@
          url("https://fonts.gstatic.com/s/notocoloremoji/v50/Yq6P-KqIXTD0t4D9z1ESnKM3-HpFab4.ttf") format("truetype");
     unicode-range: U+1F000-1FAFF, U+2600-27BF, U+231A-231B, U+23E9-23FA, U+2139, U+2B50, U+2B06, U+2B07, U+2705, U+2728, U+FE0F, U+200D, U+2764;
 }
-.blinking-text, .countdown-remaining, .auction-title-span, .auction-info-container,
-.cbe-link-btn, .update-message, .tenor-card-label {
+.auction-title-span, .auction-info-container, .cbe-link-btn, .tenor-card-label {
     font-family: "Source Sans", "Segoe UI", "Noto Color Emoji", "Apple Color Emoji", "Segoe UI Emoji", sans-serif;
 }
 .section-icon,.divider-icon,.hero-icon,.tenor-card-icon{
@@ -73,7 +72,7 @@
 .card,.light-hero-card,.date-card,.section-header{
     border-radius: var(--radius-card) !important;
 }
-.tenor-card,.metric-card,.update-message,.auction-title-span,.auction-info-container{
+.tenor-card, .metric-card, .auction-title-span, .auction-info-container {
     border-radius: 18px !important;
 }
 .stButton > button, .cbe-link-btn, div[data-testid="stDownloadButton"] button {
@@ -166,16 +165,13 @@ div[data-testid="stExpander"] details[open] > div { animation: polishReveal .45s
 .tenor-card:nth-child(2) { animation-delay: 0s, 1.5s; }
 .tenor-card:nth-child(3) { animation-delay: 0s, 2s; }
 .tenor-card:nth-child(4) { animation-delay: 0s, 2.5s; }
-.next-auction-date-beauty span { border-radius: 999px; }
-.update-message { animation: polishPop .5s var(--polish-ease); }
 
 /* إشعارات Streamlit (toast / alert) تظهر بحركة */
 div[data-testid="stAlert"], div[data-testid="stToast"] { animation: polishPop .45s var(--polish-ease); }
 
 /* ---------- 5) احترام إعداد تقليل الحركة ---------- */
 @media (prefers-reduced-motion: reduce) {
-    .tenor-card, .next-auction-date-beauty span, .update-message,
-    div[data-testid="stAlert"], div[data-testid="stExpander"] details[open] > div {
+    .tenor-card, div[data-testid="stAlert"], div[data-testid="stExpander"] details[open] > div {
         animation: none !important;
     }
     .tenor-card:hover, .metric-card:hover, .stButton > button:hover { transform: none !important; }
@@ -186,7 +182,6 @@ div[data-testid="stAlert"], div[data-testid="stToast"] { animation: polishPop .4
 ============================================================================= */
 :root {
     --font-family-main: "CairoLocal", "Cairo", "Segoe UI", Tahoma, Geneva, Verdana, "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
-    --gold-rgb: 251, 191, 36;
     --hero-bg: linear-gradient(135deg, rgba(37,99,235,.22) 0%, rgba(139,92,246,.18) 55%, rgba(30,41,59,.9) 100%);
     --btn-bg: linear-gradient(135deg, rgba(59,130,246,.28), rgba(139,92,246,.22));
     --btn-fg: #e2e8f0;
@@ -207,7 +202,7 @@ div[data-testid="stMarkdownContainer"], div[data-baseweb="select"], div[data-bas
 .stApp { line-height: 1.7; font-weight: 500; }
 .stApp h1,.stApp h2,.stApp h3,.light-hero-card h1{ font-weight: 800; line-height: 1.35; }
 /* أرقام ثابتة العرض عشان الأرقام ما تتحركش */
-.metric-value,.tenor-card,.countdown-remaining,.auction-title-span,div[data-testid="stMetricValue"],.stNumberInput input,table{
+.metric-value, .tenor-card, .auction-title-span, div[data-testid="stMetricValue"], .stNumberInput input, table {
     font-variant-numeric: tabular-nums lining-nums;
 }
 /* الكود والمعادلات فقط بخط ثابت العرض */
@@ -233,16 +228,10 @@ code,pre,.stApp code{ font-family: var(--font-family-code) !important; }
     0%, 100% { box-shadow: 0 8px 30px rgba(var(--glow-rgb), .20), 0 0 0 0 rgba(var(--glow-rgb), 0); }
     50%      { box-shadow: 0 10px 44px rgba(var(--glow-rgb), .45), 0 0 0 4px rgba(var(--glow-rgb), .14); }
 }
-@keyframes goldPulse {
-    0%, 100% { text-shadow: 0 0 0 rgba(var(--gold-rgb), 0); }
-    50%      { text-shadow: 0 0 16px rgba(var(--gold-rgb), .75); }
-}
 @keyframes btnPulse {
     0%, 100% { box-shadow: 0 0 0 0 rgba(var(--glow-rgb), .0), 0 4px 14px rgba(var(--glow-rgb), .25); }
     50%      { box-shadow: 0 0 0 5px rgba(var(--glow-rgb), .18), 0 0 24px rgba(var(--glow-rgb), .55); }
 }
-.countdown-remaining, .blinking-text { animation: goldPulse 2.2s ease-in-out infinite; }
-.next-auction-date-beauty span { animation: polishGlow 2.4s ease-in-out infinite; }
 .tenor-card { animation: fadeInUp .6s ease-out, polishGlow 2.8s ease-in-out 1s infinite; }
 .tenor-card-icon{ animation: heartbeat 3s ease-in-out infinite; }
 .metric-card .metric-value{ transition: text-shadow .3s ease; }
@@ -270,7 +259,7 @@ div[data-testid="stExpander"] summary:hover *, div[data-testid="stExpander"] det
 .divider-icon, .section-icon { filter: drop-shadow(0 0 8px rgba(var(--glow-rgb), .55)); }
 
 @media (prefers-reduced-motion: reduce) {
-     .light-hero-card,.hero-icon,.tenor-card-icon,.countdown-remaining,.blinking-text,.stButton > button,div[data-testid="stDownloadButton"] button,.cbe-link-btn{ animation: none !important; }
+     .light-hero-card, .hero-icon, .tenor-card-icon, .stButton > button, div[data-testid="stDownloadButton"] button, .cbe-link-btn { animation: none !important; }
 }
 
 /* الزر الرئيسي: نفس التدرج ونص أبيض واضح في الوضعين، حتى عند المرور */
@@ -367,46 +356,11 @@ div[data-testid="stExpander"] summary svg { color: var(--accent-text) !important
 
 /* الموبايل: نوقف التوهج المتكرر (بيعمل إعادة رسم مستمرة) ونسيب الحركات الخفيفة */
 @media (max-width: 768px) {
-    .stApp .stButton > button,
-    .stApp div[data-testid="stDownloadButton"] button,
-    .cbe-link-btn,
-    .light-hero-card,
-    .countdown-remaining,
-    .blinking-text,
-    .next-auction-date-beauty span {
+    .stApp .stButton > button, .stApp div[data-testid="stDownloadButton"] button, .cbe-link-btn, .light-hero-card {
         animation: none !important;
     }
     .tenor-card { animation: fadeInUp .6s ease-out !important; }
 }
-
-/* مؤشر القاعدة: عنصر عادي في النص تحت زرار التحديث السريع، وبمسافة فوقه وتحته */
-[data-testid="stElementContainer"]:has(.db-indicator) {
-    display: flex;
-    justify-content: center;
-}
-.db-indicator {
-    pointer-events: none;
-    display: flex;
-    align-items: center;
-    gap: .4rem;
-    padding: .15rem .6rem;
-    font-size: .75rem;
-    font-weight: 700;
-    line-height: 1.4;
-    color: var(--text-secondary);
-    background: var(--surface-color);
-    border: 1px solid var(--surface-border);
-    border-radius: 999px;
-}
-.db-indicator .db-dot {
-    width: .5rem;
-    height: .5rem;
-    border-radius: 50%;
-    background: #22c55e;
-    box-shadow: 0 0 6px rgba(34, 197, 94, .7);
-}
-.db-indicator.db-warn .db-dot { background: #f59e0b; box-shadow: 0 0 6px rgba(245, 158, 11, .7); }
-.db-indicator.db-bad .db-dot { background: #ef4444; box-shadow: 0 0 6px rgba(239, 68, 68, .7); }
 
 /* ===== من غير أي مؤشر تحميل ظاهر (Running... / spinner / شريط التحميل) ===== */
 [data-testid="stStatusWidget"],
@@ -508,3 +462,36 @@ html[data-app-theme="light"] .bc-toast {
 }
 html[data-app-theme="light"] .bc-toast-body p + p { color: #475569; }
 html[data-app-theme="light"] .bc-toast-x { background: rgba(15, 23, 42, 0.08); color: #0f172a; }
+
+/* ===== الشريطان المتحركان (الحالة العامة + محفظتي): CSS بس، ارتفاع ثابت فمفيش قفزة في الصفحة ===== */
+.bc-mq{height:46px;overflow:hidden;border-radius:10px;background:#141c30;border:1px solid #223;position:relative;display:flex;align-items:center;margin:0 0 8px;box-sizing:border-box;direction:rtl}
+.bc-mq::before,.bc-mq::after{content:"";position:absolute;top:0;bottom:0;width:28px;z-index:2;pointer-events:none}
+.bc-mq::before{right:0;background:linear-gradient(270deg,#141c30,transparent)}
+.bc-mq::after{left:0;background:linear-gradient(90deg,#141c30,transparent)}
+.bc-mq .track{display:flex;width:max-content;animation:bcMarquee 28s linear infinite}
+.bc-mq .grp{display:flex;gap:34px;padding-inline:16px;white-space:nowrap;font-size:16px;font-weight:600;color:#cbd5e1}
+.bc-mq .it{display:inline-flex;gap:9px;align-items:center}
+.bc-mq .it i{width:9px;height:9px;border-radius:50%;background:#22c55e;flex:none}
+.bc-mq .it.b i{background:#60a5fa}
+.bc-mq .it.a i{background:#f59e0b}
+.bc-mq .it.g i{background:#94a3b8}
+.bc-mq .it.r i{background:#ef4444}
+.bc-mq.gen .it.a{color:#fcd34d}
+.bc-mq.gen .it.r{color:#fca5a5}
+@keyframes bcMarquee{to{transform:translateX(50%)}}
+.bc-mq:hover .track,.bc-mq:focus-within .track,.bc-mq:focus .track,.bc-mq:active .track{animation-play-state:paused}
+.bc-lbl{font-size:14px;font-weight:600;color:#fbbf24;margin:2px 2px 4px}
+@media (prefers-reduced-motion: reduce){
+    .bc-mq{height:auto;min-height:46px}
+    .bc-mq .track{animation:none !important;width:auto}
+    .bc-mq .grp{flex-wrap:wrap;white-space:normal;gap:6px 18px;padding:7px 14px}
+    .bc-mq .grp[aria-hidden="true"]{display:none}
+    .bc-mq::before,.bc-mq::after{display:none}
+}
+/* زرار التحديث السريع (تدرج أزرق/بنفسجي زي التصميم المعتمد): 44px ارتفاع و150px عرض، في النص (الحجم نفسه في كل الحالات فمفيش قفزة) */
+.st-key-update_button_real{display:flex;justify-content:center;width:100% !important}
+.st-key-update_button_real [data-testid="stButton"]{display:flex;justify-content:center;width:100%}
+.stApp.stApp .st-key-update_button_real button[kind]{min-height:54px !important;height:54px !important;width:190px !important;max-width:100%;padding:0 .5rem !important;font-size:15px !important}
+.stApp.stApp .st-key-update_button_real button[kind]{border:1.5px solid rgba(99,130,246,.55) !important;background:linear-gradient(135deg,rgba(59,130,246,.28),rgba(139,92,246,.22)) !important;border-radius:14px !important;font-weight:700 !important;color:#ffffff !important}
+@property --bcl{syntax:'<color>';inherits:false;initial-value:#ffffff}
+.stApp.stApp .st-key-update_button_real button[kind] p{font-size:17px !important;white-space:nowrap;font-weight:700;color:var(--bcl) !important}

@@ -5,6 +5,7 @@ Utility functions for the Treasury Bills Calculator application.
 
 import os
 import logging
+import time
 from typing import Optional
 import pandas as pd
 import html
@@ -318,6 +319,63 @@ _AUTO_DISMISS_JS = """
   setInterval(function () { scan(document.body); }, 1000);
 })();
 """ % AUTO_DISMISS_SECONDS
+
+
+def render_button_spinner(*keys: str) -> None:
+    """دايرة تحميل صغيرة في نص الزرار (CSS بس) طول ما التحديث شغال.
+
+    مفيش JavaScript ومفيش rerun ومفيش انتظار: بتتحط في الصفحة بس وقت ما التحديث
+    شغال، وأول ما يخلص الصفحة بتتعمل من غير الـ CSS ده فالدايرة بتختفي لوحدها.
+    الزرار بيفضل شغال والصفحة متتوقفش.
+    """
+    sel = ",".join(f".st-key-{k} button > div" for k in keys)
+    if not sel:
+        return
+    css = (
+        f"{sel}{{display:flex;align-items:center;justify-content:center;gap:.6rem;}}"
+        + ",".join(f".st-key-{k} button > div::before" for k in keys)
+        + "{content:'';flex:none;width:1rem;height:1rem;box-sizing:border-box;"
+        "border:2.5px solid rgba(255,255,255,.28);border-top-color:#93c5fd;"
+        "border-radius:50%;animation:bcBtnSpin .8s linear infinite;}"
+        "@keyframes bcBtnSpin{to{transform:rotate(360deg);}}"
+        + ",".join(f".st-key-{k} button p" for k in keys)
+        + "{animation:bcLblPulse 1.4s ease-in-out infinite;}"
+        "@keyframes bcLblPulse{0%,100%{opacity:1;}50%{opacity:.6;}}"
+        "@media (prefers-reduced-motion:reduce){"
+        + ",".join(f".st-key-{k} button > div::before" for k in keys)
+        + "{animation-duration:2s;}}"
+    )
+    st.markdown(f"<style>{css}</style>", unsafe_allow_html=True)
+
+
+LABEL_HOLD_SECONDS = 15
+_LABEL_COLORS = {"new": "#4ade80", "fail": "#f87171"}
+
+
+def render_button_result(info) -> None:
+    """
+    لون اسم الزر بعد ما التحديث يخلص: أخضر (فيه بيانات جديدة) أو أحمر (فشل) لمدة LABEL_HOLD_SECONDS
+    ثانية وبعدين يرجع لونه العادي لوحده. "مفيش جديد" = من غير تغيير (الأبيض العادي).
+    بيتحسب من الوقت المنقضي، فلو الصفحة اتعملها rerun في النص الحركة بتكمل من مكانها.
+    """
+    if not info:
+        return
+    color = _LABEL_COLORS.get(info.get("result"))
+    key = info.get("key")
+    if not color or not key:
+        return
+    elapsed = time.time() - float(info.get("at", 0))
+    if elapsed < 0 or elapsed >= LABEL_HOLD_SECONDS:
+        return
+    sel = f".stApp.stApp .st-key-{key} button[kind] p"
+    # لون الاسم (var(--bcl)) متعرف في polish.css، وهنا بنحرك المتغير المسجل (@property) بس
+    css = (
+        f"{sel}{{"
+        f"animation:bcLblHold {LABEL_HOLD_SECONDS}s linear forwards !important;"
+        f"animation-delay:-{elapsed:.2f}s !important;}}"
+        f"@keyframes bcLblHold{{0%,80%{{--bcl:{color};}}100%{{--bcl:#ffffff;}}}}"
+    )
+    st.markdown(f"<style>{css}</style>", unsafe_allow_html=True)
 
 
 def load_auto_dismiss_script() -> None:

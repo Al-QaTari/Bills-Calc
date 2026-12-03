@@ -380,6 +380,34 @@ class LedgerStore:
             ).mappings()
             return [dict(r) for r in rows]
 
+    def list_strip_rows(self, include_amounts: bool = False) -> List[Dict[str, Any]]:
+        """
+        قراءة ضيقة لشريط "محفظتي" في أول الصفحة (من غير كلمة مرور).
+        بتجيب بس اللي يلزم لرقم الأذن وتاريخ الاستحقاق وحالته (مفتوح/اتباع/نزلت فلوسه).
+        مبيتقراش أي مبلغ إلا لو include_amounts=True، واللي بيطلبه لازم يكون داخل بالباسورد.
+        """
+        c = purchases.c
+        cols = [
+            c.id,
+            c.maturity_date,
+            c.sold_on,
+            c.actual_credit_date,
+            c.confirmed_fields,
+            # بنعرف هل متسجل ولا لأ من غير ما نقرا الرقم نفسه
+            c.actual_tax_debit.isnot(None).label("tax_known"),
+        ]
+        if include_amounts:
+            cols.append(c.face_value)
+        with self.engine.connect() as conn:
+            res = conn.execute(select(*cols).order_by(c.id)).mappings()
+            out = []
+            for r in res:
+                d = dict(r)
+                # is_settled بتفحص "مش None" بس: قيمة بديلة من غير مبلغ حقيقي
+                d["actual_tax_debit"] = 0.0 if d.pop("tax_known") else None
+                out.append(d)
+            return out
+
     def update_row(self, row_id: int, data: Dict[str, Any]) -> None:
         values = {k: v for k, v in data.items() if k in _LEDGER_COLS and k != "id"}
         with self.engine.begin() as conn:
