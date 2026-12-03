@@ -104,6 +104,7 @@
     animation: none;
     text-shadow: none;
 }
+.auction-day-emoji { color: #2563eb; }
 .auction-day-text { /* الوضع الفاتح: نص عادي بدون لمعان */
     background: none;
     -webkit-text-fill-color: #0f172a;
@@ -155,3 +156,15 @@ div[data-testid="stExpander"] summary, div[data-testid="stExpander"] summary p {
 .bc-mq.gen .it.a { color: #92400e; }
 .bc-mq.gen .it.r { color: #991b1b; }
 .bc-lbl { color: #b45309; }
+
+/* زرار التحديث السريع في الوضع الفاتح: اسم الزر ودايرة الضغط بلون غامق مقروء */
+.stApp.stApp .st-key-update_button_real button[kind] { color: #1e3a8a !important; border-color: rgba(37, 99, 235, 0.65) !important; }
+.stApp.stApp .st-key-update_button_real button[kind] p { --bcl: #1e3a8a; }
+.bc-pressed>div::before { border-color: rgba(30, 58, 138, 0.25) !important; border-top-color: #2563eb !important; }
+.st-key-update_button_real button > div::before, .st-key-admin_update_run button > div::before { border-color: rgba(30, 58, 138, 0.25) !important; border-top-color: #2563eb !important; }
+
+/* سطر التغيّر في بطاقات الآجال: كبسولة فاتحة بخط غامق (الأبيض/الرمادي الفاتح كان بيضيع على الكارت الفاتح) */
+.tenor-card-change{background:rgba(15,23,42,.08)}
+.tenor-card-change--up{color:#15803d}
+.tenor-card-change--down{color:#b91c1c}
+.tenor-card-change--flat,.tenor-card-change--none{color:#475569}

@@ -315,6 +315,25 @@ _AUTO_DISMISS_JS = """
     }
   }).observe(document.body, { childList: true, subtree: true });
 
+  // دايرة فورية على أي زرار بيتداس: بتظهر لحظة الضغط (قبل ما السيرفر يرد)
+  // عشان الضغطة تبان إنها اتسجلت من أول مرة، فمفيش داعي لدوسة تانية.
+  (function () {
+    var stl = document.createElement('style');
+    stl.textContent =
+      ".bc-pressed>div::before{content:'';display:inline-block;vertical-align:middle;" +
+      "width:1rem;height:1rem;box-sizing:border-box;margin-inline-end:.5rem;" +
+      "border:2.5px solid rgba(255,255,255,.28);border-top-color:#93c5fd;" +
+      "border-radius:50%%;animation:bcPressSpin .8s linear infinite}" +
+      "@keyframes bcPressSpin{to{transform:rotate(360deg)}}";
+    document.head.appendChild(stl);
+    document.addEventListener('pointerdown', function (e) {
+      var b = e.target && e.target.closest ? e.target.closest('button') : null;
+      if (!b || b.disabled) { return; }
+      b.classList.add('bc-pressed');
+      setTimeout(function () { b.classList.remove('bc-pressed'); }, 8000);
+    }, true);
+  })();
+
   scan(document.body);
   setInterval(function () { scan(document.body); }, 1000);
 })();
@@ -350,6 +369,7 @@ def render_button_spinner(*keys: str) -> None:
 
 LABEL_HOLD_SECONDS = 15
 _LABEL_COLORS = {"new": "#4ade80", "fail": "#f87171"}
+_LABEL_COLORS_LIGHT = {"new": "#15803d", "fail": "#b91c1c"}
 
 
 def render_button_result(info) -> None:
@@ -374,8 +394,77 @@ def render_button_result(info) -> None:
         f"animation:bcLblHold {LABEL_HOLD_SECONDS}s linear forwards !important;"
         f"animation-delay:-{elapsed:.2f}s !important;}}"
         f"@keyframes bcLblHold{{0%,80%{{--bcl:{color};}}100%{{--bcl:#ffffff;}}}}"
+        # الوضع الفاتح: ألوان أغمق وبترجع لأزرق غامق مش لأبيض (الأبيض مش باين على الخلفية الفاتحة)
+        f'html[{LIGHT_THEME_ATTR}="light"] {sel}{{'
+        f"animation-name:bcLblHoldLight !important;}}"
+        f"@keyframes bcLblHoldLight{{0%,80%{{--bcl:{_LABEL_COLORS_LIGHT[info.get('result')]};}}"
+        f"100%{{--bcl:#1e3a8a;}}}}"
     )
     st.markdown(f"<style>{css}</style>", unsafe_allow_html=True)
+
+
+_BOOT_COVER_CSS = (
+    ".bc-boot{position:fixed;inset:0;z-index:2147483000;display:flex;flex-direction:column;"
+    "align-items:center;justify-content:center;gap:1.1rem;background:#0e1117;color:#e2e8f0;"
+    "animation:bcBootCap .35s ease 10s forwards}"
+    "html[data-app-theme=light] .bc-boot{background:#ffffff;color:#0f172a}"
+    ".bc-boot-spin{width:2.6rem;height:2.6rem;box-sizing:border-box;border-radius:50%;"
+    "border:4px solid rgba(147,197,253,.25);border-top-color:#93c5fd;"
+    "animation:bcBootSpin .9s linear infinite}"
+    "html[data-app-theme=light] .bc-boot-spin{border-color:rgba(37,99,235,.2);border-top-color:#2563eb}"
+    ".bc-boot-by{font-size:1rem;font-weight:600;letter-spacing:.02em;direction:rtl;text-align:center}"
+    ".bc-boot-by b{color:#93c5fd}"
+    "html[data-app-theme=light] .bc-boot-by b{color:#1d4ed8}"
+    ".bc-boot.bc-lift,html.bc-booted .bc-boot{opacity:0;visibility:hidden;pointer-events:none;"
+    "transition:opacity .35s ease,visibility 0s linear .35s}"
+    "@keyframes bcBootSpin{to{transform:rotate(360deg)}}"
+    "@keyframes bcBootCap{to{opacity:0;visibility:hidden;pointer-events:none}}"
+    "@media (prefers-reduced-motion:reduce){.bc-boot-spin{animation-duration:2.4s}}"
+)
+
+# بيرفع شاشة التغطية لما زرار التحديث يتركب ويثبت طول الصفحة. حد أقصى 10 ثواني من JS،
+# وبرضه 10 ثواني من CSS لوحده (animation bcBootCap) فلو الـ JS ما اشتغلش الشاشة بتتشال برضه.
+_BOOT_LIFT_JS = """
+(function () {
+  if (window.__bcBoot) { return; }
+  window.__bcBoot = true;
+  var t0 = Date.now(), lastH = -1, since = Date.now(), iv = null;
+  function lift() {
+    clearInterval(iv);
+    document.documentElement.classList.add('bc-booted');
+    var c = document.querySelector('.bc-boot');
+    if (c) { c.classList.add('bc-lift'); }
+  }
+  iv = setInterval(function () {
+    var now = Date.now();
+    if (now - t0 > 10000) { lift(); return; }
+    var b = document.querySelector('.st-key-update_button_real button');
+    var ready = !!b && b.getBoundingClientRect().width > 20;
+    var m = document.querySelector('[data-testid="stMain"]') || document.body;
+    var h = m.scrollHeight;
+    if (h !== lastH) { lastH = h; since = now; }
+    if (ready && now - since > 700 && now - t0 > 500) { lift(); }
+  }, 100);
+})();
+"""
+
+
+def render_boot_cover(author: str) -> None:
+    """شاشة تغطية بلون التطبيق ودايرة تحميل مع اسم المصمم، بتظهر مرة واحدة أول ما الجلسة تفتح.
+
+    بتتشال لوحدها لما الصفحة تجهز (load_auto_dismiss_script بيحط JS الرفع)، وبعد 10 ثواني
+    بالكتير من غير JS خالص. بعد أول تشغيل مبتتعرضش تاني في نفس الجلسة.
+    """
+    if st.session_state.get("_boot_cover_done"):
+        return
+    st.session_state["_boot_cover_done"] = True
+    st.markdown(
+        f"<style>{_BOOT_COVER_CSS}</style>"
+        '<div class="bc-boot" role="status" aria-label="جاري التحميل">'
+        '<div class="bc-boot-spin"></div>'
+        f'<div class="bc-boot-by">صُمم بواسطة <b>{html.escape(author)}</b></div></div>',
+        unsafe_allow_html=True,
+    )
 
 
 def load_auto_dismiss_script() -> None:
@@ -385,7 +474,10 @@ def load_auto_dismiss_script() -> None:
     تصرف (error) بتفضل زي ما هي.
     """
     try:
-        st.html(f"<script>{_AUTO_DISMISS_JS}</script>", unsafe_allow_javascript=True)
+        st.html(
+            f"<script>{_AUTO_DISMISS_JS}\n{_BOOT_LIFT_JS}</script>",
+            unsafe_allow_javascript=True,
+        )
     except Exception as e:  # noqa: BLE001
         logger.warning(f"Auto-dismiss script skipped: {e}")
 

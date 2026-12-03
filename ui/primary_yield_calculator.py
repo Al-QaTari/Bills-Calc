@@ -99,10 +99,12 @@ def render_primary_yield_calculator():
                 index=0,
                 format_func=lambda x: f"{x} يوم",
             )
-            if (
-                "tenor" not in st.session_state
-                or st.session_state.get("tenor") != tenor
-            ):
+            _prev_tenor = st.session_state.get("tenor")
+            if _prev_tenor is None:
+                # أول فتح للصفحة: بنسجل الأجل من غير rerun. الـ rerun هنا كان بيعيد
+                # بناء الصفحة كلها بعد ما ظهرت، فالزرار يختفي ثانيتين وأي ضغطة بتضيع.
+                st.session_state["tenor"] = tenor
+            elif _prev_tenor != tenor:
                 st.session_state["tenor"] = tenor
                 if use_latest and df_data is not None and not df_data.empty:
                     st.rerun()
