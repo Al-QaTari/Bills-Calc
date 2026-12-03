@@ -9,6 +9,7 @@ treasury bills yields and secondary market values.
 import os
 import logging
 import streamlit as st
+import constants as C
 import sentry_sdk
 from dotenv import load_dotenv
 
@@ -19,6 +20,7 @@ from utils import (
     prepare_arabic_text,
     load_css,
     load_light_theme_css,
+    render_boot_cover,
     load_polish_css,
     load_auto_dismiss_script,
 )
@@ -113,6 +115,12 @@ def main():
 
     # The Playwright browser is installed via the entrypoint.sh script in the Docker container.
     # No need to run installation logic here.
+
+    # شاشة التغطية أول حاجة تتعرض، قبل أي CSS تقيل
+    try:
+        render_boot_cover(C.AUTHOR_NAME)
+    except Exception as e:  # noqa: BLE001
+        logging.warning(f"Boot cover skipped: {e}")
 
     # Load CSS styles
     try:

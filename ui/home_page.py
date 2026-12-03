@@ -324,7 +324,8 @@ def display_auction_results(
     day_title = prepare_arabic_text(title)
     # البادجات بنفس ترتيب الكروت، فكل بادج بيقعد فوق كارته في نفس الشبكة
     pills_html = "".join(
-        "<span class='auction-tenor-pill {}'>{} {} · {} يوم</span>".format(
+        "<span class='auction-tenor-pill {}'>"
+        "<span class='auction-tenor-pill-dot'>{}</span> {} · {} يوم</span>".format(
             tenor_pill_map.get(t, ("auction-tenor-pill--white", "⚪️"))[0],
             tenor_pill_map.get(t, ("auction-tenor-pill--white", "⚪️"))[1],
             months_label(t),
@@ -335,7 +336,7 @@ def display_auction_results(
     st.markdown(
         f"""
         <div class="auction-title-container">
-            <div class="auction-day-heading"><span class="auction-day-emoji">🗓️</span> <span class="auction-day-text">{day_title}</span><span class="auction-day-text auction-day-date">{session_date_str}</span></div>
+            <div class="auction-day-heading"><span class="auction-day-emoji" aria-hidden="true"><svg viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.5" width="18" height="16" rx="3.5"></rect><path d="M8 2.5v4M16 2.5v4M3 10h18"></path><path d="M7.5 13.5h3M7.5 17h3M13.5 13.5h3M13.5 17h3"></path></svg></span> <span class="auction-day-text">{day_title}</span><span class="auction-day-text auction-day-date">{session_date_str}</span></div>
             <div class="auction-tenor-pills">{pills_html}</div>
         </div>
         """,
@@ -499,7 +500,6 @@ def render_home_page():
         "⚡ تحديث سريع",
         key="update_button_real",
         width="content",
-        help="جلب أحدث البيانات من موقع البنك المركزي",
     )
     if update_btn_clicked:
         # بيبدأ في الخلفية ويرجع فورًا: الصفحة متتوقفش، والتقدم بيظهر تحت (render_update_status)
