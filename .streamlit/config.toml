@@ -1,2 +1,5 @@
 [theme.light]
 textColor = "#0f172a"
+
+[server]
+enableStaticServing = true
