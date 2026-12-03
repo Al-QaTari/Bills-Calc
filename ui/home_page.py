@@ -24,13 +24,14 @@ from utils import (
 import ledger
 import ledger_auth
 from ui import strips
+from ui import tenor_trend
 from state_manager import StateManager
 from dependency_container import container
 from treasury_core.ports import HistoricalDataStore
 from db_manager import get_db_manager
 from sqlalchemy import text
 import constants as C
-from tenors import active_tenors, auction_day_groups, group_label
+from tenors import active_tenors, auction_day_groups, group_label, months_label
 import logging
 import update_runner
 
@@ -77,7 +78,11 @@ def _update_result_message(state: dict) -> tuple:
         )
     # التفاصيل التقنية (traceback) في سجل السيرفر بس، والمستخدم يشوف رسالة قصيرة
     error_msg = (state.get("stderr") or "").strip() or "خطأ غير معروف"
-    logger.error("quick update failed (returncode=%s): %s", state.get("returncode"), error_msg[-2000:])
+    logger.error(
+        "quick update failed (returncode=%s): %s",
+        state.get("returncode"),
+        error_msg[-2000:],
+    )
     return (
         "error",
         "❌ فشل التحديث من موقع البنك المركزي - جرّب تاني بعد شوية (التفاصيل في سجل التطبيق)",
@@ -114,9 +119,15 @@ def render_update_status() -> None:
         level, text = _update_result_message(state)
         # لون اسم الزر بعد التحديث: أخضر (فيه جديد) / أبيض (مفيش جديد) / أحمر (فشل). بيفضل 15 ثانية وبيرجع.
         st.session_state["update_label"] = {
-            "key": "admin_update_run" if state.get("kind") == "full" else "update_button_real",
-            "result": "fail" if level == "error" else (
-                "new" if state.get("result") == "new_data" else "none"
+            "key": (
+                "admin_update_run"
+                if state.get("kind") == "full"
+                else "update_button_real"
+            ),
+            "result": (
+                "fail"
+                if level == "error"
+                else ("new" if state.get("result") == "new_data" else "none")
             ),
             "at": time.time(),
         }
@@ -124,7 +135,7 @@ def render_update_status() -> None:
         notify(level, text)
 
 
-@st.cache_data(ttl=60, show_spinner=False)
+@st.cache_data(ttl=300, show_spinner=False)
 def _cached_telegram_status(_db_adapter, _name: str) -> dict:
     """
     حالة تنبيه تليجرام (استعلامات على القاعدة): بتتخزن دقيقة عشان فتح الصفحة ميستناش القاعدة كل مرة.
@@ -166,9 +177,9 @@ def _latest_sent_at(engine, hashes) -> str:
     try:
         from sqlalchemy import bindparam
 
-        stmt = text("SELECT sent_at FROM sent_alerts WHERE alert_hash IN :h").bindparams(
-            bindparam("h", expanding=True)
-        )
+        stmt = text(
+            "SELECT sent_at FROM sent_alerts WHERE alert_hash IN :h"
+        ).bindparams(bindparam("h", expanding=True))
         with engine.connect() as conn:
             vals = [r[0] for r in conn.execute(stmt, {"h": list(hashes)}) if r[0]]
         return max(vals) if vals else None
@@ -201,6 +212,16 @@ def _portfolio_strip_rows(unlocked: bool) -> list:
 def _cached_latest_data(_db_adapter, _name: str):
     """آخر بيانات للعرض: بتتخزن دقيقة، وبتتمسح أول ما تحديث يخلص."""
     return _db_adapter.load_latest_data()
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def _cached_all_history(_db_adapter, _name: str):
+    """كل تاريخ العطاءات لمقارنة العائد بالعطاء السابق (بتتخزن 5 دقايق)."""
+    try:
+        return _db_adapter.load_all_historical_data()
+    except Exception as e:
+        logging.warning(f"history load failed ({type(e).__name__}): {e}")
+        return pd.DataFrame()
 
 
 def _shift_days(dt: datetime, days: int) -> datetime:
@@ -263,7 +284,11 @@ def format_countdown(time_delta: timedelta) -> str:
 
 
 def display_auction_results(
-    title: str, info: str, df: pd.DataFrame, expected_tenors: list
+    title: str,
+    info: str,
+    df: pd.DataFrame,
+    expected_tenors: list,
+    hist_df: pd.DataFrame = None,
 ):
     """
     Display auction results in a formatted way.
@@ -274,6 +299,7 @@ def display_auction_results(
         info: Information about the auction
         df: DataFrame containing auction data
         expected_tenors: List of expected tenors
+        hist_df: كل تاريخ العطاءات لمقارنة العائد بالعطاء السابق
     """
     session_date_str = prepare_arabic_text("تاريخ غير محدد")
     filtered_df = pd.DataFrame()
@@ -282,21 +308,39 @@ def display_auction_results(
         if not filtered_df.empty:
             session_date_str = str(filtered_df[C.SESSION_DATE_COLUMN_NAME].iloc[0])
 
-    st.markdown(
-        f'<div class="auction-title-container"><span class="auction-title-span">📊 {prepare_arabic_text(f"{title} - {session_date_str}")}</span></div>',
-        unsafe_allow_html=True,
-    )
-    st.markdown(
-        f'<div class="auction-info-container">🗓️ {prepare_arabic_text(info)}<span class="auction-info-note">للشراء يتطلب التواجد في البنك قبل الساعة 10 صباحًا في يوم العطاء.</span></div>',
-        unsafe_allow_html=True,
-    )
-
+    # رأس يوم العطاء: اسم اليوم والتاريخ، وتحته بادج لكل أجل بلون بطاقته
     tenor_style_map = {
         91: ("yellow", "🟡"),
         182: ("blue", "🔵"),
         273: ("purple", "🟣"),
         364: ("white", "⚪️"),
     }
+    tenor_pill_map = {
+        91: ("auction-tenor-pill--yellow", "🟡"),
+        182: ("auction-tenor-pill--blue", "🔵"),
+        273: ("auction-tenor-pill--purple", "🟣"),
+        364: ("auction-tenor-pill--white", "⚪️"),
+    }
+    day_title = prepare_arabic_text(title)
+    # البادجات بنفس ترتيب الكروت، فكل بادج بيقعد فوق كارته في نفس الشبكة
+    pills_html = "".join(
+        "<span class='auction-tenor-pill {}'>{} {} · {} يوم</span>".format(
+            tenor_pill_map.get(t, ("auction-tenor-pill--white", "⚪️"))[0],
+            tenor_pill_map.get(t, ("auction-tenor-pill--white", "⚪️"))[1],
+            months_label(t),
+            t,
+        )
+        for t in expected_tenors
+    )
+    st.markdown(
+        f"""
+        <div class="auction-title-container">
+            <div class="auction-day-heading"><span class="auction-day-emoji">🗓️</span> <span class="auction-day-text">{day_title}</span><span class="auction-day-text auction-day-date">{session_date_str}</span></div>
+            <div class="auction-tenor-pills">{pills_html}</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
     # A default map for any other tenors that might be added
     default_color_map = {
         0: ("default", "🟢"),
@@ -304,6 +348,8 @@ def display_auction_results(
         2: ("green", "🟡"),
         3: ("purple", "🟣"),
     }
+
+    changes = tenor_trend.change_vs_previous(filtered_df, hist_df)
 
     tenor_cards_html = "<div class='tenor-cards-container'>"
     for i, tenor in enumerate(expected_tenors):
@@ -331,6 +377,7 @@ def display_auction_results(
             f"<div class='tenor-card-icon'>{icon}</div>"
             f"<div class='tenor-card-label'>{label}</div>"
             f"<div class='tenor-card-value'>{value}</div>"
+            f"{tenor_trend.change_line_html(changes.get(tenor))}"
             f"</div>"
         )
     tenor_cards_html += "</div>"
@@ -383,12 +430,9 @@ def render_home_page():
         unsafe_allow_html=True,
     )
 
-
     # Load data from database
     db_adapter = container.get(HistoricalDataStore)
-    data_df, last_update = _cached_latest_data(
-        db_adapter, type(db_adapter).__name__
-    )
+    data_df, last_update = _cached_latest_data(db_adapter, type(db_adapter).__name__)
     StateManager.set("df_data", data_df)
     last_update_date, last_update_time = (
         last_update if last_update else ("البيانات الأولية", None)
@@ -482,7 +526,12 @@ def render_home_page():
     # Display auction results
     # الآجال بتتحدد من البيانات نفسها، فأي أجل جديد بينزل بيظهر تلقائيًا
     _thu, _sun = auction_day_groups(active_tenors(data_df))
+    _hist = (
+        _cached_all_history(db_adapter, type(db_adapter).__name__)
+        if (_thu or _sun)
+        else None
+    )
     if _thu:
-        display_auction_results("عطاء الخميس", group_label(_thu), data_df, _thu)
+        display_auction_results("عطاء الخميس", group_label(_thu), data_df, _thu, _hist)
     if _sun:
-        display_auction_results("عطاء الأحد", group_label(_sun), data_df, _sun)
+        display_auction_results("عطاء الأحد", group_label(_sun), data_df, _sun, _hist)

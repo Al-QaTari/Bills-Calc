@@ -99,10 +99,22 @@
 
 /* --- رسائل الحالة والمعادلات --- */
 
-.auction-title-span {
-    background: linear-gradient(135deg, #dbeafe 0%, #ede9fe 50%, #fce7f3 100%);
+.auction-day-heading {
     color: #0f172a;
+    animation: none;
+    text-shadow: none;
 }
+.auction-day-text { /* الوضع الفاتح: نص عادي بدون لمعان */
+    background: none;
+    -webkit-text-fill-color: #0f172a;
+    text-fill-color: #0f172a;
+    animation: none;
+}
+.auction-tenor-pill { background: rgba(15, 23, 42, 0.05); border-color: #cbd5e1; }
+.auction-tenor-pill--yellow { border-color: #b45309; color: #92400e; }
+.auction-tenor-pill--blue { border-color: #2563eb; color: #1d4ed8; }
+.auction-tenor-pill--purple { border-color: #7c3aed; color: #6d28d9; }
+.auction-tenor-pill--white { border-color: #475569; color: #334155; }
 
 /* --- أزرار --- */
 .stButton > button { color: #ffffff !important; }
