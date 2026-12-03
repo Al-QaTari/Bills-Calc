@@ -158,7 +158,11 @@ def test_failed_update_toast_hides_traceback_but_logs_it(caplog):
 
     with caplog.at_level("ERROR"):
         _, text = home_page._update_result_message(
-            {"status": "failed", "stderr": "Traceback (most recent call last): boom", "returncode": 1}
+            {
+                "status": "failed",
+                "stderr": "Traceback (most recent call last): boom",
+                "returncode": 1,
+            }
         )
     assert "Traceback" not in text and "boom" not in text
     assert "boom" in caplog.text
