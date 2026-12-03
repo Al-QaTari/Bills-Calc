@@ -120,7 +120,11 @@ def _worker(
             except Exception:  # noqa: BLE001
                 pass
         _finish(
-            status="failed", returncode=None, stdout="", stderr=str(exc), result="failed"
+            status="failed",
+            returncode=None,
+            stdout="",
+            stderr=str(exc),
+            result="failed",
         )
 
 
