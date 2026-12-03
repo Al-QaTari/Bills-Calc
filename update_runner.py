@@ -36,7 +36,18 @@ _state: dict = {
     "stdout": "",
     "stderr": "",
     "run_id": 0,
+    "result": None,  # new_data | no_new_data | failed (من سطر BC_RESULT في آخر الـ stdout) أو None
 }
+
+
+def parse_result(stdout: Optional[str]) -> Optional[str]:
+    """آخر سطر "BC_RESULT: x" من خرج update_data.py (أو None لو مش موجود/قيمة غريبة)."""
+    found = None
+    for line in (stdout or "").splitlines():
+        line = line.strip()
+        if line.startswith("BC_RESULT:"):
+            found = line.split(":", 1)[1].strip()
+    return found if found in ("new_data", "no_new_data", "failed") else None
 
 
 def _tail(text: Optional[str]) -> str:
@@ -90,6 +101,7 @@ def _worker(
                 returncode=None,
                 stdout=_tail(out),
                 stderr=_tail(err),
+                result="failed",
             )
             return
         _finish(
@@ -97,6 +109,7 @@ def _worker(
             returncode=proc.returncode,
             stdout=_tail(out),
             stderr=_tail(err),
+            result=parse_result(out) if proc.returncode == 0 else "failed",
         )
     except (
         Exception
@@ -106,7 +119,9 @@ def _worker(
                 proc.kill()
             except Exception:  # noqa: BLE001
                 pass
-        _finish(status="failed", returncode=None, stdout="", stderr=str(exc))
+        _finish(
+            status="failed", returncode=None, stdout="", stderr=str(exc), result="failed"
+        )
 
 
 def start(
@@ -130,6 +145,7 @@ def start(
             returncode=None,
             stdout="",
             stderr="",
+            result=None,
             run_id=_state["run_id"] + 1,
         )
     cmd = [sys.executable, script or str(_BASE_DIR / "update_data.py")]
@@ -154,4 +170,5 @@ def _reset_for_tests() -> None:
             stdout="",
             stderr="",
             run_id=0,
+            result=None,
         )

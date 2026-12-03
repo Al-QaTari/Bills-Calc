@@ -455,7 +455,12 @@ class SecretAdminPanel:
 
         state = update_runner.get_state()
         running = state["status"] == "running"
-        if st.button("🚀 تشغيل التحديث", type="primary", width="stretch"):
+        if st.button(
+            "🚀 تشغيل التحديث",
+            type="primary",
+            width="stretch",
+            key="admin_update_run",
+        ):
             # بيشتغل في الخلفية: الواجهة مبتقفش وأي زرار تاني يفضل شغال
             update_runner.start(force_refresh=True, kind="full")
             st.rerun()

@@ -128,15 +128,15 @@ def main():
     except Exception as e:
         logging.error(f"Error loading CSS files: {str(e)}")
 
-    # Load historical data
+    # Render Home Page (العنوان بيتعرض أول حاجة، قبل أي قراءة تقيلة من القاعدة)
+    render_home_page()
+
+    # Load historical data (للأقسام اللي تحت بس: الصفحة الرئيسية مش بتستخدمها)
     try:
         load_historical_data()
     except Exception as e:
         logging.error(f"Error loading historical data: {str(e)}")
         st.error("حدث خطأ في تحميل البيانات التاريخية")
-
-    # Render Home Page
-    render_home_page()
     render_section_divider()
 
     # Render Primary Yield Calculator

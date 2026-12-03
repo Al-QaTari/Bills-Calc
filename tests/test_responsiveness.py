@@ -101,42 +101,33 @@ def test_startup_sleep_and_old_db_message_removed():
     assert "db_message_shown" not in src
 
 
-def _run_indicator(monkeypatch, db_name, connected, postgres_uri):
+def _status(monkeypatch, db_name, connected, postgres_uri):
     import ui.home_page as hp
 
-    out = []
     monkeypatch.setattr(hp, "get_db_manager", lambda: (object(), db_name))
     monkeypatch.setattr(hp, "_db_is_connected", lambda m, n: connected)
     if postgres_uri:
         monkeypatch.setenv("POSTGRES_URI", "postgresql://x")
     else:
         monkeypatch.delenv("POSTGRES_URI", raising=False)
-    monkeypatch.setattr(
-        hp.st, "markdown", lambda html, **kw: out.append(html), raising=True
-    )
-    hp.render_db_indicator()
-    return out
+    return hp.db_status()
 
 
-def test_db_indicator_states(monkeypatch):
-    ok = _run_indicator(monkeypatch, "PostgreSQL", True, True)
-    assert len(ok) == 1 and "db-ok" in ok[0] and "PostgreSQL" in ok[0]
-    ok_sqlite = _run_indicator(monkeypatch, "SQLite", True, False)
-    assert "db-ok" in ok_sqlite[0] and "SQLite" in ok_sqlite[0]
-    warn = _run_indicator(monkeypatch, "SQLite", True, True)
-    assert "db-warn" in warn[0] and "SQLite" in warn[0]
-    bad = _run_indicator(monkeypatch, "PostgreSQL", False, True)
-    assert "db-bad" in bad[0]
+def test_db_status_states(monkeypatch):
+    assert _status(monkeypatch, "PostgreSQL", True, True) == ("ok", "PostgreSQL")
+    assert _status(monkeypatch, "SQLite", True, False) == ("ok", "SQLite")
+    assert _status(monkeypatch, "SQLite", True, True) == ("fallback", "SQLite")
+    assert _status(monkeypatch, "PostgreSQL", False, True)[0] == "bad"
 
 
-def test_db_indicator_never_breaks_page(monkeypatch):
+def test_db_status_never_breaks_page(monkeypatch):
     import ui.home_page as hp
 
     def boom():
         raise RuntimeError("no db")
 
     monkeypatch.setattr(hp, "get_db_manager", boom)
-    hp.render_db_indicator()  # لازم ما يرميش خطأ
+    assert hp.db_status()[0] == "unknown"  # لازم ما يرميش خطأ
 
 
 def test_db_ping_real_sqlite(tmp_path):
@@ -155,19 +146,3 @@ def test_db_ping_real_sqlite(tmp_path):
                 raise OSError("down")
 
     assert hp._db_is_connected.__wrapped__(Bad(), "x") is False
-
-
-def test_db_indicator_css_is_centered_and_not_clickable():
-    css = _css()
-    assert ".db-indicator" in css
-    box = css[css.index('[data-testid="stElementContainer"]:has(.db-indicator)') :]
-    box = box[: box.index(".db-indicator .db-dot")]
-    for needle in ["justify-content: center", "pointer-events: none"]:
-        assert needle in box
-    # مفيش تموضع مطلق: المؤشر عنصر عادي له مسافة حقيقية فوقه وتحته
-    assert "position: absolute" not in box
-
-
-def test_db_indicator_placed_after_quick_update_button():
-    src = (_root() / "ui" / "home_page.py").read_text(encoding="utf-8")
-    assert src.index("update_button_real") < src.index("    render_db_indicator()")
