@@ -24,11 +24,22 @@ jobs:
     outputs:
       run: ${{ steps.check.outputs.run }}
     steps:
-      - name: Check out the gate script only
+      - name: Check out the gate scripts only
         uses: actions/checkout@v4
         with:
-          sparse-checkout: scripts/gate_check.py
+          sparse-checkout: |
+            scripts/gate_check.py
+            scripts/heartbeat.py
+            scripts/telegram_health.py
           sparse-checkout-cone-mode: false
+
+      # إعدادات التنبيه بتتطبع في كل تشغيلة. لو حد قفل التنبيهات أو رفع الحد
+      # لقيمة مفيش تغيير بيعديها، ده بيبان في الملخص بدل ما يفضل صامت.
+      - name: Report the alerting configuration
+        env:
+          ALERTS_ENABLED: ${{ secrets.ALERTS_ENABLED }}
+          ALERTS_THRESHOLD: ${{ secrets.ALERTS_THRESHOLD }}
+        run: python3 scripts/telegram_health.py --config-only
 
       # البوابة بتسأل عن البيانات مش عن الساعة: آخر جلسة محفوظة مقابل آخر مزاد
       # معروف. أي شك (قاعدة واقعة، استعلام بطيء، نتيجة فاضية) = نسحب.
@@ -41,6 +52,16 @@ jobs:
         run: |
           python3 -m pip install --quiet "psycopg2-binary==2.9.9" || echo "psycopg2 install failed; the gate will fail open"
           python3 scripts/gate_check.py
+
+      # مفتاح الموت: بينج خارجي (healthchecks.io أو أي رابط) بيتضرب مرة في كل
+      # تشغيلة. لو جيت هب أسقط التشغيلات كلها، غياب النجمة هو الإنذار نفسه —
+      # وده الحاجة الوحيدة اللي بتشتغل وإحنا مش شغالين.
+      - name: Dead-man ping
+        if: always()
+        env:
+          DEADMAN_URL: ${{ secrets.DEADMAN_URL }}
+          JOB_STATUS: ${{ job.status }}
+        run: python3 scripts/heartbeat.py
 
   alerts:
     # لو البوابة قالت "البيانات محدّثة" التشغيلة بتاعت السحب مش هتشتغل، وبالتالي
@@ -73,6 +94,14 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
+      - name: Validate Telegram credentials
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          ALERTS_ENABLED: ${{ secrets.ALERTS_ENABLED }}
+          ALERTS_THRESHOLD: ${{ secrets.ALERTS_THRESHOLD }}
+        run: python scripts/telegram_health.py
+
       - name: Re-check unsent alerts (no scrape)
         env:
           POSTGRES_URI: ${{ secrets.POSTGRES_URI }}
@@ -84,6 +113,9 @@ jobs:
 
   scrape:
     needs: gate
+    # من غير الرقم ده جيت هب بيسيب التشغيلة 6 ساعات (الافتراضي 360 دقيقة)، ولو
+    # المتصفح علّق بتمسك مجموعة data-commit وتقفل اللي بعدها.
+    timeout-minutes: 20
     # fail-open: لو البوابة نفسها وقعت أو ماكتبتش نتيجة، بنسحب. السحب آمن ومكرر الحماية،
     # لكن التخطي الغلط = مزاد ضايع في صمت.
     if: ${{ !cancelled() && needs.gate.outputs.run != 'false' }}
@@ -156,6 +188,16 @@ jobs:
         # النافذة جابت صفحة قديمة قبل نزول العطاء، التشغيلات اللي بعدها كانت هتاخد نفس القديم من الكاش.
         run: python update_data.py --force-refresh
 
+      # بعد السحب مش قبله: توكن تليجرام بايظ مايصحّش يمنع جمع البيانات.
+      # ولو التوكن مرفوض، التشغيلة تبقى حمرا وجيت هب يبلّغ — بدل إعادة محاولة صامتة.
+      - name: Validate Telegram credentials
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          ALERTS_ENABLED: ${{ secrets.ALERTS_ENABLED }}
+          ALERTS_THRESHOLD: ${{ secrets.ALERTS_THRESHOLD }}
+        run: python scripts/telegram_health.py
+
       # لو سكريبت التحديث نفسه وقع قبل ما يبعت تنبيه (مثلًا crash)، بنبعت رسالة تليجرام واحدة ثابتة.
       # بتتخطى لو الفشل في خطوة التحديث نفسها لأن السكريبت بيبعت تنبيهه بنفسه.
       - name: Telegram alert if the job failed outside the update script
@@ -180,9 +222,15 @@ jobs:
       - name: Wait for file lock to release
         run: sleep 5s
 
+      # رسالة الكوميت بتقول أنهي جلسة اتكتبت فعلاً، بدل رسالة عامة.
+      - name: Read the stored session for the commit message
+        id: session
+        continue-on-error: true
+        run: echo "date=$(python scripts/latest_session.py 2>/dev/null || echo unknown)" >> "$GITHUB_OUTPUT"
+
       - name: Commit and push if data changed
         uses: stefanzweifel/git-auto-commit-action@v5
         with:
-          commit_message: "Update CBE historical data [BOT]"
+          commit_message: "Update CBE historical data [BOT] - session ${{ steps.session.outputs.date }}"
           # هذا النمط يضمن أن الـ commit يحدث فقط إذا تغير ملف قاعدة البيانات
           file_pattern: data/cbe_historical_data.db
