@@ -451,7 +451,6 @@ class SecretAdminPanel:
                     notify("error", f"❌ مابعتتش: {detail}")
 
         st.markdown("### 🚀 التحديث الشامل")
-        st.info("تشغيل اسكريبت التحديث لجلب أحدث البيانات")
 
         state = update_runner.get_state()
         running = state["status"] == "running"

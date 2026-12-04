@@ -315,7 +315,7 @@ _AUTO_DISMISS_JS = """
     }
   }).observe(document.body, { childList: true, subtree: true });
 
-  // دايرة فورية على أي زرار بيتداس: بتظهر لحظة الضغط (قبل ما السيرفر يرد)
+  // دايرة فورية على زرار التحديث السريع والشامل بس: بتظهر لحظة الضغط (قبل ما السيرفر يرد)
   // عشان الضغطة تبان إنها اتسجلت من أول مرة، فمفيش داعي لدوسة تانية.
   (function () {
     var stl = document.createElement('style');
@@ -327,7 +327,10 @@ _AUTO_DISMISS_JS = """
       "@keyframes bcPressSpin{to{transform:rotate(360deg)}}";
     document.head.appendChild(stl);
     document.addEventListener('pointerdown', function (e) {
-      var b = e.target && e.target.closest ? e.target.closest('button') : null;
+      // الدايرة بتظهر على زرار التحديث السريع وزرار التحديث الشامل بس، ومفيش زرار تاني
+      var b = e.target && e.target.closest
+        ? e.target.closest('.st-key-update_button_real button, .st-key-admin_update_run button')
+        : null;
       if (!b || b.disabled) { return; }
       b.classList.add('bc-pressed');
       setTimeout(function () { b.classList.remove('bc-pressed'); }, 8000);

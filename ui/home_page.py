@@ -521,10 +521,14 @@ def render_home_page():
         unsafe_allow_html=True,
     )
 
-    render_update_status()
-    # بعد render_update_status عشان نتيجة التحديث اللي لسه خالصة تلوّن الزر في نفس الدورة
-    if not update_runner.is_running():
-        render_button_result(st.session_state.get("update_label"))
+    # كل عناصر حالة التحديث (الدايرة، المتابعة، لون الاسم، الرسالة) جوه حاوية ثابتة ومخفية:
+    # لو ظهرت أو اختفت عناصر منفردة هنا وقت التحديث، كل اللي تحتها بيتزحزح خانة وStreamlit
+    # بيمسحه ويرسمه تاني، فالصفحة والزرار كانوا بيتحركوا لفوق وتحت.
+    with st.container(key="update_status_slot"):
+        render_update_status()
+        # بعد render_update_status عشان نتيجة التحديث اللي لسه خالصة تلوّن الزر في نفس الدورة
+        if not update_runner.is_running():
+            render_button_result(st.session_state.get("update_label"))
 
     # Display auction results
     # الآجال بتتحدد من البيانات نفسها، فأي أجل جديد بينزل بيظهر تلقائيًا

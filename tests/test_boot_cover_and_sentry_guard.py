@@ -55,3 +55,18 @@ def test_alert_summary_line_reports_each_outcome(monkeypatch):
 def test_alert_summary_is_printed_to_stdout():
     src = open("update_data.py", encoding="utf-8").read()
     assert 'print(f"📬 التنبيهات: {ALERT_SUMMARY}")' in src
+
+
+def test_press_spinner_only_on_the_two_update_buttons():
+    src = (ROOT / "utils.py").read_text(encoding="utf-8")
+    assert ".st-key-update_button_real button, .st-key-admin_update_run button" in src
+    assert "e.target.closest('button')" not in src.split("bcPressSpin")[1][:900]
+
+
+def test_update_status_lives_in_a_fixed_hidden_slot_and_banner_is_gone():
+    home = (ROOT / "ui" / "home_page.py").read_text(encoding="utf-8")
+    css = (ROOT / "css" / "polish.css").read_text(encoding="utf-8")
+    admin = (ROOT / "secret_admin_panel.py").read_text(encoding="utf-8")
+    assert 'st.container(key="update_status_slot")' in home
+    assert ".st-key-update_status_slot" in css
+    assert "تشغيل اسكريبت التحديث لجلب أحدث البيانات" not in admin
