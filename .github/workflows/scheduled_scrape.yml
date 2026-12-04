@@ -5,47 +5,88 @@ on:
   workflow_dispatch:
 
   # جدولة التشغيل التلقائي
+  # من مارس 2026 جيت هب بيدعم حقل timezone جوه الـ schedule، فبنكتب الساعات
+  # بتوقيت القاهرة مباشرة والتوقيت الصيفي بيتظبط لوحده (مفيش حسابات UTC).
   schedule:
-    # GitHub بيشغّل الـ cron بتوقيت UTC ثابت، ومصر بتتغير بين UTC+2 (شتاءً) و UTC+3 (صيفًا).
-    # عشان كده الجدولة واسعة (تغطي الحالتين) وخطوة "gate" تحت بتقارن بالساعة الفعلية
-    # بتوقيت القاهرة (بتتظبط لوحدها مع الـ DST) وتكمّل بس جوه النافذة المطلوبة.
+    # نافذة العطاء: يومي الأحد والخميس، كل ساعة من 4 عصراً لحد 11 مساءً بتوقيت القاهرة
+    - cron: '0 16-23 * * 0,4'
+      timezone: 'Africa/Cairo'
 
-    # يومي الأحد والخميس (بتوقيت UTC)، كل ساعة من 4 عصراً بتوقيت القاهرة، وآخر تشغيل 11 مساءً شتاءً / 12 منتصف الليل صيفًا
-    - cron: '0 13-21 * * 0,4'
-
-    # مرة واحدة يومياً الساعة 8 صباحاً بتوقيت القاهرة كفحص احتياطي
-    # (5 UTC شتاءً / 6 UTC صيفًا؛ الـ gate بيسيب واحدة بس منهم)
-    - cron: '0 5,6 * * *'
+    # استدراك يومي: جيت هب بيسقط تشغيلات وبيأخرها ساعات، فالخانات دي بتلتقط
+    # أي مزاد فات في الليل. البوابة بتتأكد من البيانات، فالخانة اللي ملهاش لازمة بتخرج في ثواني.
+    - cron: '0 8,10,12 * * *'
+      timezone: 'Africa/Cairo'
 
 jobs:
   gate:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       run: ${{ steps.check.outputs.run }}
     steps:
-      - name: Check Cairo local time (DST-aware)
+      - name: Check out the gate script only
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts/gate_check.py
+          sparse-checkout-cone-mode: false
+
+      # البوابة بتسأل عن البيانات مش عن الساعة: آخر جلسة محفوظة مقابل آخر مزاد
+      # معروف. أي شك (قاعدة واقعة، استعلام بطيء، نتيجة فاضية) = نسحب.
+      - name: Decide from data state, not the clock
         id: check
         env:
           EVENT: ${{ github.event_name }}
-          CRON: ${{ github.event.schedule }}
+          POSTGRES_URI: ${{ secrets.POSTGRES_URI }}
+          GATE_DB_TIMEOUT: '10'
         run: |
-          HOUR=$(TZ=Africa/Cairo date +%-H)
-          echo "Cairo hour now: $HOUR (offset $(TZ=Africa/Cairo date +%z))"
-          RUN=false
-          if [ "$EVENT" != "schedule" ]; then
-            RUN=true
-          elif [ "$CRON" = "0 5,6 * * *" ]; then
-            # الفحص الاحتياطي: الساعة 8 صباحاً بتوقيت القاهرة بالظبط
-            [ "$HOUR" -eq 8 ] && RUN=true
-          else
-            # نافذة العطاء: من 16:00 لحد 24:00 بتوقيت القاهرة
-            if [ "$HOUR" -ge 16 ] || [ "$HOUR" -eq 0 ]; then RUN=true; fi
-          fi
-          echo "run=$RUN" >> "$GITHUB_OUTPUT"
+          python3 -m pip install --quiet "psycopg2-binary==2.9.9" || echo "psycopg2 install failed; the gate will fail open"
+          python3 scripts/gate_check.py
+
+  alerts:
+    # لو البوابة قالت "البيانات محدّثة" التشغيلة بتاعت السحب مش هتشتغل، وبالتالي
+    # تنبيه تليجرام فشل إرساله في التشغيلة اللي كتبت البيانات هيفضل معلّق للأبد.
+    # الوظيفة دي بتعيد فحص التنبيهات على البيانات المحفوظة من غير أي سحب.
+    needs: gate
+    if: ${{ !cancelled() && needs.gate.outputs.run == 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency: { group: data-commit, cancel-in-progress: false }
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Cache pip
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: pip-${{ hashFiles('requirements.txt') }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Re-check unsent alerts (no scrape)
+        env:
+          POSTGRES_URI: ${{ secrets.POSTGRES_URI }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          ALERTS_ENABLED: ${{ secrets.ALERTS_ENABLED }}
+          ALERTS_THRESHOLD: ${{ secrets.ALERTS_THRESHOLD || '0.5' }}
+        run: python scripts/alert_retry.py
 
   scrape:
     needs: gate
-    if: needs.gate.outputs.run == 'true'
+    # fail-open: لو البوابة نفسها وقعت أو ماكتبتش نتيجة، بنسحب. السحب آمن ومكرر الحماية،
+    # لكن التخطي الغلط = مزاد ضايع في صمت.
+    if: ${{ !cancelled() && needs.gate.outputs.run != 'false' }}
     runs-on: ubuntu-latest
     # نفس المجموعة للاتنين: بيكتبوا نفس ملف data/cbe_historical_data.db. بنستنى اللي شغال ومنلغيهوش
     concurrency: { group: data-commit, cancel-in-progress: false }
@@ -56,6 +97,19 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+
+      # كاش للحزم والمتصفح: السحب الحقيقي كان 92 ثانية، معظمها تثبيت الحزم والمتصفح
+      - name: Cache pip
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: pip-${{ hashFiles('requirements.txt') }}
+
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: pw-${{ hashFiles('requirements.txt') }}
 
       - name: Set up Python
         uses: actions/setup-python@v5
