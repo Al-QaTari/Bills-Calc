@@ -53,24 +53,35 @@ def update_data_async(
 
 
 def _update_result_message(state: dict) -> tuple:
-    """(level, text) لرسالة نتيجة التحديث حسب حالة update_runner."""
+    """(level, text) لرسالة نتيجة التحديث حسب حالة update_runner.
+
+    النص بيوصف اللي حصل فعلًا، مش إن التشغيل نجح وخلاص: السكريبت بيسيب سطر
+    "BC_RESULT: ..." في آخر الـ stdout وupdate_runner بيحوله لـ state["result"]،
+    فلما مفيش عطاء جديد الرسالة لازم تقول كده بدل "تم جلب أحدث البيانات".
+    """
     full = state.get("kind") == "full"
     status = state.get("status")
-    if status == "success" and state.get("result") == "failed":
+    result = state.get("result")
+    kind_label = "الشامل" if full else "السريع"
+    if status == "success" and result == "failed":
         return (
             "error",
             "❌ التحديث ما اكتملش - السكريبت خلص بس من غير ما يحفظ بيانات (شوف السجل في لوحة الأدمن)",
         )
     if status == "success":
-        if full:
+        if result == "new_data":
             return (
                 "success",
-                "✅ تم التحديث الشامل بنجاح - تم جلب أحدث البيانات من موقع البنك المركزي",
+                f"✅ تم التحديث {kind_label} بنجاح - فيه عطاء جديد اتجلب من موقع البنك المركزي",
             )
-        return (
-            "success",
-            "✅ تم التحديث السريع بنجاح - البيانات محدثة من موقع البنك المركزي",
-        )
+        if result == "no_new_data":
+            return (
+                "success",
+                f"✅ التحديث {kind_label} خلص - مفيش عطاء جديد على موقع البنك المركزي، "
+                "وآخر عطاء في القاعدة هو الأحدث",
+            )
+        # التشغيل نجح من غير سطر BC_RESULT (خرج مقطوع أو نسخة قديمة من السكريبت): منأكدش حاجة.
+        return ("success", f"✅ التحديث {kind_label} خلص بنجاح")
     if status == "timeout":
         return (
             "error",

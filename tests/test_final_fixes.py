@@ -139,8 +139,26 @@ def test_home_update_data_async_uses_runner(monkeypatch):
 @pytest.mark.parametrize(
     "state,level,needle",
     [
-        ({"status": "success", "kind": "quick"}, "success", "التحديث السريع بنجاح"),
-        ({"status": "success", "kind": "full"}, "success", "التحديث الشامل بنجاح"),
+        (
+            {"status": "success", "kind": "quick", "result": "new_data"},
+            "success",
+            "التحديث السريع بنجاح",
+        ),
+        (
+            {"status": "success", "kind": "full", "result": "new_data"},
+            "success",
+            "التحديث الشامل بنجاح",
+        ),
+        (
+            {"status": "success", "kind": "quick", "result": "no_new_data"},
+            "success",
+            "مفيش عطاء جديد",
+        ),
+        (
+            {"status": "success", "kind": "full", "result": "no_new_data"},
+            "success",
+            "مفيش عطاء جديد",
+        ),
         ({"status": "timeout", "kind": "quick"}, "error", "انتهت مهلة"),
         ({"status": "failed", "stderr": "x1"}, "error", "فشل التحديث"),
         ({"status": "failed", "stderr": ""}, "error", "فشل التحديث"),
