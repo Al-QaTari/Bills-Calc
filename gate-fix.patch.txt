@@ -1,0 +1,1186 @@
+﻿diff --git a/.github/workflows/scheduled_scrape.yml b/.github/workflows/scheduled_scrape.yml
+index e6b1d9d..ae5e555 100644
+--- a/.github/workflows/scheduled_scrape.yml
++++ b/.github/workflows/scheduled_scrape.yml
+@@ -5,47 +5,88 @@ on:
+   workflow_dispatch:
+ 
+   # جدولة التشغيل التلقائي
++  # من مارس 2026 جيت هب بيدعم حقل timezone جوه الـ schedule، فبنكتب الساعات
++  # بتوقيت القاهرة مباشرة والتوقيت الصيفي بيتظبط لوحده (مفيش حسابات UTC).
+   schedule:
+-    # GitHub بيشغّل الـ cron بتوقيت UTC ثابت، ومصر بتتغير بين UTC+2 (شتاءً) و UTC+3 (صيفًا).
+-    # عشان كده الجدولة واسعة (تغطي الحالتين) وخطوة "gate" تحت بتقارن بالساعة الفعلية
+-    # بتوقيت القاهرة (بتتظبط لوحدها مع الـ DST) وتكمّل بس جوه النافذة المطلوبة.
++    # نافذة العطاء: يومي الأحد والخميس، كل ساعة من 4 عصراً لحد 11 مساءً بتوقيت القاهرة
++    - cron: '0 16-23 * * 0,4'
++      timezone: 'Africa/Cairo'
+ 
+-    # يومي الأحد والخميس (بتوقيت UTC)، كل ساعة من 4 عصراً بتوقيت القاهرة، وآخر تشغيل 11 مساءً شتاءً / 12 منتصف الليل صيفًا
+-    - cron: '0 13-21 * * 0,4'
+-
+-    # مرة واحدة يومياً الساعة 8 صباحاً بتوقيت القاهرة كفحص احتياطي
+-    # (5 UTC شتاءً / 6 UTC صيفًا؛ الـ gate بيسيب واحدة بس منهم)
+-    - cron: '0 5,6 * * *'
++    # استدراك يومي: جيت هب بيسقط تشغيلات وبيأخرها ساعات، فالخانات دي بتلتقط
++    # أي مزاد فات في الليل. البوابة بتتأكد من البيانات، فالخانة اللي ملهاش لازمة بتخرج في ثواني.
++    - cron: '0 8,10,12 * * *'
++      timezone: 'Africa/Cairo'
+ 
+ jobs:
+   gate:
+     runs-on: ubuntu-latest
++    timeout-minutes: 5
+     outputs:
+       run: ${{ steps.check.outputs.run }}
+     steps:
+-      - name: Check Cairo local time (DST-aware)
++      - name: Check out the gate script only
++        uses: actions/checkout@v4
++        with:
++          sparse-checkout: scripts/gate_check.py
++          sparse-checkout-cone-mode: false
++
++      # البوابة بتسأل عن البيانات مش عن الساعة: آخر جلسة محفوظة مقابل آخر مزاد
++      # معروف. أي شك (قاعدة واقعة، استعلام بطيء، نتيجة فاضية) = نسحب.
++      - name: Decide from data state, not the clock
+         id: check
+         env:
+           EVENT: ${{ github.event_name }}
+-          CRON: ${{ github.event.schedule }}
++          POSTGRES_URI: ${{ secrets.POSTGRES_URI }}
++          GATE_DB_TIMEOUT: '10'
+         run: |
+-          HOUR=$(TZ=Africa/Cairo date +%-H)
+-          echo "Cairo hour now: $HOUR (offset $(TZ=Africa/Cairo date +%z))"
+-          RUN=false
+-          if [ "$EVENT" != "schedule" ]; then
+-            RUN=true
+-          elif [ "$CRON" = "0 5,6 * * *" ]; then
+-            # الفحص الاحتياطي: الساعة 8 صباحاً بتوقيت القاهرة بالظبط
+-            [ "$HOUR" -eq 8 ] && RUN=true
+-          else
+-            # نافذة العطاء: من 16:00 لحد 24:00 بتوقيت القاهرة
+-            if [ "$HOUR" -ge 16 ] || [ "$HOUR" -eq 0 ]; then RUN=true; fi
+-          fi
+-          echo "run=$RUN" >> "$GITHUB_OUTPUT"
++          python3 -m pip install --quiet "psycopg2-binary==2.9.9" || echo "psycopg2 install failed; the gate will fail open"
++          python3 scripts/gate_check.py
++
++  alerts:
++    # لو البوابة قالت "البيانات محدّثة" التشغيلة بتاعت السحب مش هتشتغل، وبالتالي
++    # تنبيه تليجرام فشل إرساله في التشغيلة اللي كتبت البيانات هيفضل معلّق للأبد.
++    # الوظيفة دي بتعيد فحص التنبيهات على البيانات المحفوظة من غير أي سحب.
++    needs: gate
++    if: ${{ !cancelled() && needs.gate.outputs.run == 'false' }}
++    runs-on: ubuntu-latest
++    timeout-minutes: 10
++    concurrency: { group: data-commit, cancel-in-progress: false }
++    permissions:
++      contents: read
++    steps:
++      - name: Check out repository
++        uses: actions/checkout@v4
++
++      - name: Cache pip
++        uses: actions/cache@v4
++        with:
++          path: ~/.cache/pip
++          key: pip-${{ hashFiles('requirements.txt') }}
++
++      - name: Set up Python
++        uses: actions/setup-python@v5
++        with:
++          python-version: '3.11'
++
++      - name: Install dependencies
++        run: |
++          python -m pip install --upgrade pip
++          pip install -r requirements.txt
++
++      - name: Re-check unsent alerts (no scrape)
++        env:
++          POSTGRES_URI: ${{ secrets.POSTGRES_URI }}
++          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
++          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
++          ALERTS_ENABLED: ${{ secrets.ALERTS_ENABLED }}
++          ALERTS_THRESHOLD: ${{ secrets.ALERTS_THRESHOLD || '0.5' }}
++        run: python scripts/alert_retry.py
+ 
+   scrape:
+     needs: gate
+-    if: needs.gate.outputs.run == 'true'
++    # fail-open: لو البوابة نفسها وقعت أو ماكتبتش نتيجة، بنسحب. السحب آمن ومكرر الحماية،
++    # لكن التخطي الغلط = مزاد ضايع في صمت.
++    if: ${{ !cancelled() && needs.gate.outputs.run != 'false' }}
+     runs-on: ubuntu-latest
+     # نفس المجموعة للاتنين: بيكتبوا نفس ملف data/cbe_historical_data.db. بنستنى اللي شغال ومنلغيهوش
+     concurrency: { group: data-commit, cancel-in-progress: false }
+@@ -57,6 +98,19 @@ jobs:
+       - name: Check out repository
+         uses: actions/checkout@v4
+ 
++      # كاش للحزم والمتصفح: السحب الحقيقي كان 92 ثانية، معظمها تثبيت الحزم والمتصفح
++      - name: Cache pip
++        uses: actions/cache@v4
++        with:
++          path: ~/.cache/pip
++          key: pip-${{ hashFiles('requirements.txt') }}
++
++      - name: Cache Playwright browsers
++        uses: actions/cache@v4
++        with:
++          path: ~/.cache/ms-playwright
++          key: pw-${{ hashFiles('requirements.txt') }}
++
+       - name: Set up Python
+         uses: actions/setup-python@v5
+         with:
+diff --git a/scripts/alert_retry.py b/scripts/alert_retry.py
+new file mode 100644
+index 0000000..89dfe42
+--- /dev/null
++++ b/scripts/alert_retry.py
+@@ -0,0 +1,52 @@
++"""Re-check unsent Telegram alerts without scraping.
++
++The data-state gate skips the scrape job when the stored data already covers
++the latest auction day. That skip must not swallow an alert whose send failed
++on the run that wrote the data. This job re-reads the stored data, recomputes
++the changes and sends only what Telegram has not accepted yet. It never
++scrapes, so it cannot add data or duplicate a row.
++"""
++
++from __future__ import annotations
++
++import os
++import sys
++from pathlib import Path
++
++PROJECT_DIR = Path(__file__).resolve().parents[1]
++if str(PROJECT_DIR) not in sys.path:
++    sys.path.insert(0, str(PROJECT_DIR))
++
++import update_data  # noqa: E402
++
++
++def main(env=None, adapter_factory=None) -> int:
++    env = os.environ if env is None else env
++
++    if env.get("ALERTS_ENABLED", "true").lower() != "true":
++        print("alerts disabled")
++        return 0
++    if not (env.get("POSTGRES_URI") or "").strip():
++        print("no POSTGRES_URI; nothing to check")
++        return 0
++
++    if adapter_factory is None:
++        from postgres_manager import PostgresDBManager
++
++        adapter_factory = PostgresDBManager
++
++    try:
++        adapter = adapter_factory()
++    except Exception as exc:  # noqa: BLE001 - leave the alerts pending, do not crash
++        print(
++            f"could not open the database ({type(exc).__name__}); alerts stay pending"
++        )
++        return 0
++
++    update_data._check_and_send_telegram_alerts_blocking(adapter)
++    print(f"alerts: {update_data.ALERT_SUMMARY}")
++    return 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff --git a/scripts/gate_check.py b/scripts/gate_check.py
+new file mode 100644
+index 0000000..d3f23f4
+--- /dev/null
++++ b/scripts/gate_check.py
+@@ -0,0 +1,242 @@
++"""Data-state gate for scheduled_scrape.yml.
++
++The scheduled workflow used to decide whether to scrape by comparing the Cairo
++clock with a single accepted hour. GitHub's scheduler is neither punctual nor
++reliable, so a delayed run silently skipped and a dropped run meant nothing ran
++at all. This gate asks a different question: is the stored data behind the last
++auction day we know about?
++
++It prints ``run=true`` or ``run=false`` on stdout (redirected into
++``$GITHUB_OUTPUT``) and a human-readable reason into ``$GITHUB_STEP_SUMMARY``.
++
++Every uncertainty resolves to ``run=true``: a scrape is idempotent (the update
++script refuses duplicate sessions and the Telegram alerts are hashed), while a
++wrong skip is silent data loss.
++"""
++
++from __future__ import annotations
++
++import datetime as dt
++import os
++import re
++import sys
++import urllib.request
++from typing import Callable, Optional, Tuple
++from zoneinfo import ZoneInfo
++
++CAIRO = ZoneInfo("Africa/Cairo")
++
++# Sunday and Thursday: the two CBE auction days. Python weekday(): Monday = 0.
++AUCTION_WEEKDAYS = (6, 3)
++
++# A session dated today only counts once the auction window has opened.
++WINDOW_START_HOUR = 16
++
++# A holiday can move an auction by one day. Anything inside this tolerance is
++# treated as "current"; anything outside it is treated as "missing".
++TOLERANCE_DAYS = 1
++
++# One row, indexed by the primary key (tenor, session_date). 279 rows today.
++LATEST_SESSION_SQL = "SELECT max(to_date(session_date, 'DD/MM/YYYY')) FROM cbe_t_bills"
++
++# The same public page the scraper opens, fetched without a browser. The CBE
++# does not always publish on Sunday or Thursday: it has moved an auction before.
++# The calendar rule alone would then answer "nothing due" and stay silent until
++# the next Sunday, so the gate also asks the page itself.
++CBE_URL = "https://www.cbe.org.eg/ar/auctions/egp-t-bills"
++SESSION_LABEL = "تاريخ الجلسة"
++ISSUE_LABEL = "تاريخ الإصدار"
++PROBE_TIMEOUT_S = 10
++# The site's WAF rejects a bare client with "Request Rejected" and a 200, so the
++# probe sends the headers a browser sends. If it is still rejected the probe
++# returns None and the calendar rule decides.
++PROBE_HEADERS = {
++    "User-Agent": (
++        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
++        "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
++    ),
++    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
++    "Accept-Language": "ar,en-US;q=0.9,en;q=0.8",
++    "Accept-Encoding": "identity",
++    "Connection": "close",
++}
++REJECTED_MARKER = "Request Rejected"
++
++# How much markup after the label can still belong to the same table row.
++PROBE_WINDOW = 2000
++
++
++def expected_latest(now: dt.datetime) -> Optional[dt.date]:
++    """The most recent auction day whose result should already be stored."""
++    for back in range(8):
++        day = now.date() - dt.timedelta(days=back)
++        if day.weekday() in AUCTION_WEEKDAYS:
++            if back == 0 and now.hour < WINDOW_START_HOUR:
++                continue
++            return day
++    return None
++
++
++def decide(
++    now: dt.datetime,
++    stored: Optional[dt.date],
++    expected: Optional[dt.date] = None,
++) -> Tuple[bool, str]:
++    """Return (should_scrape, reason). Never raises."""
++    if expected is None:
++        expected = expected_latest(now)
++    if expected is None:
++        return True, "no auction day in the last week; scraping to be safe"
++    if stored is None:
++        return True, "no stored session date; scraping"
++    if stored > expected + dt.timedelta(days=TOLERANCE_DAYS):
++        return True, (
++            f"stored {stored} is ahead of the expected auction day {expected}; "
++            "re-scraping to reconcile"
++        )
++    if stored < expected - dt.timedelta(days=TOLERANCE_DAYS):
++        return (
++            True,
++            f"stored {stored} is behind the expected auction day {expected}; scraping",
++        )
++    return False, f"stored {stored} already covers the expected auction day {expected}"
++
++
++def parse_latest_session_date(html: str) -> Optional[dt.date]:
++    """Newest session date in the page's results table, or None.
++
++    The page carries several dates: the session row, the issue row (a week
++    ahead), maturities. Only the cells that follow the "تاريخ الجلسة" label up
++    to the next label count.
++    """
++    if not html:
++        return None
++    best: Optional[dt.date] = None
++    for match in re.finditer(SESSION_LABEL, html):
++        chunk = html[match.end() : match.end() + PROBE_WINDOW]
++        cut = chunk.find(ISSUE_LABEL)
++        if cut != -1:
++            chunk = chunk[:cut]
++        for day, month, year in re.findall(r"(\d{2})/(\d{2})/(\d{4})", chunk):
++            try:
++                found = dt.date(int(year), int(month), int(day))
++            except ValueError:
++                continue
++            if best is None or found > best:
++                best = found
++    return best
++
++
++def fetch_page(url: str = CBE_URL, timeout_s: int = PROBE_TIMEOUT_S) -> str:
++    """One plain GET of the auction page. No browser, no session, no writes."""
++    request = urllib.request.Request(url, headers=PROBE_HEADERS)
++    with urllib.request.urlopen(request, timeout=timeout_s) as response:
++        status = getattr(response, "status", 200)
++        if status != 200:
++            raise RuntimeError(f"the page answered {status}")
++        body = response.read().decode("utf-8", "replace")
++    if REJECTED_MARKER in body:
++        raise RuntimeError("the site rejected the request")
++    return body
++
++
++def probe_site_latest(fetch: Optional[Callable[[], str]] = None) -> Optional[dt.date]:
++    """The newest session date the site publishes, or None on any failure."""
++    fetch = fetch or fetch_page
++    try:
++        return parse_latest_session_date(fetch())
++    except Exception:  # noqa: BLE001 - the probe never decides by failing
++        return None
++
++
++def read_stored_latest(uri: str, timeout_s: int = 10) -> Optional[dt.date]:
++    """Read the newest session date from Postgres. Raises on any failure."""
++    import psycopg2  # imported here so a missing driver fails open in main()
++
++    conn = psycopg2.connect(uri, connect_timeout=timeout_s)
++    try:
++        conn.autocommit = True
++        with conn.cursor() as cur:
++            cur.execute("SET statement_timeout = %s", (int(timeout_s) * 1000,))
++            cur.execute(LATEST_SESSION_SQL)
++            row = cur.fetchone()
++            return row[0] if row else None
++    finally:
++        conn.close()
++
++
++def emit(
++    run: bool, reason: str, stream=None, summary_path: Optional[str] = None
++) -> None:
++    """Write the machine answer to stdout and the reason to the step summary."""
++    stream = stream if stream is not None else sys.stdout
++    stream.write("run=%s\n" % ("true" if run else "false"))
++    stream.flush()
++    line = "gate: %s -> %s\n" % (reason, "scrape" if run else "skip")
++    if summary_path is None:
++        summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
++    if summary_path:
++        try:
++            with open(summary_path, "a", encoding="utf-8") as handle:
++                handle.write(line)
++        except OSError:
++            pass
++    sys.stderr.write(line)
++
++
++def main(
++    env=None, stream=None, summary_path: Optional[str] = None, probe=None, now=None
++) -> int:
++    env = os.environ if env is None else env
++
++    if env.get("EVENT", "schedule") != "schedule":
++        emit(True, "manual run: always scrape", stream, summary_path)
++        return 0
++
++    uri = (env.get("POSTGRES_URI") or "").strip()
++    if not uri:
++        emit(
++            True,
++            "POSTGRES_URI is not set; cannot read state, scraping",
++            stream,
++            summary_path,
++        )
++        return 0
++
++    try:
++        timeout_s = int(env.get("GATE_DB_TIMEOUT", "10"))
++    except (TypeError, ValueError):
++        timeout_s = 10
++
++    try:
++        stored = read_stored_latest(uri, timeout_s)
++    except Exception as exc:  # noqa: BLE001 - any read failure must fail open
++        emit(
++            True,
++            f"could not read the database ({type(exc).__name__}); scraping",
++            stream,
++            summary_path,
++        )
++        return 0
++
++    now = now or dt.datetime.now(CAIRO)
++    run, reason = decide(now, stored)
++
++    # The calendar can only be wrong in one direction that matters: the CBE
++    # publishes on a day it usually does not, and the gate stays quiet until
++    # the next Sunday. So when the calendar says "nothing due", ask the page.
++    # The probe can only ever add a scrape, never remove one.
++    if not run:
++        site = probe_site_latest(probe)
++        if site is None:
++            reason += " (site probe unavailable; calendar only)"
++        elif site > stored:
++            run = True
++            reason = f"the site publishes {site}, stored is {stored}; scraping"
++
++    emit(run, reason, stream, summary_path)
++    return 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff --git a/tests/test_gate_check.py b/tests/test_gate_check.py
+new file mode 100644
+index 0000000..7c0b8a9
+--- /dev/null
++++ b/tests/test_gate_check.py
+@@ -0,0 +1,457 @@
++"""Tests for the data-state gate and the workflow wiring around it.
++
++The gate answers one question: is the stored data behind the last auction day
++we know about? Every test here either checks that answer or checks that a
++failure of the gate itself still ends in a scrape (fail open).
++"""
++
++from __future__ import annotations
++
++import datetime as dt
++import io
++import sys
++from pathlib import Path
++from zoneinfo import ZoneInfo
++
++import pytest
++import yaml
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
++
++import gate_check  # noqa: E402
++
++CAIRO = ZoneInfo("Africa/Cairo")
++ROOT = Path(__file__).resolve().parents[1]
++
++
++def at(year, month, day, hour, minute=0):
++    return dt.datetime(year, month, day, hour, minute, tzinfo=CAIRO)
++
++
++# ---------------------------------------------------------------- expected day
++
++
++@pytest.mark.parametrize(
++    "now,expected",
++    [
++        # Thursday before the window opens: last Sunday is the newest auction
++        (at(2026, 12, 3, 15, 59), dt.date(2026, 11, 29)),
++        # Thursday at 16:00 exactly: today's auction counts
++        (at(2026, 12, 3, 16, 0), dt.date(2026, 12, 3)),
++        # Thursday late night: still today
++        (at(2026, 12, 3, 23, 59), dt.date(2026, 12, 3)),
++        # Friday morning after a missed Thursday: still Thursday
++        (at(2026, 12, 4, 8, 0), dt.date(2026, 12, 3)),
++        # Friday afternoon
++        (at(2026, 12, 4, 17, 0), dt.date(2026, 12, 3)),
++        # Saturday
++        (at(2026, 12, 5, 12, 0), dt.date(2026, 12, 3)),
++        # Sunday before the window: last Thursday
++        (at(2026, 12, 6, 8, 0), dt.date(2026, 12, 3)),
++        # Sunday after 16:00: today
++        (at(2026, 12, 6, 16, 30), dt.date(2026, 12, 6)),
++        # Monday: Sunday's auction
++        (at(2026, 12, 7, 9, 0), dt.date(2026, 12, 6)),
++        # Monday 00:30, a run that arrived just after midnight
++        (at(2026, 12, 7, 0, 30), dt.date(2026, 12, 6)),
++    ],
++)
++def test_expected_latest(now, expected):
++    assert gate_check.expected_latest(now) == expected
++
++
++def test_expected_latest_always_finds_a_day():
++    for day in range(1, 29):
++        now = at(2027, 2, day, 3, 0)
++        assert gate_check.expected_latest(now) is not None
++
++
++# --------------------------------------------------------------------- decide
++
++
++def test_decide_behind_scrapes():
++    run, why = gate_check.decide(at(2026, 12, 3, 17, 0), dt.date(2026, 11, 29))
++    assert run is True and "behind" in why
++
++
++def test_decide_current_skips():
++    run, why = gate_check.decide(at(2026, 12, 4, 8, 0), dt.date(2026, 12, 3))
++    assert run is False and "covers" in why
++
++
++def test_decide_tolerates_one_day():
++    # A holiday that moved the auction one day back still counts as current
++    run, _ = gate_check.decide(at(2026, 12, 3, 17, 0), dt.date(2026, 12, 2))
++    assert run is False
++
++
++def test_decide_two_days_behind_scrapes():
++    run, _ = gate_check.decide(at(2026, 12, 3, 17, 0), dt.date(2026, 12, 1))
++    assert run is True
++
++
++def test_decide_no_stored_data_scrapes():
++    run, why = gate_check.decide(at(2026, 12, 4, 8, 0), None)
++    assert run is True and "no stored" in why
++
++
++def test_decide_stored_ahead_scrapes():
++    run, why = gate_check.decide(at(2026, 12, 4, 8, 0), dt.date(2026, 12, 20))
++    assert run is True and "ahead" in why
++
++
++def test_decide_ignores_the_clock_beyond_the_window_rule():
++    # Same stored state, wildly different arrival times: same answer
++    stored = dt.date(2026, 11, 29)
++    answers = {
++        gate_check.decide(at(2026, 12, 4, 0, 30), stored)[0],
++        gate_check.decide(at(2026, 12, 4, 7, 48), stored)[0],
++        gate_check.decide(at(2026, 12, 4, 14, 20), stored)[0],
++        gate_check.decide(at(2026, 12, 4, 23, 55), stored)[0],
++    }
++    assert answers == {True}
++
++
++# ---------------------------------------------------------------- fail-open
++
++
++def _run_main(monkeypatch, env, reader):
++    monkeypatch.setattr(gate_check, "read_stored_latest", reader)
++    out = io.StringIO()
++    code = gate_check.main(env=env, stream=out, summary_path="")
++    return code, out.getvalue()
++
++
++@pytest.mark.parametrize(
++    "exc",
++    [
++        OSError("connection refused"),
++        TimeoutError("statement timeout"),
++        RuntimeError("server closed the connection unexpectedly"),
++        ImportError("No module named 'psycopg2'"),
++        ValueError("could not parse date"),
++    ],
++)
++def test_read_failure_always_scrapes(monkeypatch, exc):
++    def boom(uri, timeout_s=10):
++        raise exc
++
++    code, out = _run_main(
++        monkeypatch, {"EVENT": "schedule", "POSTGRES_URI": "postgres://x"}, boom
++    )
++    assert code == 0
++    assert out.strip() == "run=true"
++
++
++def test_empty_table_scrapes(monkeypatch):
++    code, out = _run_main(
++        monkeypatch,
++        {"EVENT": "schedule", "POSTGRES_URI": "postgres://x"},
++        lambda uri, timeout_s=10: None,
++    )
++    assert out.strip() == "run=true"
++
++
++def test_missing_uri_scrapes(monkeypatch):
++    code, out = _run_main(monkeypatch, {"EVENT": "schedule"}, lambda *a, **k: None)
++    assert out.strip() == "run=true"
++
++
++def test_manual_dispatch_always_scrapes(monkeypatch):
++    def never_called(*a, **k):
++        raise AssertionError("manual runs must not touch the database")
++
++    code, out = _run_main(monkeypatch, {"EVENT": "workflow_dispatch"}, never_called)
++    assert out.strip() == "run=true"
++
++
++def test_skip_writes_false(monkeypatch):
++    code, out = _run_main(
++        monkeypatch,
++        {"EVENT": "schedule", "POSTGRES_URI": "postgres://x"},
++        lambda uri, timeout_s=10: dt.date(2026, 12, 3),
++    )
++    assert out.strip() == "run=false"
++
++
++def test_gate_never_reads_the_repo_sqlite():
++    source = (ROOT / "scripts" / "gate_check.py").read_text(encoding="utf-8")
++    assert "sqlite" not in source.lower()
++    assert "cbe_historical_data.db" not in source
++
++
++# ------------------------------------------------------------ workflow wiring
++
++
++def _workflow():
++    with open(
++        ROOT / ".github" / "workflows" / "scheduled_scrape.yml", encoding="utf-8"
++    ) as fh:
++        data = yaml.safe_load(fh)
++    return data.get("on") or data.get(True), data
++
++
++def test_cron_is_cairo_local():
++    triggers, _ = _workflow()
++    schedules = triggers["schedule"]
++    assert all(s.get("timezone") == "Africa/Cairo" for s in schedules)
++    crons = [s["cron"] for s in schedules]
++    assert "0 16-23 * * 0,4" in crons
++    assert "0 8,10,12 * * *" in crons
++
++
++def test_gate_runs_the_state_script_and_not_a_clock():
++    _, data = _workflow()
++    gate = data["jobs"]["gate"]
++    text = yaml.safe_dump(gate, allow_unicode=True)
++    assert "gate_check.py" in text
++    assert "HOUR" not in text
++    assert "-eq 8" not in text
++    assert gate["outputs"]["run"] == "${{ steps.check.outputs.run }}"
++
++
++def test_scrape_is_fail_open_and_keeps_the_lock():
++    _, data = _workflow()
++    scrape = data["jobs"]["scrape"]
++    assert scrape["if"] == "${{ !cancelled() && needs.gate.outputs.run != 'false' }}"
++    assert scrape["concurrency"] == {
++        "group": "data-commit",
++        "cancel-in-progress": False,
++    }
++
++
++# ------------------------------------------------------- worst-case sequences
++
++
++def simulate(arrivals, stored):
++    """Replay arrival times through the gate, storing what each scrape would."""
++    decisions = []
++    for moment, available in arrivals:
++        run, _ = gate_check.decide(moment, stored)
++        if run and available is not None and available > stored:
++            stored = available
++        decisions.append(run)
++    return decisions, stored
++
++
++def test_two_days_of_drops_then_one_late_arrival():
++    # Auction Thursday 3 Dec, nothing runs until Saturday 5 Dec 23:40
++    arrivals = [(at(2026, 12, 5, 23, 40), dt.date(2026, 12, 3))]
++    decisions, stored = simulate(arrivals, dt.date(2026, 11, 29))
++    assert decisions == [True]
++    assert stored == dt.date(2026, 12, 3)
++
++
++def test_every_slot_three_hours_late():
++    arrivals = [
++        (at(2026, 12, 3, 19, 0), dt.date(2026, 12, 3)),
++        (at(2026, 12, 3, 22, 0), dt.date(2026, 12, 3)),
++        (at(2026, 12, 4, 2, 0), dt.date(2026, 12, 3)),
++    ]
++    decisions, _ = simulate(arrivals, dt.date(2026, 11, 29))
++    assert decisions[0] is True
++    assert decisions[1:] == [False, False]
++
++
++def test_all_slots_at_once():
++    arrivals = [(at(2026, 12, 3, 22, 0), dt.date(2026, 12, 3))] * 5
++    decisions, _ = simulate(arrivals, dt.date(2026, 11, 29))
++    assert decisions[0] is True
++    assert decisions[1:] == [False] * 4
++
++
++def test_dst_spring_forward_boundary():
++    # Egypt moves to UTC+3 on the last Thursday of April
++    before = at(2026, 4, 30, 15, 59)
++    after = at(2026, 4, 30, 16, 0)
++    assert gate_check.expected_latest(before) == dt.date(2026, 4, 26)
++    assert gate_check.expected_latest(after) == dt.date(2026, 4, 30)
++
++
++def test_dst_fall_back_boundary():
++    # Egypt returns to UTC+2 on the last Thursday of October
++    before = at(2026, 10, 29, 15, 59)
++    after = at(2026, 10, 29, 16, 0)
++    assert gate_check.expected_latest(before) == dt.date(2026, 10, 25)
++    assert gate_check.expected_latest(after) == dt.date(2026, 10, 29)
++
++
++def test_stale_repo_copy_keeps_scraping():
++    # The committed SQLite froze at 29/11 while Neon moved on. Reading the repo
++    # copy would keep saying "behind" and scraping; the gate reads Neon instead.
++    frozen = dt.date(2026, 11, 29)
++    arrivals = [
++        (at(2026, 12, 4, 8, 0), dt.date(2026, 12, 3)),
++        (at(2026, 12, 4, 10, 0), dt.date(2026, 12, 3)),
++    ]
++    decisions, _ = simulate(arrivals, frozen)
++    assert decisions == [True, False]
++
++
++def test_session_dates_out_of_order_still_compare():
++    # max(to_date(...)) is order-independent: 29/11 > 26/11 whatever the text
++    stored = max(dt.date(2026, 11, 26), dt.date(2026, 11, 29))
++    run, _ = gate_check.decide(at(2026, 12, 3, 17, 0), stored)
++    assert run is True
++
++
++# ------------------------------------------------------------- the site probe
++
++REAL_MARKUP = """
++<table><thead><tr><th>91</th><th>364</th><th>182</th></tr></thead><tbody>
++<tr class="content-height">
++  <td class="column-width table-cell cell-text-left"> تاريخ الجلسة </td>
++  <td class="column-width table-cell cell-text-center"> 03/12/2026 </td>
++  <td class="column-width table-cell cell-text-center"> 03/12/2026 </td>
++</tr>
++<tr class="content-height">
++  <td class="column-width table-cell cell-text-left"> تاريخ الإصدار </td>
++  <td class="column-width table-cell cell-text-center"> 08/12/2026 </td>
++  <td class="column-width table-cell cell-text-center"> 08/12/2026 </td>
++</tr>
++</tbody></table>
++"""
++
++
++def test_parse_reads_the_session_row_not_the_issue_row():
++    assert gate_check.parse_latest_session_date(REAL_MARKUP) == dt.date(2026, 12, 3)
++
++
++def test_parse_takes_the_newest_when_there_are_several_blocks():
++    html = REAL_MARKUP + REAL_MARKUP.replace("03/12/2026", "29/11/2026")
++    assert gate_check.parse_latest_session_date(html) == dt.date(2026, 12, 3)
++
++
++@pytest.mark.parametrize(
++    "html", ["", "<html><body>no table here</body></html>", "<table></table>"]
++)
++def test_parse_without_a_session_row_is_none(html):
++    assert gate_check.parse_latest_session_date(html) is None
++
++
++def run_gate(monkeypatch, now, stored, page):
++    monkeypatch.setattr(
++        gate_check, "read_stored_latest", lambda uri, timeout_s=10: stored
++    )
++    out = io.StringIO()
++    code = gate_check.main(
++        env={"EVENT": "schedule", "POSTGRES_URI": "postgres://x"},
++        stream=out,
++        summary_path="",
++        probe=page,
++        now=now,
++    )
++    return code, out.getvalue().strip()
++
++
++def test_auction_published_on_a_tuesday(monkeypatch):
++    # Tuesday: the calendar says nothing is due; the page has a new session
++    code, out = run_gate(
++        monkeypatch,
++        at(2026, 12, 1, 17, 0),
++        dt.date(2026, 11, 29),
++        lambda: REAL_MARKUP.replace("03/12/2026", "01/12/2026"),
++    )
++    assert out == "run=true"
++
++
++def test_auction_published_on_a_saturday(monkeypatch):
++    code, out = run_gate(
++        monkeypatch,
++        at(2026, 12, 5, 17, 0),
++        dt.date(2026, 12, 3),
++        lambda: REAL_MARKUP.replace("03/12/2026", "05/12/2026"),
++    )
++    assert out == "run=true"
++
++
++def test_site_ahead_of_the_database_on_a_quiet_wednesday(monkeypatch):
++    code, out = run_gate(
++        monkeypatch,
++        at(2026, 12, 2, 9, 0),
++        dt.date(2026, 11, 29),
++        lambda: REAL_MARKUP.replace("03/12/2026", "01/12/2026"),
++    )
++    assert out == "run=true"
++
++
++def test_page_without_a_date_falls_back_to_the_calendar(monkeypatch):
++    # Friday, data already current, page unparsable: skip as before
++    code, out = run_gate(
++        monkeypatch,
++        at(2026, 12, 4, 8, 0),
++        dt.date(2026, 12, 3),
++        lambda: "<html>maintenance</html>",
++    )
++    assert out == "run=false"
++
++
++def test_probe_timeout_falls_back_to_the_calendar(monkeypatch):
++    def boom():
++        raise TimeoutError("timed out")
++
++    code, out = run_gate(monkeypatch, at(2026, 12, 4, 8, 0), dt.date(2026, 12, 3), boom)
++    assert out == "run=false"
++
++
++def test_probe_older_than_the_database_does_not_scrape(monkeypatch):
++    # Friday, data current, the page still shows the old session: no scrape
++    code, out = run_gate(
++        monkeypatch,
++        at(2026, 12, 4, 8, 0),
++        dt.date(2026, 12, 3),
++        lambda: REAL_MARKUP.replace("03/12/2026", "29/11/2026"),
++    )
++    assert out == "run=false"
++
++
++def test_probe_older_than_the_database_does_not_suppress_a_due_scrape(monkeypatch):
++    # Thursday after 16:00, the page has not refreshed yet: the calendar still wins
++    code, out = run_gate(
++        monkeypatch,
++        at(2026, 12, 3, 17, 0),
++        dt.date(2026, 11, 29),
++        lambda: REAL_MARKUP.replace("03/12/2026", "29/11/2026"),
++    )
++    assert out == "run=true"
++
++
++def test_probe_is_not_called_when_the_calendar_already_scrapes(monkeypatch):
++    def never():
++        raise AssertionError("the probe must not run when a scrape is already due")
++
++    code, out = run_gate(
++        monkeypatch, at(2026, 12, 3, 17, 0), dt.date(2026, 11, 29), never
++    )
++    assert out == "run=true"
++
++
++def test_normal_sunday_after_the_window_scrapes(monkeypatch):
++    code, out = run_gate(
++        monkeypatch,
++        at(2026, 12, 6, 16, 30),
++        dt.date(2026, 12, 3),
++        lambda: REAL_MARKUP.replace("03/12/2026", "06/12/2026"),
++    )
++    assert out == "run=true"
++
++
++def test_a_rejected_request_is_not_mistaken_for_a_page(monkeypatch):
++    class Rejected:
++        status = 200
++
++        def read(self):
++            return b"<html><title>Request Rejected</title></html>"
++
++        def __enter__(self):
++            return self
++
++        def __exit__(self, *a):
++            return False
++
++    monkeypatch.setattr(
++        gate_check.urllib.request, "urlopen", lambda *a, **k: Rejected()
++    )
++    with pytest.raises(RuntimeError):
++        gate_check.fetch_page()
++    assert gate_check.probe_site_latest() is None
+diff --git a/tests/test_gate_worst_cases.py b/tests/test_gate_worst_cases.py
+new file mode 100644
+index 0000000..91a8cf9
+--- /dev/null
++++ b/tests/test_gate_worst_cases.py
+@@ -0,0 +1,273 @@
++"""Worst-case simulations for the gate fix.
++
++Two groups:
++  * the alert path, driven through the real update_data functions with only the
++    sender and the cache location swapped;
++  * the gate against real failure surfaces (a refused connection, the frozen
++    repo SQLite, a scrape that never wrote anything).
++
++Nothing here touches Neon, Telegram or the CBE site.
++"""
++
++from __future__ import annotations
++
++import datetime as dt
++import sqlite3
++import sys
++from pathlib import Path
++
++import pytest
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
++sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
++
++import gate_check  # noqa: E402
++import update_data  # noqa: E402
++
++ROOT = Path(__file__).resolve().parents[1]
++CAIRO = update_data.tz if hasattr(update_data, "tz") else None
++
++
++def alert(tenor="91", change=0.02, latest="03/12/2026", previous="29/11/2026"):
++    return {
++        "tenor": tenor,
++        "change_percent": change,
++        "direction": "زيادة",
++        "latest_yield": 22.5,
++        "previous_yield": 22.48,
++        "latest_date": latest,
++        "previous_date": previous,
++    }
++
++
++class FakeAdapter:
++    """The one method the alert check calls, plus the engine attribute."""
++
++    def __init__(self, alerts):
++        self.alerts = alerts
++        self.engine = None
++
++    def check_yield_changes(self, threshold_percent=0.5):
++        return list(self.alerts)
++
++
++@pytest.fixture
++def alert_env(tmp_path, monkeypatch):
++    """Point the real AlertManager at a temp cache and stub the sender."""
++    real_manager = update_data.AlertManager
++
++    def manager_factory(engine=None):
++        return real_manager(cache_file=tmp_path / "alerts.json", engine=None)
++
++    monkeypatch.setattr(update_data, "AlertManager", manager_factory)
++    monkeypatch.setenv("ALERTS_ENABLED", "true")
++    monkeypatch.setenv("ALERTS_THRESHOLD", "0.01")
++    sent = []
++
++    def make_sender(results):
++        queue = list(results)
++
++        def sender(payload):
++            sent.append(payload)
++            return queue.pop(0) if queue else False
++
++        return sender
++
++    return sent, make_sender, monkeypatch, real_manager
++
++
++def test_successful_send_is_not_repeated(alert_env):
++    sent, make_sender, monkeypatch, real_manager = alert_env
++    monkeypatch.setattr(update_data, "_send_telegram_alert_sync", make_sender([True]))
++
++    update_data._check_and_send_telegram_alerts_blocking(FakeAdapter([alert()]))
++    update_data._check_and_send_telegram_alerts_blocking(FakeAdapter([alert()]))
++
++    assert len(sent) == 1
++
++
++def test_failed_send_retries_on_the_next_run(alert_env):
++    sent, make_sender, monkeypatch, real_manager = alert_env
++    # Telegram is down on the first run, back on the second
++    monkeypatch.setattr(
++        update_data, "_send_telegram_alert_sync", make_sender([False, True])
++    )
++
++    update_data._check_and_send_telegram_alerts_blocking(FakeAdapter([alert()]))
++    assert len(sent) == 1
++    assert "من 1" in update_data.ALERT_SUMMARY  # 0 sent of 1
++
++    update_data._check_and_send_telegram_alerts_blocking(FakeAdapter([alert()]))
++    assert len(sent) == 2
++    assert "اتبعت 1 من 1" in update_data.ALERT_SUMMARY
++
++
++def test_failed_send_leaves_the_cache_empty(alert_env, tmp_path):
++    sent, make_sender, monkeypatch, real_manager = alert_env
++    monkeypatch.setattr(update_data, "_send_telegram_alert_sync", make_sender([False]))
++    update_data._check_and_send_telegram_alerts_blocking(FakeAdapter([alert()]))
++
++    cache = real_manager(cache_file=tmp_path / "alerts.json")
++    assert cache.is_duplicate(alert()) is False
++
++
++def test_new_auction_with_a_new_tenor_still_alerts(alert_env):
++    sent, make_sender, monkeypatch, real_manager = alert_env
++    monkeypatch.setattr(
++        update_data, "_send_telegram_alert_sync", make_sender([True, True])
++    )
++    update_data._check_and_send_telegram_alerts_blocking(FakeAdapter([alert()]))
++    update_data._check_and_send_telegram_alerts_blocking(
++        FakeAdapter([alert(tenor="364")])
++    )
++    assert len(sent) == 2
++
++
++def test_alerts_disabled_sends_nothing(alert_env, monkeypatch):
++    sent, make_sender, monkeypatch, real_manager = alert_env
++    monkeypatch.setattr(update_data, "_send_telegram_alert_sync", make_sender([True]))
++    monkeypatch.setenv("ALERTS_ENABLED", "false")
++    update_data._check_and_send_telegram_alerts_blocking(FakeAdapter([alert()]))
++    assert sent == []
++
++
++def test_dedup_survives_a_dead_database(alert_env, tmp_path):
++    """Two runs, the second cannot reach Postgres: the cache still stops a repeat."""
++
++    sent, make_sender, monkeypatch, real_manager = alert_env
++    monkeypatch.setattr(
++        update_data, "_send_telegram_alert_sync", make_sender([True, True])
++    )
++    update_data._check_and_send_telegram_alerts_blocking(FakeAdapter([alert()]))
++
++    class DeadEngine:
++        def begin(self):
++            raise RuntimeError("could not connect to server")
++
++        def connect(self):
++            raise RuntimeError("could not connect to server")
++
++    dead = real_manager(cache_file=tmp_path / "alerts.json", engine=DeadEngine())
++    assert dead.is_duplicate(alert()) is True
++
++
++# ------------------------------------------------------- gate: real surfaces
++
++
++def test_refused_connection_fails_open():
++    """A real socket refusal, not a mocked exception."""
++    with pytest.raises(Exception):
++        gate_check.read_stored_latest("postgresql://u:p@127.0.0.1:1/none", timeout_s=2)
++
++
++def test_frozen_repo_sqlite_says_behind():
++    """The committed copy stopped at 29/11 while Neon kept going.
++
++    Reading it would keep the gate saying 'behind' (safe but wasteful); this is
++    why the gate reads Neon. The test pins the frozen value so a future reader
++    does not mistake the repo file for a live source.
++    """
++    db = ROOT / "data" / "cbe_historical_data.db"
++    if not db.exists():
++        pytest.skip("repo sqlite not present")
++    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
++    try:
++        rows = con.execute(
++            "SELECT DISTINCT session_date FROM cbe_t_bills WHERE session_date IS NOT NULL"
++        ).fetchall()
++    finally:
++        con.close()
++    dates = [dt.datetime.strptime(r[0], "%d/%m/%Y").date() for r in rows if r[0]]
++    frozen = max(dates)
++    # text MAX() on DD/MM/YYYY is wrong (31/08 sorts above 29/11); the gate
++    # compares parsed dates in Postgres for exactly this reason
++    assert str(frozen) == "2026-11-29"
++    run, why = gate_check.decide(
++        dt.datetime(2026, 12, 4, 8, 0, tzinfo=gate_check.CAIRO), frozen
++    )
++    assert run is True and "behind" in why
++
++
++def test_site_down_leaves_the_gate_scraping():
++    """A failed scrape writes nothing, so the next slot tries again."""
++    stored = dt.date(2026, 11, 29)
++    now = dt.datetime(2026, 12, 3, 17, 0, tzinfo=gate_check.CAIRO)
++    first, _ = gate_check.decide(now, stored)
++    # scrape raised: stored is untouched
++    second, _ = gate_check.decide(
++        dt.datetime(2026, 12, 4, 8, 0, tzinfo=gate_check.CAIRO), stored
++    )
++    assert first is True and second is True
++
++
++def test_site_returns_a_page_with_no_auction():
++    """Parsing yields nothing: still no write, so still behind."""
++    stored = dt.date(2026, 11, 29)
++    run, _ = gate_check.decide(
++        dt.datetime(2026, 12, 4, 12, 0, tzinfo=gate_check.CAIRO), stored
++    )
++    assert run is True
++
++
++# ------------------------------------------- alert retry without a scrape
++
++
++def test_alert_retry_job_exists_and_only_runs_on_a_skip():
++    import yaml
++
++    data = yaml.safe_load(
++        (ROOT / ".github" / "workflows" / "scheduled_scrape.yml").read_text(
++            encoding="utf-8"
++        )
++    )
++    job = data["jobs"]["alerts"]
++    assert job["needs"] == "gate"
++    assert job["if"] == "${{ !cancelled() && needs.gate.outputs.run == 'false' }}"
++    text = yaml.safe_dump(job, allow_unicode=True)
++    assert "alert_retry.py" in text
++    # it must not scrape
++    assert "update_data.py" not in text
++
++
++def test_alert_retry_calls_the_real_check(monkeypatch):
++    sys.path.insert(0, str(ROOT / "scripts"))
++    import alert_retry
++
++    called = {}
++
++    def fake_check(adapter):
++        called["adapter"] = adapter
++
++    monkeypatch.setattr(
++        update_data, "_check_and_send_telegram_alerts_blocking", fake_check
++    )
++    code = alert_retry.main(
++        env={"POSTGRES_URI": "postgres://x", "ALERTS_ENABLED": "true"},
++        adapter_factory=lambda: "adapter",
++    )
++    assert code == 0
++    assert called["adapter"] == "adapter"
++
++
++def test_alert_retry_survives_a_dead_database(monkeypatch):
++    sys.path.insert(0, str(ROOT / "scripts"))
++    import alert_retry
++
++    def boom():
++        raise RuntimeError("could not connect")
++
++    code = alert_retry.main(
++        env={"POSTGRES_URI": "postgres://x", "ALERTS_ENABLED": "true"},
++        adapter_factory=boom,
++    )
++    assert code == 0
++
++
++def test_alert_retry_does_nothing_without_a_uri():
++    sys.path.insert(0, str(ROOT / "scripts"))
++    import alert_retry
++
++    def never():
++        raise AssertionError("must not open the database")
++
++    assert alert_retry.main(env={}, adapter_factory=never) == 0
