@@ -464,26 +464,15 @@ class SecretAdminPanel:
             update_runner.start(force_refresh=True, kind="full")
             st.rerun()
 
-        # رسالة نتيجة التحديث بتظهر مرة واحدة لكل تشغيل (مش مع كل ضغطة زرار)، والتفاصيل تفضل في الـ expander
-        run_id = state.get("run_id", 0)
-        fresh = bool(run_id) and st.session_state.get("admin_seen_run") != run_id
-        if not running and fresh:
-            st.session_state.admin_seen_run = run_id
-        if running:
-            pass  # شغال في الخلفية من غير أي مؤشر تحميل
-        elif state["status"] == "success":
-            if fresh:
-                notify("success", "✅ تم التحديث بنجاح!")
-            with st.expander("📄 سجل التحديث"):
-                st.code(state["stdout"], language="log")
-        elif state["status"] == "timeout":
-            if fresh:
-                notify("error", "⏰ انتهت مهلة التحديث (5 دقائق)")
-        elif state["status"] == "failed":
-            if fresh:
-                notify("error", "❌ فشل التحديث")
-            with st.expander("🔍 التفاصيل"):
-                st.code(state["stderr"], language="log")
+        # كارت النتيجة واحد بس لكل تشغيل، وبيطلع من الصفحة الرئيسية (render_update_status) للنوعين
+        # السريع والشامل، فالرسالة اللي هنا كانت بتطلع معاه اتنين مع بعض. هنا بنسيب السجل بس.
+        if not running:
+            if state["status"] == "success":
+                with st.expander("📄 سجل التحديث"):
+                    st.code(state["stdout"], language="log")
+            elif state["status"] == "failed":
+                with st.expander("🔍 التفاصيل"):
+                    st.code(state["stderr"], language="log")
 
     @st.fragment
     def _render_database_tab(self):
