@@ -334,6 +334,42 @@ _AUTO_DISMISS_JS = """
     }, true);
   })();
 
+  // تثبيت طول الصفحة وقت rerun بعد ضغطة زرار: Streamlit بيفضّي ويعيد رسم أجزاء من الصفحة
+  // لحظياً فالطول بينقص، والمتصفح بيقص السكرول لو المستخدم قريب من آخر الصفحة (زي لوحة الأدمن)
+  // وبعد ما الطول يرجع السكرول مبيرجعش، فالصفحة تبان إنها نطّت. التثبيت بيتشال لما الطول يثبت.
+  (function () {
+    var pinTimer = null, pinStart = 0, lastH = -1, since = 0;
+    function box() {
+      return document.querySelector('[data-testid="stMainBlockContainer"]');
+    }
+    function release() {
+      clearInterval(pinTimer);
+      pinTimer = null;
+      var c = box();
+      if (c) { c.style.minHeight = ''; }
+    }
+    document.addEventListener('pointerdown', function (e) {
+      var b = e.target && e.target.closest ? e.target.closest('button') : null;
+      var c = box();
+      if (!b || b.disabled || !c) { return; }
+      c.style.minHeight = c.offsetHeight + 'px';
+      pinStart = Date.now();
+      lastH = -1;
+      since = pinStart;
+      if (pinTimer) { return; }
+      pinTimer = setInterval(function () {
+        var now = Date.now();
+        var cc = box();
+        if (!cc) { release(); return; }
+        var h = cc.scrollHeight;
+        if (h !== lastH) { lastH = h; since = now; }
+        if ((now - pinStart > 2000 && now - since > 1200) || now - pinStart > 20000) {
+          release();
+        }
+      }, 150);
+    }, true);
+  })();
+
   scan(document.body);
   setInterval(function () { scan(document.body); }, 1000);
 })();
@@ -455,10 +491,13 @@ def render_boot_cover(author: str) -> None:
     بتتشال لوحدها لما الصفحة تجهز (load_auto_dismiss_script بيحط JS الرفع)، وبعد 10 ثواني
     بالكتير من غير JS خالص. بعد أول تشغيل مبتتعرضش تاني في نفس الجلسة.
     """
+    # الخانة بتتحجز في كل تشغيل (فاضية بعد أول مرة): لو العنصر اختفى بعد أول مرة، كل عناصر الصفحة
+    # بتتزحزح خانة وStreamlit بيرسم نسخة جديدة فوق القديمة لحد ما التشغيل يخلص، فالصفحة بتنط لتحت.
+    slot = st.empty()
     if st.session_state.get("_boot_cover_done"):
         return
     st.session_state["_boot_cover_done"] = True
-    st.markdown(
+    slot.markdown(
         f"<style>{_BOOT_COVER_CSS}</style>"
         '<div class="bc-boot" role="status" aria-label="جاري التحميل">'
         '<div class="bc-boot-spin"></div>'

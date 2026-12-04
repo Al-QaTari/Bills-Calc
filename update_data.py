@@ -771,6 +771,8 @@ def _initialize_services() -> List[Any]:
 # بتتطبع في آخر سطر من الـ stdout كـ "BC_RESULT: ..." وupdate_runner بيقراها عشان لون الزر.
 RESULT_MARKER = "BC_RESULT"
 LAST_RESULT = "failed"
+# سطر واحد بيتطبع في آخر التشغيل عشان يظهر في سجل لوحة الأدمن (اللوج العادي بيروح stderr والسجل بيعرض stdout بس)
+ALERT_SUMMARY = "لم يتم فحص التنبيهات"
 
 
 def _process_update_result_blocking(updated: Optional[bool], db_adapter):
@@ -877,9 +879,11 @@ def _process_update_result_blocking(updated: Optional[bool], db_adapter):
 # فحص وإرسال تنبيهات تليجرام (blocking) — تستدعى داخل thread
 # ---------------------------
 def _check_and_send_telegram_alerts_blocking(db_adapter):
+    global ALERT_SUMMARY
     alerts_enabled = os.environ.get("ALERTS_ENABLED", "true").lower() == "true"
     if not alerts_enabled:
         logger.info("🚫 تم تعطيل إرسال تنبيهات تليجرام عبر متغيرات البيئة.")
+        ALERT_SUMMARY = "التنبيهات معطلة (ALERTS_ENABLED)"
         return
 
     logger.info("ℹ️ بدء فحص تغييرات العائد لإرسال تنبيجرام...")
@@ -891,12 +895,14 @@ def _check_and_send_telegram_alerts_blocking(db_adapter):
         alerts = db_adapter.check_yield_changes(threshold_percent=threshold)
 
         if not alerts:
+            ALERT_SUMMARY = f"لا توجد تغييرات تتخطى الحد ({threshold:g})"
             logger.info("👍 لا توجد تغييرات كبيرة في العائد تستدعي إرسال تنبيه.")
             return
 
         new_alerts = [a for a in alerts if not manager.is_duplicate(a)]
         if not new_alerts:
             logger.info("ℹ️ التغييرات المكتشفة تم إرسالها من قبل.")
+            ALERT_SUMMARY = f"اتبعت قبل كده ({len(alerts)} تغيير)، مفيش تنبيه جديد"
             return
 
         logger.info(f"🔔 يوجد {len(new_alerts)} تنبيه جديد سيتم إرساله...")
@@ -906,8 +912,10 @@ def _check_and_send_telegram_alerts_blocking(db_adapter):
                 manager.mark_sent(alert)
                 success_count += 1
         logger.info(f"🚀 تم إرسال {success_count} تنبيه جديد بنجاح.")
+        ALERT_SUMMARY = f"اتبعت {success_count} من {len(new_alerts)} تنبيه جديد"
     except Exception as e:
         logger.error(f"❌ فشل إرسال تنبيهات التليجرام تلقائيًا: {e}", exc_info=True)
+        ALERT_SUMMARY = "فشل فحص التنبيهات (التفاصيل في اللوج)"
 
 
 # ---------------------------
@@ -1169,6 +1177,7 @@ if __name__ == "__main__":
     try:
         with suppress_streamlit_warnings():
             run_main_safely(force_refresh=args.force_refresh)
+        print(f"📬 التنبيهات: {ALERT_SUMMARY}")
         print("✅ تم تشغيل السكريبت بنجاح")
         print(f"{RESULT_MARKER}: {LAST_RESULT}")
         sys.exit(0)

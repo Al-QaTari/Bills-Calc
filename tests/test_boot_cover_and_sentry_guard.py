@@ -1,0 +1,57 @@
+"""Static checks: boot cover slot, hard cap, and the Sentry guard in app.py."""
+
+import pathlib
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+
+def _src(name: str) -> str:
+    return (ROOT / name).read_text(encoding="utf-8")
+
+
+def test_boot_cover_always_reserves_its_slot():
+    # بدون خانة ثابتة الصفحة بتنط لتحت لما الزرار يعمل rerun
+    src = _src("utils.py")
+    body = src.split("def render_boot_cover", 1)[1].split("def load_auto_dismiss", 1)[0]
+    assert body.index("st.empty()") < body.index("_boot_cover_done")
+
+
+def test_boot_cover_has_css_and_js_hard_cap():
+    src = _src("utils.py")
+    assert "bcBootCap" in src
+    assert "10000" in src
+
+
+def test_sentry_init_cannot_take_the_app_down():
+    src = _src("app.py")
+    assert "def _init_sentry" in src
+    assert "auto_enabling_integrations=auto" in src
+    assert "except Exception" in src.split("def _init_sentry", 1)[1].split("def ", 1)[0]
+
+
+def test_auction_heading_icon_is_colored_inline_svg():
+    src = _src("ui/home_page.py")
+    assert "<svg" in src and "#ef4444" in src
+    assert 'stroke="currentColor"' not in src
+
+
+def test_alert_summary_line_reports_each_outcome(monkeypatch):
+    import update_data
+
+    class NoChanges:
+        def check_yield_changes(self, threshold_percent=0.5):
+            return []
+
+    monkeypatch.setenv("ALERTS_ENABLED", "true")
+    monkeypatch.setenv("ALERTS_THRESHOLD", "0.5")
+    update_data._check_and_send_telegram_alerts_blocking(NoChanges())
+    assert "0.5" in update_data.ALERT_SUMMARY
+
+    monkeypatch.setenv("ALERTS_ENABLED", "false")
+    update_data._check_and_send_telegram_alerts_blocking(NoChanges())
+    assert "معطلة" in update_data.ALERT_SUMMARY
+
+
+def test_alert_summary_is_printed_to_stdout():
+    src = open("update_data.py", encoding="utf-8").read()
+    assert 'print(f"📬 التنبيهات: {ALERT_SUMMARY}")' in src

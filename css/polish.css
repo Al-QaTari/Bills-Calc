@@ -215,6 +215,16 @@ code,pre,.stApp code{ font-family: var(--font-family-code) !important; }
     animation: heroGlow 4.5s ease-in-out infinite;
 }
  .light-hero-card h1{ text-shadow: var(--title-glow); }
+.section-header{ /* عناوين الأقسام بنفس إطار وتوهج كارت الهيدر */
+    background: var(--hero-bg) !important;
+    border: 1.5px solid rgba(var(--glow-rgb), .45) !important;
+    animation: heroGlow 4.5s ease-in-out infinite;
+}
+.st-key-secret_button{ /* زرار القفل في نص الشاشة */
+    display: flex;
+    justify-content: center;
+    width: 100% !important;
+}
 .hero-icon { animation: heartbeat 2.4s ease-in-out infinite; filter: drop-shadow(0 0 12px rgba(var(--glow-rgb), .7)); }
 
 /* ---------- نبض (heartbeat) ---------- */
@@ -524,3 +534,12 @@ html[data-app-theme="light"] .bc-toast-x { background: rgba(15, 23, 42, 0.08); c
 @media (max-width:768px){
     .tenor-card-change{font-size:.68rem;margin-top:.35rem;padding:1px 6px;max-width:100%;white-space:normal}
 }
+
+/* بدون "ثبات السكرول" التلقائي: لما Streamlit يفضّي ويرجّع عناصر فوق الزرار وقت rerun
+   المتصفح كان بيحرّك السكرول مع العناصر وبعدين مبيرجعوش، فالصفحة كانت بتنط. */
+[data-testid="stMain"], section.main {
+    overflow-anchor: none;
+}
+
+/* مربعات آجال الأيام في البيانات التاريخية (الـ multiselect الوحيد في التطبيق): في الوضع الفاتح أحمر أغمق عشان الأبيض يبان (تباين 5.6 بدل 3.3) */
+html[data-app-theme="light"] .stApp.stApp [data-testid="stMultiSelectTagsContainer"]>span>span{background-color:#c62828 !important}

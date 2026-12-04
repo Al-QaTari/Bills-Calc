@@ -50,12 +50,31 @@ logging.getLogger().setLevel(logging.WARNING)
 sentry_dsn = os.environ.get("SENTRY_DSN")
 sentry_env = os.environ.get("SENTRY_ENVIRONMENT", "production")  # 👈 قيمة افتراضية
 
+
+def _init_sentry(dsn: str, env: str) -> None:
+    """تشغيل Sentry من غير ما أي عطل فيه يوقّع التطبيق (تتبع الأخطاء خدمة جانبية).
+
+    لو فشل الاستيراد جوه أحد تكاملاته التلقائية (حصل ImportError في تكامل langgraph على Cloud)
+    بنعيد المحاولة من غير التكاملات التلقائية، ولو فشلت كمان التطبيق يكمّل من غير Sentry.
+    """
+    log = logging.getLogger(__name__)
+    for auto in (True, False):
+        try:
+            sentry_sdk.init(
+                dsn=dsn,
+                traces_sample_rate=1.0,
+                environment=env,
+                auto_enabling_integrations=auto,
+            )
+            return
+        except Exception as e:  # noqa: BLE001
+            log.warning(
+                "Sentry init failed (auto integrations=%s): %s", auto, type(e).__name__
+            )
+
+
 if sentry_dsn:
-    sentry_sdk.init(
-        dsn=sentry_dsn,
-        traces_sample_rate=1.0,
-        environment=sentry_env,
-    )
+    _init_sentry(sentry_dsn, sentry_env)
 
 
 def load_historical_data():
@@ -169,7 +188,7 @@ def main():
     render_section(
         "📒",
         "محفظتي",
-        "سجل أذون الخزانة اللي اشتريتها وأرباحها (محمي بكلمة مرور)",
+        "سجل أذون الخزانة اللي اشتريتها وأرباحها",
         render_portfolio_fragment,
     )
     render_section_divider()
