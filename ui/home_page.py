@@ -104,7 +104,10 @@ def render_update_status() -> None:
     """يعرض التحديث الشغال، أو نتيجة آخر تحديث مرة واحدة لكل جلسة."""
     state = update_runner.get_state()
     if state["status"] == "running":
-        render_button_spinner("update_button_real", "admin_update_run")
+        # الدايرة على الزرار اللي بدأ التحديث بس (فيه تحديث واحد شغال في المرة، والاتنين بيتشاركوه)
+        render_button_spinner(
+            "admin_update_run" if state.get("kind") == "full" else "update_button_real"
+        )
         _update_progress_poller()
         return
     run_id = state.get("run_id", 0)
@@ -336,7 +339,7 @@ def display_auction_results(
     st.markdown(
         f"""
         <div class="auction-title-container">
-            <div class="auction-day-heading"><span class="auction-day-emoji" aria-hidden="true"><svg viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.5" width="18" height="16" rx="3.5"></rect><path d="M8 2.5v4M16 2.5v4M3 10h18"></path><path d="M7.5 13.5h3M7.5 17h3M13.5 13.5h3M13.5 17h3"></path></svg></span> <span class="auction-day-text">{day_title}</span><span class="auction-day-text auction-day-date">{session_date_str}</span></div>
+            <div class="auction-day-heading"><span class="auction-day-emoji" aria-hidden="true"><svg viewBox="0 0 24 24" width="1em" height="1em"><rect x="2.5" y="4" width="19" height="17.5" rx="3.5" fill="#ffffff" stroke="#cbd5e1"></rect><path d="M2.5 10V7.5A3.5 3.5 0 0 1 6 4h12a3.5 3.5 0 0 1 3.5 3.5V10z" fill="#ef4444"></path><rect x="7" y="2" width="2.4" height="4.8" rx="1.2" fill="#1e3a8a"></rect><rect x="14.6" y="2" width="2.4" height="4.8" rx="1.2" fill="#1e3a8a"></rect><g fill="#2563eb"><rect x="6.2" y="12.4" width="3" height="2.6" rx=".8"></rect><rect x="10.5" y="12.4" width="3" height="2.6" rx=".8"></rect><rect x="14.8" y="12.4" width="3" height="2.6" rx=".8"></rect><rect x="6.2" y="16.6" width="3" height="2.6" rx=".8"></rect><rect x="10.5" y="16.6" width="3" height="2.6" rx=".8"></rect></g><rect x="14.8" y="16.6" width="3" height="2.6" rx=".8" fill="#f59e0b"></rect></svg></span> <span class="auction-day-text">{day_title}</span><span class="auction-day-text auction-day-date">{session_date_str}</span></div>
             <div class="auction-tenor-pills">{pills_html}</div>
         </div>
         """,
