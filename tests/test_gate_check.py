@@ -196,8 +196,8 @@ def test_cron_is_cairo_local():
     schedules = triggers["schedule"]
     assert all(s.get("timezone") == "Africa/Cairo" for s in schedules)
     crons = [s["cron"] for s in schedules]
-    assert "0 16-23 * * 0,4" in crons
-    assert "0 8,10,12 * * *" in crons
+    assert "7 16-23 * * 0,4" in crons
+    assert "7 8,10,12 * * *" in crons
 
 
 def test_gate_runs_the_state_script_and_not_a_clock():
@@ -208,6 +208,66 @@ def test_gate_runs_the_state_script_and_not_a_clock():
     assert "HOUR" not in text
     assert "-eq 8" not in text
     assert gate["outputs"]["run"] == "${{ steps.check.outputs.run }}"
+
+
+def test_gate_result_is_written_to_github_output():
+    # Without this the job output is always empty and the gate never skips.
+    _, data = _workflow()
+    steps = data["jobs"]["gate"]["steps"]
+    check = next(s for s in steps if s.get("id") == "check")
+    assert 'gate_check.py >> "$GITHUB_OUTPUT"' in check["run"]
+
+
+def test_telegram_check_does_not_block_the_data_commit_but_stays_red():
+    _, data = _workflow()
+    steps = data["jobs"]["scrape"]["steps"]
+    names = [s.get("name", "") for s in steps]
+    check = next(s for s in steps if s.get("id") == "tgcheck")
+    assert check["continue-on-error"] is True
+    commit = next(i for i, n in enumerate(names) if n.startswith("Commit and push"))
+    fail = next(i for i, n in enumerate(names) if n.startswith("Fail the job"))
+    assert fail > commit
+    assert steps[fail]["if"] == "steps.tgcheck.outcome == 'failure'"
+    assert "exit 1" in steps[fail]["run"]
+
+
+def test_gated_dispatch_goes_through_the_data_check(monkeypatch):
+    def fake_probe():
+        return ""
+
+    for env, expected_call in (
+        ({"EVENT": "workflow_dispatch"}, False),
+        ({"EVENT": "workflow_dispatch", "GATED": "false"}, False),
+        ({"EVENT": "workflow_dispatch", "GATED": "true"}, True),
+        ({"EVENT": "schedule"}, True),
+    ):
+        called = []
+        monkeypatch.setattr(
+            gate_check,
+            "read_stored_latest",
+            lambda uri, t=10: called.append(1) or dt.date(2026, 12, 3),
+        )
+        env = dict(env, POSTGRES_URI="postgresql://x")
+        out = io.StringIO()
+        gate_check.main(
+            env=env,
+            stream=out,
+            summary_path=None,
+            probe=fake_probe,
+            now=dt.datetime(2026, 12, 5, 8, 7, tzinfo=gate_check.CAIRO),
+        )
+        assert bool(called) is expected_call
+        if expected_call:
+            assert out.getvalue().strip() == "run=false"
+        else:
+            assert out.getvalue().strip() == "run=true"
+
+
+def test_workflow_passes_gated_input_to_the_gate():
+    triggers, data = _workflow()
+    assert "gated" in triggers["workflow_dispatch"]["inputs"]
+    check = next(s for s in data["jobs"]["gate"]["steps"] if s.get("id") == "check")
+    assert check["env"]["GATED"] == "${{ inputs.gated }}"
 
 
 def test_scrape_is_fail_open_and_keeps_the_lock():
@@ -455,3 +515,35 @@ def test_a_rejected_request_is_not_mistaken_for_a_page(monkeypatch):
     with pytest.raises(RuntimeError):
         gate_check.fetch_page()
     assert gate_check.probe_site_latest() is None
+
+
+def test_alerts_job_cannot_replace_a_pending_scrape():
+    # GitHub keeps ONE pending job per concurrency group and cancels the older one.
+    # The alert re-check must not share the scrape's group.
+    _, data = _workflow()
+    scrape = data["jobs"]["scrape"]["concurrency"]["group"]
+    alerts = data["jobs"]["alerts"]["concurrency"]["group"]
+    assert scrape == "data-commit"
+    assert alerts != scrape
+
+
+def test_gate_job_uses_setup_python_and_plain_pip():
+    _, data = _workflow()
+    steps = data["jobs"]["gate"]["steps"]
+    uses = [s.get("uses", "") for s in steps]
+    assert any(u.startswith("actions/setup-python@") for u in uses)
+    check = next(s for s in steps if s.get("id") == "check")
+    assert "--break-system-packages" not in check["run"]
+    assert "psycopg2-binary" in check["run"]
+
+
+def test_required_secrets_are_checked_through_env_not_inlined_in_shell():
+    _, data = _workflow()
+    steps = data["jobs"]["scrape"]["steps"]
+    verify = next(s for s in steps if s.get("name", "").startswith("Verify Core"))
+    assert "secrets." not in verify["run"]
+    assert set(verify["env"]) == {
+        "POSTGRES_URI",
+        "TELEGRAM_BOT_TOKEN",
+        "TELEGRAM_CHAT_ID",
+    }

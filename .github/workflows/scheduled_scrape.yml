@@ -3,18 +3,26 @@ name: Scrape Latest CBE Data
 on:
   # يسمح بالتشغيل اليدوي من صفحة Actions في GitHub
   workflow_dispatch:
+    inputs:
+      # الجدولة الخارجية بتبعت gated=true فتعدّي على نفس فحص البيانات بتاع الجدولة.
+      # التشغيل اليدوي من صفحة Actions مبيبعتهاش، فبيسحب دايمًا.
+      gated:
+        description: 'true = skip the scrape when stored data is already current (used by the external scheduler)'
+        required: false
+        default: 'false'
+        type: string
 
   # جدولة التشغيل التلقائي
   # من مارس 2026 جيت هب بيدعم حقل timezone جوه الـ schedule، فبنكتب الساعات
   # بتوقيت القاهرة مباشرة والتوقيت الصيفي بيتظبط لوحده (مفيش حسابات UTC).
   schedule:
     # نافذة العطاء: يومي الأحد والخميس، كل ساعة من 4 عصراً لحد 11 مساءً بتوقيت القاهرة
-    - cron: '0 16-23 * * 0,4'
+    - cron: '7 16-23 * * 0,4'
       timezone: 'Africa/Cairo'
 
     # استدراك يومي: جيت هب بيسقط تشغيلات وبيأخرها ساعات، فالخانات دي بتلتقط
     # أي مزاد فات في الليل. البوابة بتتأكد من البيانات، فالخانة اللي ملهاش لازمة بتخرج في ثواني.
-    - cron: '0 8,10,12 * * *'
+    - cron: '7 8,10,12 * * *'
       timezone: 'Africa/Cairo'
 
 jobs:
@@ -33,6 +41,13 @@ jobs:
             scripts/telegram_health.py
           sparse-checkout-cone-mode: false
 
+      # بايثون من setup-python مش بايثون النظام: pip على بايثون النظام في ubuntu-latest
+      # ممكن يرفض التثبيت (externally-managed-environment) فالبوابة كانت هتفشل-مفتوحة دايمًا.
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
       # إعدادات التنبيه بتتطبع في كل تشغيلة. لو حد قفل التنبيهات أو رفع الحد
       # لقيمة مفيش تغيير بيعديها، ده بيبان في الملخص بدل ما يفضل صامت.
       - name: Report the alerting configuration
@@ -47,11 +62,12 @@ jobs:
         id: check
         env:
           EVENT: ${{ github.event_name }}
+          GATED: ${{ inputs.gated }}
           POSTGRES_URI: ${{ secrets.POSTGRES_URI }}
           GATE_DB_TIMEOUT: '10'
         run: |
           python3 -m pip install --quiet "psycopg2-binary==2.9.9" || echo "psycopg2 install failed; the gate will fail open"
-          python3 scripts/gate_check.py
+          python3 scripts/gate_check.py >> "$GITHUB_OUTPUT"
 
       # مفتاح الموت: بينج خارجي (healthchecks.io أو أي رابط) بيتضرب مرة في كل
       # تشغيلة. لو جيت هب أسقط التشغيلات كلها، غياب النجمة هو الإنذار نفسه —
@@ -71,7 +87,10 @@ jobs:
     if: ${{ !cancelled() && needs.gate.outputs.run == 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    concurrency: { group: data-commit, cancel-in-progress: false }
+    # مجموعة منفصلة عن data-commit: خانة الانتظار في data-commit خانة واحدة، ووظيفة التنبيهات
+    # ما ينفعش تحل محل سحب منتظر (جيت هب بيلغي المنتظر القديم لما يجي جديد). الأسوأ هنا
+    # رسالة تليجرام مكررة نادرة، وده أخف بكتير من سحب ضايع.
+    concurrency: { group: alerts-retry, cancel-in-progress: false }
     permissions:
       contents: read
     steps:
@@ -156,21 +175,21 @@ jobs:
       - name: Install Playwright Browsers and dependencies
         run: playwright install chromium --with-deps
 
+      # الأسرار بتتفحص من متغيرات البيئة مش بتتحط جوه نص السكريبت: كلمة سر فيها " أو $ كانت هتكسر
+      # السكريبت أو تتنفذ كأمر.
       - name: Verify Core Environment Variables
+        env:
+          POSTGRES_URI: ${{ secrets.POSTGRES_URI }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
           echo "Verifying required environment variables..."
-          if [ -z "${{ secrets.POSTGRES_URI }}" ]; then
-            echo "::error::POSTGRES_URI secret is NOT set or is empty."
-            exit 1
-          fi
-          if [ -z "${{ secrets.TELEGRAM_BOT_TOKEN }}" ]; then
-            echo "::error::TELEGRAM_BOT_TOKEN secret is NOT set or is empty."
-            exit 1
-          fi
-          if [ -z "${{ secrets.TELEGRAM_CHAT_ID }}" ]; then
-            echo "::error::TELEGRAM_CHAT_ID secret is NOT set or is empty."
-            exit 1
-          fi
+          for name in POSTGRES_URI TELEGRAM_BOT_TOKEN TELEGRAM_CHAT_ID; do
+            if [ -z "${!name}" ]; then
+              echo "::error::$name secret is NOT set or is empty."
+              exit 1
+            fi
+          done
 
       - name: Run data update script
         id: update
@@ -190,7 +209,11 @@ jobs:
 
       # بعد السحب مش قبله: توكن تليجرام بايظ مايصحّش يمنع جمع البيانات.
       # ولو التوكن مرفوض، التشغيلة تبقى حمرا وجيت هب يبلّغ — بدل إعادة محاولة صامتة.
+      # continue-on-error: الفحص الفاشل ما يوقفش الباك فيل ولا الكوميت. الحالة الحمرا
+      # بتتفعّل في آخر خطوة تحت (Fail the job...) بعد ما البيانات تتحفظ.
       - name: Validate Telegram credentials
+        id: tgcheck
+        continue-on-error: true
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -234,3 +257,10 @@ jobs:
           commit_message: "Update CBE historical data [BOT] - session ${{ steps.session.outputs.date }}"
           # هذا النمط يضمن أن الـ commit يحدث فقط إذا تغير ملف قاعدة البيانات
           file_pattern: data/cbe_historical_data.db
+
+      # بعد الكوميت: لو فحص تليجرام فشل التشغيلة تبقى حمرا (جيت هب يبلّغ)، والبيانات اتحفظت.
+      - name: Fail the job if the Telegram check failed
+        if: steps.tgcheck.outcome == 'failure'
+        run: |
+          echo "::error::Telegram credential check failed; data was saved, fix the token or chat id."
+          exit 1

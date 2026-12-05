@@ -189,7 +189,15 @@ def main(
 ) -> int:
     env = os.environ if env is None else env
 
-    if env.get("EVENT", "schedule") != "schedule":
+    event = env.get("EVENT", "schedule")
+    # A dispatch from an external scheduler sends gated=true and goes through the
+    # same data check as a schedule tick. A person pressing "Run workflow" does not
+    # send it, so a manual run still always scrapes.
+    gated_dispatch = (
+        event == "workflow_dispatch"
+        and (env.get("GATED") or "").strip().lower() == "true"
+    )
+    if event != "schedule" and not gated_dispatch:
         emit(True, "manual run: always scrape", stream, summary_path)
         return 0
 
