@@ -385,7 +385,8 @@ class SecretAdminPanel:
         # كارت النتيجة واحد بس لكل تشغيل، وبيطلع من الصفحة الرئيسية (render_update_status) للنوعين
         # السريع والشامل، فالرسالة اللي هنا كانت بتطلع معاه اتنين مع بعض. هنا بنسيب السجل بس.
         if not running:
-            if state["status"] == "success":
+            # التحديث السريع مبقاش بيشغّل سكريبت، فمفيش stdout يتعرض — منفتحش سجل فاضي
+            if state["status"] == "success" and (state.get("stdout") or "").strip():
                 with st.expander("📄 سجل التحديث"):
                     st.code(state["stdout"], language="log")
             elif state["status"] == "failed":

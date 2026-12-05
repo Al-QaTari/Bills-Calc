@@ -10,10 +10,16 @@
   (عشان مفيش حمل زيادة على قاعدة البيانات أو على موقع البنك المركزي).
 - مهلة 300 ثانية: بعدها العملية بتتقتل.
 - الحالة محفوظة في الذاكرة (process-wide)، فكل الجلسات بتشوف نفس الحالة.
+
+فيه نوعين تشغيل، والاتنين بيتشاركوا نفس الحالة والـ single-flight:
+- start(): التحديث الشامل — سكريبت update_data.py (بيجيب من موقع البنك المركزي).
+- start_db_refresh(): التحديث السريع — قراءة أحدث بيانات محفوظة من القاعدة بس،
+  في thread من غير سكريبت ولا متصفح ولا تنبيهات (بيخلص في أجزاء من الثانية).
 """
 
 from __future__ import annotations
 
+import logging
 import subprocess
 import sys
 import threading
@@ -21,7 +27,11 @@ import time
 from pathlib import Path
 from typing import Callable, Optional
 
+logger = logging.getLogger(__name__)
+
 UPDATE_TIMEOUT_SECONDS = 300
+# مهلة قراءة القاعدة في التحديث السريع: لو القاعدة علّقت، الزرار ما يفضلش بيلف للأبد.
+DB_REFRESH_TIMEOUT_SECONDS = 30
 _TAIL_CHARS = 4000
 _BASE_DIR = Path(__file__).resolve().parent
 
@@ -36,7 +46,12 @@ _state: dict = {
     "stdout": "",
     "stderr": "",
     "run_id": 0,
-    "result": None,  # new_data | no_new_data | failed (من سطر BC_RESULT في آخر الـ stdout) أو None
+    # نتيجة التشغيل للواجهة:
+    #   new_data | no_new_data | failed  (التحديث الشامل، من سطر BC_RESULT)
+    #   db_newer | db_same | db_empty   (التحديث السريع، من قراءة القاعدة)
+    "result": None,
+    # تفاصيل التحديث السريع (أحدث جلسة، وقت آخر حفظ، هل فيه أحدث) — الشامل مبيستخدمهاش
+    "detail": {},
 }
 
 
@@ -150,6 +165,7 @@ def start(
             stdout="",
             stderr="",
             result=None,
+            detail={},
             run_id=_state["run_id"] + 1,
         )
     cmd = [sys.executable, script or str(_BASE_DIR / "update_data.py")]
@@ -157,6 +173,89 @@ def start(
         cmd.append("--force-refresh")
     thread = threading.Thread(
         target=_worker, args=(cmd, timeout, popen), name="update-runner", daemon=True
+    )
+    thread.start()
+    return True
+
+
+def _read_worker(read_fn: Callable[[], dict], timeout: float) -> None:
+    """قراءة القاعدة في التحديث السريع (في thread، من غير سكريبت).
+
+    القراءة نفسها بتتنفذ في thread جوهاني عشان نقدر نحط مهلة: join(timeout) وبعدها
+    لو لسه شغالة بنسيبها (daemon) ونقول إنها خدت وقت أطول من المتوقع.
+    """
+    box: dict = {}
+
+    def _call() -> None:
+        try:
+            box["value"] = read_fn()
+        except BaseException as exc:  # noqa: BLE001  (أي خطأ لازم يقفل الحالة)
+            box["error"] = exc
+
+    worker = threading.Thread(target=_call, name="db-refresh-read", daemon=True)
+    worker.start()
+    worker.join(timeout)
+    if worker.is_alive():
+        logger.error("quick refresh timed out after %ss", timeout)
+        _finish(
+            status="timeout",
+            result="failed",
+            stderr=f"db read timeout after {timeout:g}s",
+        )
+        return
+    if "error" in box:
+        exc = box["error"]
+        logger.error("quick refresh failed: %s: %s", type(exc).__name__, exc)
+        _finish(status="failed", result="failed", stderr=f"{type(exc).__name__}: {exc}")
+        return
+    detail = box.get("value")
+    if not isinstance(detail, dict):
+        detail = {}
+    if not detail.get("latest_session"):
+        result = "db_empty"
+    elif detail.get("newer"):
+        result = "db_newer"
+    else:
+        result = "db_same"
+    logger.info(
+        "quick refresh ok: latest session %s (newer=%s) in %.2fs",
+        detail.get("latest_session"),
+        bool(detail.get("newer")),
+        time.time() - _state.get("started_at", time.time()),
+    )
+    _finish(status="success", result=result, detail=detail)
+
+
+def start_db_refresh(
+    read_fn: Callable[[], dict],
+    *,
+    timeout: float = DB_REFRESH_TIMEOUT_SECONDS,
+) -> bool:
+    """التحديث السريع: قراءة أحدث بيانات محفوظة من القاعدة بس (مفيش سكريبت).
+
+    True لو بدأ، False لو فيه تحديث شغال بالفعل (سريع أو شامل — الاتنين بيتشاركوا الحالة).
+    """
+    with _lock:
+        if _state["status"] == "running":
+            return False
+        _state.update(
+            status="running",
+            force_refresh=False,
+            kind="quick",
+            started_at=time.time(),
+            finished_at=0.0,
+            returncode=None,
+            stdout="",
+            stderr="",
+            result=None,
+            detail={},
+            run_id=_state["run_id"] + 1,
+        )
+    thread = threading.Thread(
+        target=_read_worker,
+        args=(read_fn, timeout),
+        name="db-refresh",
+        daemon=True,
     )
     thread.start()
     return True
@@ -175,4 +274,5 @@ def _reset_for_tests() -> None:
             stderr="",
             run_id=0,
             result=None,
+            detail={},
         )

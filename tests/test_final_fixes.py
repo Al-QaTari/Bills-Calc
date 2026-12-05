@@ -122,7 +122,8 @@ def test_runner_threads_do_not_block_caller_thread(tmp_path):
 def test_home_page_update_is_non_blocking_source_check():
     src = _read("ui", "home_page.py")
     assert "subprocess" not in src and "time.sleep" not in src
-    assert "update_runner.start(" in src
+    # السريع بقى قراءة من القاعدة في thread (من غير سكريبت)، والشامل لسه في update_runner.start
+    assert "update_runner.start_db_refresh(" in src
     assert "run_every=2" in src  # متابعة الحالة من غير ما الصفحة تقف
 
 
@@ -131,38 +132,54 @@ def test_home_update_data_async_uses_runner(monkeypatch):
 
     calls = []
     monkeypatch.setattr(update_runner, "start", lambda **k: calls.append(k) or True)
+    monkeypatch.setattr(
+        update_runner, "start_db_refresh", lambda fn, **k: calls.append("db") or True
+    )
+    monkeypatch.setattr(home_page.container, "get", lambda _t: object())
     assert home_page.update_data_async(force_refresh=True, is_force_update=False)
-    assert calls == [{"force_refresh": True, "kind": "quick"}]
+    # السريع: قراءة من القاعدة بس، مش سكريبت
+    assert calls == ["db"]
     home_page.update_data_async(force_refresh=True, is_force_update=True)
-    assert calls[-1]["kind"] == "full"
+    assert calls[-1] == {"force_refresh": True, "kind": "full"}
 
 
 @pytest.mark.parametrize(
     "state,level,needle",
     [
         (
-            {"status": "success", "kind": "quick", "result": "new_data"},
-            "success",
-            "التحديث السريع بنجاح",
-        ),
-        (
             {"status": "success", "kind": "full", "result": "new_data"},
             "success",
             "التحديث الشامل بنجاح",
-        ),
-        (
-            {"status": "success", "kind": "quick", "result": "no_new_data"},
-            "success",
-            "مفيش عطاء جديد",
         ),
         (
             {"status": "success", "kind": "full", "result": "no_new_data"},
             "success",
             "مفيش عطاء جديد",
         ),
-        ({"status": "timeout", "kind": "quick"}, "error", "انتهت مهلة"),
-        ({"status": "failed", "stderr": "x1"}, "error", "فشل التحديث"),
-        ({"status": "failed", "stderr": ""}, "error", "فشل التحديث"),
+        (
+            {
+                "status": "success",
+                "kind": "quick",
+                "result": "db_newer",
+                "detail": {"latest_session": "04/12/2026"},
+            },
+            "success",
+            "عطاء أحدث",
+        ),
+        (
+            {
+                "status": "success",
+                "kind": "quick",
+                "result": "db_same",
+                "detail": {"latest_session": "03/12/2026"},
+            },
+            "success",
+            "مفيش حاجة أحدث",
+        ),
+        ({"status": "timeout", "kind": "full"}, "error", "انتهت مهلة"),
+        ({"status": "failed", "kind": "full", "stderr": "x1"}, "error", "فشل التحديث"),
+        ({"status": "failed", "kind": "full", "stderr": ""}, "error", "فشل التحديث"),
+        ({"status": "failed", "kind": "quick", "stderr": "x1"}, "error", "مقدرتش أقرا"),
     ],
 )
 def test_update_result_messages(state, level, needle):
