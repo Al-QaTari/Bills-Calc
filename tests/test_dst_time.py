@@ -36,8 +36,8 @@ def test_offsets_differ_between_seasons():
 
 
 def test_next_auction_keeps_wall_clock_across_dst_change():
-    # الجمعة 24 أبريل 2026 الساعة 10 صباحاً شتاءً؛ العطاء القادم الأحد 26 أبريل
-    # بعدها بتتغير الساعة (آخر جمعة في أبريل = 24 أبريل 2026 منتصف الليل أو قريب منه)
+    # الأربعاء 22 أبريل 2026 الساعة 10 صباحاً بتوقيت شتاء؛ العطاء القادم الخميس
+    # 23 أبريل، وبعده بأيام بتتغيّر الساعة (آخر جمعة في أبريل)
     now = CAIRO.localize(datetime(2026, 4, 22, 10, 0))  # الأربعاء، قبل التغيير
     nxt, name = get_next_auction_date(now)
     assert name == "الخميس"

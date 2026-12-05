@@ -3,8 +3,9 @@ State management utilities for the Treasury Bills Calculator application.
 أدوات إدارة الحالة لتطبيق حاسبة أذون الخزانة.
 """
 
+from typing import Any, Generic, Optional, TypeVar
+
 import streamlit as st
-from typing import Any, Optional, TypeVar, Generic
 
 T = TypeVar("T")
 
@@ -52,23 +53,6 @@ class StateManager:
             True if key exists, False otherwise
         """
         return key in st.session_state
-
-    @staticmethod
-    def remove(key: str) -> None:
-        """
-        Remove a key from the state.
-
-        Args:
-            key: The key to remove
-        """
-        if key in st.session_state:
-            del st.session_state[key]
-
-    @staticmethod
-    def clear() -> None:
-        """Clear all state."""
-        for key in list(st.session_state.keys()):
-            del st.session_state[key]
 
 
 class Repository(Generic[T]):
@@ -131,12 +115,3 @@ class Repository(Generic[T]):
             True if item exists, False otherwise
         """
         return StateManager.has(self._get_full_key(key))
-
-    def remove(self, key: str) -> None:
-        """
-        Remove an item from the repository.
-
-        Args:
-            key: The key to remove
-        """
-        StateManager.remove(self._get_full_key(key))

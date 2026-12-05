@@ -1,13 +1,9 @@
 # tests/test_db_manager.py
-import sys
-import os
-import pytest
 import pandas as pd
+import pytest
 
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
-
-from db_manager import SQLiteDBManager
 import constants as C
+from db_manager import SQLiteDBManager
 
 
 # =====================

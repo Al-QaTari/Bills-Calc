@@ -5,8 +5,8 @@ from pathlib import Path
 import pandas as pd
 
 import constants as C
-from db_manager import SQLiteDBManager
 import update_data as u
+from db_manager import SQLiteDBManager
 
 
 def _rows(items):
@@ -30,8 +30,8 @@ def test_retired_tenor_gives_no_alert(tmp_path):
             [
                 (91, 24.0, "01/11/2026"),
                 (91, 25.0, "08/11/2026"),
-                (int("3" + "36"), 23.2, "01/03/2026"),
-                (int("3" + "36"), 23.4, "08/03/2026"),
+                (336, 23.2, "01/03/2026"),
+                (336, 23.4, "08/03/2026"),
             ]
         )
     )
@@ -85,6 +85,7 @@ def test_postgres_alert_dedupe_and_retired_tenor(tmp_path, monkeypatch):
         uri = srv.get_uri().replace("postgresql://", "postgres://", 1)
         monkeypatch.setenv("POSTGRES_URI", uri)
         import streamlit as st
+
         import postgres_manager as m
 
         m.dispose_shared_engines()
@@ -96,8 +97,8 @@ def test_postgres_alert_dedupe_and_retired_tenor(tmp_path, monkeypatch):
                 [
                     (91, 24.0, "01/11/2026"),
                     (91, 25.0, "08/11/2026"),
-                    (int("3" + "36"), 23.2, "01/03/2026"),
-                    (int("3" + "36"), 23.4, "08/03/2026"),
+                    (336, 23.2, "01/03/2026"),
+                    (336, 23.4, "08/03/2026"),
                 ]
             )
         )

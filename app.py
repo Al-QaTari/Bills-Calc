@@ -6,33 +6,33 @@ This module contains the main Streamlit application for calculating
 treasury bills yields and secondary market values.
 """
 
-import os
 import logging
-import streamlit as st
-import constants as C
+import os
+
 import sentry_sdk
+import streamlit as st
 from dotenv import load_dotenv
 
+import constants as C
 from db_manager import get_db_manager
-
-from utils import (
-    setup_logging,
-    prepare_arabic_text,
-    load_css,
-    load_light_theme_css,
-    render_boot_cover,
-    load_polish_css,
-    load_auto_dismiss_script,
-)
+from error_handler import suppress_websocket_errors
+from secret_admin_panel import render_secret_admin_panel
 from state_manager import StateManager
+from ui.help_page import render_help_page
+from ui.historical_data_view import render_historical_data_view
 from ui.home_page import render_home_page
+from ui.portfolio import render_portfolio_fragment
 from ui.primary_yield_calculator import render_primary_yield_calculator_fragment
 from ui.secondary_sale_calculator import render_secondary_sale_calculator_fragment
-from ui.portfolio import render_portfolio_fragment
-from ui.historical_data_view import render_historical_data_view
-from ui.help_page import render_help_page
-from secret_admin_panel import render_secret_admin_panel
-from error_handler import suppress_websocket_errors
+from utils import (
+    load_auto_dismiss_script,
+    load_css,
+    load_light_theme_css,
+    load_polish_css,
+    prepare_arabic_text,
+    render_boot_cover,
+    setup_logging,
+)
 
 # Load environment variables
 load_dotenv()
@@ -43,8 +43,6 @@ suppress_websocket_errors()
 # Initialize logging with better error handling
 setup_logging(level=logging.WARNING)
 logging.getLogger().setLevel(logging.WARNING)
-
-# Error suppression is now handled in error_handler.py
 
 # Initialize Sentry for error tracking
 sentry_dsn = os.environ.get("SENTRY_DSN")
@@ -131,9 +129,6 @@ def main():
     except Exception as e:
         logging.warning(f"Page config error (non-critical): {str(e)}")
         # Continue without page config if it fails
-
-    # The Playwright browser is installed via the entrypoint.sh script in the Docker container.
-    # No need to run installation logic here.
 
     # شاشة التغطية أول حاجة تتعرض، قبل أي CSS تقيل
     try:

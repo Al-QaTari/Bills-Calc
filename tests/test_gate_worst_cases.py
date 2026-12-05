@@ -18,10 +18,10 @@ from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 import gate_check  # noqa: E402
+
 import update_data  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -180,11 +180,12 @@ def test_frozen_repo_sqlite_says_behind():
     dates = [dt.datetime.strptime(r[0], "%d/%m/%Y").date() for r in rows if r[0]]
     frozen = max(dates)
     # text MAX() on DD/MM/YYYY is wrong (31/08 sorts above 29/11); the gate
-    # compares parsed dates in Postgres for exactly this reason
-    assert str(frozen) == "2026-11-29"
-    run, why = gate_check.decide(
-        dt.datetime(2026, 12, 4, 8, 0, tzinfo=gate_check.CAIRO), frozen
+    # compares parsed dates in Postgres for exactly this reason.
+    # القرار بيتقاس بالنسبة لتاريخ الملف نفسه، فالاختبار مش مربوط بجلسة معيّنة
+    later = dt.datetime.combine(
+        frozen + dt.timedelta(days=5), dt.time(8, 0), tzinfo=gate_check.CAIRO
     )
+    run, why = gate_check.decide(later, frozen)
     assert run is True and "behind" in why
 
 
@@ -230,7 +231,6 @@ def test_alert_retry_job_exists_and_only_runs_on_a_skip():
 
 
 def test_alert_retry_calls_the_real_check(monkeypatch):
-    sys.path.insert(0, str(ROOT / "scripts"))
     import alert_retry
 
     called = {}
@@ -250,7 +250,6 @@ def test_alert_retry_calls_the_real_check(monkeypatch):
 
 
 def test_alert_retry_survives_a_dead_database(monkeypatch):
-    sys.path.insert(0, str(ROOT / "scripts"))
     import alert_retry
 
     def boom():
@@ -264,7 +263,6 @@ def test_alert_retry_survives_a_dead_database(monkeypatch):
 
 
 def test_alert_retry_does_nothing_without_a_uri():
-    sys.path.insert(0, str(ROOT / "scripts"))
     import alert_retry
 
     def never():

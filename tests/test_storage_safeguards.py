@@ -25,7 +25,8 @@ def test_note_cap_is_on_new_input_only():
     assert C.LEDGER_NOTE_MAX_CHARS == 500
     src = _src("ui", "portfolio.py")
     assert "max_chars=C.LEDGER_NOTE_MAX_CHARS" in src
-    assert '(note or "")[: C.LEDGER_NOTE_MAX_CHARS] or None' in src
+    # المهم المعنى (قصّ الملاحظة الجديدة بس)، مش المسافات اللي black بيغيّرها
+    assert re.search(r'\(note or ""\)\[:\s*C\.LEDGER_NOTE_MAX_CHARS\]\s*or None', src)
     # طبقة الدفتر مابتقصّش أي حاجة: الملاحظات القديمة الطويلة بتفضل زي ما هي
     assert "LEDGER_NOTE_MAX_CHARS" not in _src("ledger.py")
 
@@ -140,8 +141,9 @@ def test_vacuum_ledger_on_real_postgres_keeps_every_row():
     e = dm.make_engine()
     store = ledger.LedgerStore()
     ids = []
-    from tests.test_ledger_v19 import _bill  # noqa: PLC0415
     from datetime import date
+
+    from tests.test_ledger_v19 import _bill  # noqa: PLC0415
 
     for i in range(30):
         r = _bill(date(2026, 1, 1 + i % 28), 91)

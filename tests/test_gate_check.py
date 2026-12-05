@@ -388,7 +388,7 @@ def test_gated_dispatch_goes_through_the_data_check(monkeypatch):
         monkeypatch.setattr(
             gate_check,
             "read_stored_latest",
-            lambda uri, t=10: called.append(1) or dt.date(2026, 12, 3),
+            lambda uri, t=10, seen=called: seen.append(1) or dt.date(2026, 12, 3),
         )
         monkeypatch.setattr(gate_check, "record_run", lambda *a, **k: True)
         env = dict(env, POSTGRES_URI="postgresql://x")

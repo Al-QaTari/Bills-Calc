@@ -171,8 +171,9 @@ def test_unreachable_server_at_startup_raises_and_app_falls_back(
     with pytest.raises(Exception):
         pm.PostgresDBManager()
     assert time.time() - t0 < 15  # connect_timeout=10 bounds the wait
-    import db_manager
     import streamlit as st
+
+    import db_manager
 
     st.cache_resource.clear()
     monkeypatch.setattr(db_manager, "DATA_DIR", tmp_path)
@@ -227,6 +228,7 @@ def test_failed_transaction_returns_connection_to_pool(pm):
 
 def test_container_and_get_db_manager_use_same_engine(pm):
     import streamlit as st
+
     import db_manager
     from dependency_container import DependencyContainer
     from treasury_core.ports import HistoricalDataStore

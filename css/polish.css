@@ -178,7 +178,7 @@ div[data-testid="stAlert"], div[data-testid="stToast"] { animation: polishPop .4
 }
 
 /* =============================================================================
-| v7: خط أحسن، نبض وتوهج أوضح، وألوان متناسقة في الوضعين
+| خط أحسن، نبض وتوهج أوضح، وألوان متناسقة في الوضعين
 ============================================================================= */
 :root {
     --font-family-main: "CairoLocal", "Cairo", "Segoe UI", Tahoma, Geneva, Verdana, "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
@@ -209,12 +209,12 @@ div[data-testid="stMarkdownContainer"], div[data-baseweb="select"], div[data-bas
 code,pre,.stApp code{ font-family: var(--font-family-code) !important; }
 
 /* ---------- عنوان وبطل الصفحة ---------- */
- .light-hero-card{
+.light-hero-card{
     background: var(--hero-bg) !important;
     border: 1.5px solid rgba(var(--glow-rgb), .45) !important;
     animation: heroGlow 4.5s ease-in-out infinite;
 }
- .light-hero-card h1{ text-shadow: var(--title-glow); }
+.light-hero-card h1{ text-shadow: var(--title-glow); }
 .section-header{ /* عناوين الأقسام بنفس إطار وتوهج كارت الهيدر */
     background: var(--hero-bg) !important;
     border: 1.5px solid rgba(var(--glow-rgb), .45) !important;
@@ -316,8 +316,7 @@ div[data-testid="stExpander"] summary svg { color: var(--accent-text) !important
 }
 
 /* بدون بهتان أثناء إعادة التشغيل: Streamlit بيخفّت العناصر لـ 33% كل ما تضغط زرار. */
-[data-stale="true"],
-.stale-element {
+[data-stale="true"] {
     opacity: 1 !important;
     transition: none !important;
 }

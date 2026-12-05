@@ -202,7 +202,6 @@ jobs:
 
       - name: Run data update script
         id: update
-        # --- التعديل الأول: تمرير كل الأسرار المطلوبة للسكريبت ---
         env:
           SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
           POSTGRES_URI: ${{ secrets.POSTGRES_URI }}

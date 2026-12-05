@@ -9,31 +9,33 @@ This module contains the home page functionality including:
 - Auction results display
 """
 
+import logging
 import os
 import time
-import streamlit as st
+from datetime import datetime, timedelta
+from typing import Optional
+
 import pandas as pd
 import pytz
-from datetime import datetime, timedelta
+import streamlit as st
+from sqlalchemy import text
+
+import constants as C
+import ledger
+import ledger_auth
+import update_runner
+from db_manager import get_db_manager
+from dependency_container import container
+from state_manager import StateManager
+from tenors import active_tenors, auction_day_groups, group_label, months_label
+from treasury_core.ports import HistoricalDataStore
+from ui import strips, tenor_trend
 from utils import (
     notify,
     prepare_arabic_text,
-    render_button_spinner,
     render_button_result,
+    render_button_spinner,
 )
-import ledger
-import ledger_auth
-from ui import strips
-from ui import tenor_trend
-from state_manager import StateManager
-from dependency_container import container
-from treasury_core.ports import HistoricalDataStore
-from db_manager import get_db_manager
-from sqlalchemy import text
-import constants as C
-from tenors import active_tenors, auction_day_groups, group_label, months_label
-import logging
-import update_runner
 
 logger = logging.getLogger(__name__)
 
@@ -265,7 +267,7 @@ def _cached_all_history(_db_adapter, _name: str):
     try:
         return _db_adapter.load_all_historical_data()
     except Exception as e:
-        logging.warning(f"history load failed ({type(e).__name__}): {e}")
+        logger.warning(f"history load failed ({type(e).__name__}): {e}")
         return pd.DataFrame()
 
 
@@ -304,36 +306,12 @@ def get_next_auction_date(today: datetime) -> tuple:
     )
 
 
-def format_countdown(time_delta: timedelta) -> str:
-    """
-    Format countdown time in Arabic.
-    تنسيق الوقت المتبقي باللغة العربية.
-
-    Args:
-        time_delta: Time difference
-
-    Returns:
-        Formatted countdown string
-    """
-    parts = []
-    days = time_delta.days
-    hours = time_delta.seconds // 3600
-    minutes = (time_delta.seconds % 3600) // 60
-    if days > 0:
-        parts.append(f"{days} يوم")
-    if hours > 0:
-        parts.append(f"{hours} ساعة")
-    if minutes > 0 and not parts:
-        parts.append(f"{minutes} دقيقة")
-    return " و ".join(parts) if parts else "قريباً جداً"
-
-
 def display_auction_results(
     title: str,
     info: str,
     df: pd.DataFrame,
     expected_tenors: list,
-    hist_df: pd.DataFrame = None,
+    hist_df: Optional[pd.DataFrame] = None,
 ):
     """
     Display auction results in a formatted way.
@@ -438,7 +416,7 @@ def _db_is_connected(_manager, name: str) -> bool:
             conn.execute(text("SELECT 1"))
         return True
     except Exception as e:
-        logging.warning(f"DB ping failed ({name}): {type(e).__name__}")
+        logger.warning(f"DB ping failed ({name}): {type(e).__name__}")
         return False
 
 
@@ -452,7 +430,7 @@ def db_status() -> tuple:
             return "fallback", db_name
         return "ok", db_name
     except Exception as e:
-        logging.warning(f"DB status skipped: {str(e)}")
+        logger.warning(f"DB status skipped: {str(e)}")
         return "unknown", ""
 
 
@@ -494,7 +472,6 @@ def render_home_page():
 
     # Calculate next auction date
     now_cairo = datetime.now(pytz.timezone(C.TIMEZONE))
-    # تعريف المتغيرين قبل استخدامهما
     next_auction_dt, next_auction_day = get_next_auction_date(now_cairo)
 
     # لو النهارده يوم عطاء (خميس/أحد) وبيانات عطاء النهارده دخلت قاعدة البيانات

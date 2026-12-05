@@ -7,10 +7,6 @@ import gaps
 from gaps import find_session_gaps, issue_tuesday
 
 
-def _sun(d, m, y=2026, tenor=91):
-    return (tenor, f"{d:02d}/{m:02d}/{y}")
-
-
 def test_normal_weekly_pattern_has_no_gaps():
     rows = [
         (91, "02/08/2026"),
@@ -120,8 +116,9 @@ def test_postgres_manager_uses_new_detector(monkeypatch):
         monkeypatch.setenv(
             "POSTGRES_URI", srv.get_uri().replace("postgresql://", "postgres://", 1)
         )
-        import postgres_manager as m
         from sqlalchemy import text
+
+        import postgres_manager as m
 
         m.dispose_shared_engines()
         db = m.PostgresDBManager()

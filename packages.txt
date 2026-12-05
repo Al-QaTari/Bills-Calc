@@ -18,11 +18,7 @@ libasound2
 libatspi2.0-0
 libxshmfence1
 libcups2
-xvfb
 libpq-dev
-wget
-unzip
 libxml2-dev
 libxslt1-dev
 zlib1g-dev
-gosu

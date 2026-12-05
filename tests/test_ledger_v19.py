@@ -10,6 +10,8 @@ from sqlalchemy import create_engine
 import ledger
 from tests.test_ledger import _row
 
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
+
 TODAY = date(2026, 11, 27)
 
 
@@ -113,7 +115,6 @@ def test_due_alerts_day_before_and_due_day_once_per_bill():
 
 
 def test_alert_script_dry_run_does_not_send(capsys):
-    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
     import ledger_maturity_alert as m
 
     store = ledger.LedgerStore(engine=create_engine("sqlite://"))
@@ -144,7 +145,6 @@ def test_alert_script_dry_run_does_not_send(capsys):
 
 
 def test_send_without_telegram_secrets_returns_false(monkeypatch):
-    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
     import ledger_maturity_alert as m
 
     monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
@@ -186,7 +186,6 @@ def test_ledger_page_isolated_from_calculators_and_admin():
 
 def test_four_runs_a_day_no_duplicates_full_lifecycle():
     """4 تشغيلات في اليوم على مدى أيام: تنبيه بيوم + تنبيه يوم الاستحقاق، ولا تكرار."""
-    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
     import ledger_maturity_alert as m
 
     store = ledger.LedgerStore(engine=create_engine("sqlite://"))
@@ -199,7 +198,7 @@ def test_four_runs_a_day_no_duplicates_full_lifecycle():
                 day,
                 store.list_all(),
                 True,
-                sender=lambda t: sent.append((day, t)) or True,
+                sender=lambda t, d=day: sent.append((d, t)) or True,
                 store=store,
             )
         day += timedelta(days=1)
@@ -225,7 +224,6 @@ def test_legacy_alerted_on_does_not_block_new_stages_and_empty_ledger_is_quiet()
 
 
 def test_unavailable_reason_names_cause_without_leaking_details(monkeypatch):
-    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
     import ledger_maturity_alert as m
 
     monkeypatch.setenv("POSTGRES_URI", "postgresql://u:secretpw@host.example/db")

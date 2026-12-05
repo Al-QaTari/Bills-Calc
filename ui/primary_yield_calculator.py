@@ -1,21 +1,20 @@
 # ui/primary_yield_calculator.py
 import streamlit as st
-from utils import notify
+
+import constants as C
+import ledger
 from factories import InputModelFactory
+from state_manager import Repository, StateManager
+from tenors import active_tenors, calc_days
 from treasury_core.calculations import calculate_primary_yield
+from treasury_core.models import PrimaryYieldResult
+from ui.portfolio import remember_calculation, render_save_to_ledger
 from utils import (
-    prepare_arabic_text,
     format_currency,
-    quiet_spinner,
+    notify,
+    prepare_arabic_text,
     validate_face_value,
 )
-from state_manager import Repository, StateManager
-from treasury_core.models import PrimaryYieldResult
-import constants as C
-from tenors import active_tenors, calc_days
-from decimal import Decimal
-import ledger
-from ui.portfolio import remember_calculation, render_save_to_ledger
 
 # إنشاء خزان للنتائج
 primary_results_repo = Repository[PrimaryYieldResult]("primary_yield")
@@ -23,6 +22,8 @@ primary_results_repo = Repository[PrimaryYieldResult]("primary_yield")
 
 def render_primary_yield_calculator():
     """عرض حاسبة العائد الأساسية"""
+    # جدول كل الجلسات: منه بتتحدد الآجال المتاحة والأيام الفعلية لكل أجل
+    hist_df = StateManager.get("historical_df")
     with st.container():
         # ترتيب مربعات الإدخال في صف أفقي واحد من 4 أعمدة
         col1, col2, col3, col4 = st.columns(4)
@@ -46,11 +47,7 @@ def render_primary_yield_calculator():
                 unsafe_allow_html=True,
             )
             df_data = StateManager.get("df_data", None)
-            default_yield = 25.0000
-            if isinstance(default_yield, Decimal):
-                default_yield_float = float(default_yield)
-            else:
-                default_yield_float = default_yield
+            default_yield_float = 25.0
             if "use_latest" in st.session_state:
                 use_latest = st.session_state["use_latest"]
             else:
@@ -89,9 +86,7 @@ def render_primary_yield_calculator():
                 """<div class='input-label'>أجل الإذن (يوم)</div>""",
                 unsafe_allow_html=True,
             )
-            tenor_options = active_tenors(
-                st.session_state.get("_df_data_for_tenors"), C.TENORS
-            )
+            tenor_options = active_tenors(hist_df, C.TENORS)
             tenor = st.selectbox(
                 label="أجل الإذن",
                 label_visibility="collapsed",
@@ -132,7 +127,6 @@ def render_primary_yield_calculator():
             value=use_latest,
             key="use_latest",
         )
-        st.markdown("</div>", unsafe_allow_html=True)
 
         face_value_error = validate_face_value(face_value)
         if face_value_error:
@@ -148,37 +142,34 @@ def render_primary_yield_calculator():
 
     if calculate_button:
         try:
-            with quiet_spinner():
-                input_model = InputModelFactory.create_primary_yield_input(
-                    {
-                        "face_value": face_value,
-                        "yield_rate": yield_rate,
-                        "tenor": calc_days(
-                            tenor, st.session_state.get("_df_data_for_tenors")
-                        ),
-                        "tax_rate": tax_rate,
-                    }
-                )
-                result = calculate_primary_yield(input_model)
-                primary_results_repo.save("latest", result)
-                _days = calc_days(tenor, st.session_state.get("_df_data_for_tenors"))
-                primary_results_repo.save(
-                    "inputs",
-                    {
-                        "face_value": face_value,
-                        "yield_rate": yield_rate,
-                        "tenor": _days,
-                        "tax_rate": tax_rate,
-                    },
-                )
-                remember_calculation(face_value, yield_rate, _days, tax_rate, result)
-                display_primary_results(
-                    result,
-                    face_value,
-                    yield_rate,
-                    calc_days(tenor, st.session_state.get("_df_data_for_tenors")),
-                    tax_rate,
-                )
+            input_model = InputModelFactory.create_primary_yield_input(
+                {
+                    "face_value": face_value,
+                    "yield_rate": yield_rate,
+                    "tenor": calc_days(tenor, hist_df),
+                    "tax_rate": tax_rate,
+                }
+            )
+            result = calculate_primary_yield(input_model)
+            primary_results_repo.save("latest", result)
+            _days = calc_days(tenor, hist_df)
+            primary_results_repo.save(
+                "inputs",
+                {
+                    "face_value": face_value,
+                    "yield_rate": yield_rate,
+                    "tenor": _days,
+                    "tax_rate": tax_rate,
+                },
+            )
+            remember_calculation(face_value, yield_rate, _days, tax_rate, result)
+            display_primary_results(
+                result,
+                face_value,
+                yield_rate,
+                calc_days(tenor, hist_df),
+                tax_rate,
+            )
         except Exception as e:
             notify("error", f"خطأ في الحساب: {str(e)}")
     elif not face_value_error and primary_results_repo.exists("latest"):

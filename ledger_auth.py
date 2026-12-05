@@ -12,9 +12,9 @@ import threading
 import time
 
 import streamlit as st
-from utils import notify
 
 import constants as C
+from utils import notify
 
 _AUTH_KEY = "ledger_auth_expiry"
 _ATTEMPTS_KEY = "ledger_auth_attempts"

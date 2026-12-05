@@ -76,7 +76,7 @@ def test_polish_css_missing_file_is_safe(tmp_path):
     md.assert_not_called()
 
 
-def test_v7_typography_and_pulse_rules_present():
+def test_typography_and_pulse_rules_present():
     from pathlib import Path
 
     css = Path("css/polish.css").read_text(encoding="utf-8")

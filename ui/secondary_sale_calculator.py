@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 Streamlit UI module for the Secondary Sale Calculator.
 
@@ -9,21 +8,19 @@ of treasury bills, calculating potential profits or losses based on various inpu
 from datetime import datetime, timedelta
 
 import pytz
-
 import streamlit as st
-from utils import notify
 
 import constants as C
-from tenors import active_tenors, calc_days
 from factories import InputModelFactory
-from state_manager import Repository
+from state_manager import Repository, StateManager
+from tenors import active_tenors, calc_days
 from treasury_core.calculations import analyze_secondary_sale
-from ui.portfolio import render_sale_to_ledger
 from treasury_core.models import SecondarySaleResult
+from ui.portfolio import render_sale_to_ledger
 from utils import (
     format_currency,
+    notify,
     prepare_arabic_text,
-    quiet_spinner,
     validate_face_value,
 )
 
@@ -99,6 +96,8 @@ def display_secondary_results(result: SecondarySaleResult):
 
 def render_secondary_sale_calculator():
     """Renders the secondary sale calculator interface and handles user interactions."""
+    # جدول كل الجلسات: منه بتتحدد الآجال المتاحة والأيام الفعلية لكل أجل
+    hist_df = StateManager.get("historical_df")
     with st.container():
         df_data = st.session_state.get("df_data")
         use_latest_original = st.session_state.get("use_latest_original", False)
@@ -117,7 +116,7 @@ def render_secondary_sale_calculator():
         with row1_col3:
             original_tenor = st.selectbox(
                 prepare_arabic_text("أجل الإذن الأصلي"),
-                active_tenors(st.session_state.get("_df_data_for_tenors"), C.TENORS),
+                active_tenors(hist_df, C.TENORS),
                 format_func=lambda x: f"{x} يوم",
                 key="sec_tenor",
             )
@@ -149,9 +148,7 @@ def render_secondary_sale_calculator():
 
         row2_col1, row2_col2, row2_col3 = st.columns(3)
         with row2_col1:
-            tenor_days = calc_days(
-                original_tenor, st.session_state.get("_df_data_for_tenors")
-            )
+            tenor_days = calc_days(original_tenor, hist_df)
             max_holding = tenor_days - 1
             holding_days = st.number_input(
                 prepare_arabic_text("عدد أيام الاحتفاظ"),
@@ -227,21 +224,20 @@ def render_secondary_sale_calculator():
 
     if calculate_button:
         try:
-            with quiet_spinner():
-                inputs = {
-                    "face_value": face_value,
-                    "original_yield": original_yield,
-                    "original_tenor": tenor_days,
-                    "holding_days": holding_days,
-                    "secondary_yield": secondary_yield,
-                    "tax_rate": tax_rate,
-                }
-                input_model = InputModelFactory.create_secondary_sale_input(inputs)
-                result = analyze_secondary_sale(input_model)
+            inputs = {
+                "face_value": face_value,
+                "original_yield": original_yield,
+                "original_tenor": tenor_days,
+                "holding_days": holding_days,
+                "secondary_yield": secondary_yield,
+                "tax_rate": tax_rate,
+            }
+            input_model = InputModelFactory.create_secondary_sale_input(inputs)
+            result = analyze_secondary_sale(input_model)
 
-                secondary_results_repo.save("latest", result)
-                secondary_results_repo.save("inputs", inputs)
-                result_to_display = result
+            secondary_results_repo.save("latest", result)
+            secondary_results_repo.save("inputs", inputs)
+            result_to_display = result
 
         except Exception as e:
             notify("error", f"خطأ في التحليل: {e}")

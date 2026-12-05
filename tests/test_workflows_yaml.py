@@ -20,7 +20,8 @@ def test_workflow_is_valid_yaml_with_jobs_and_steps(path):
     with open(path, encoding="utf-8") as f:
         doc = yaml.safe_load(f)  # أي colon أو indent غلط هنا بيفشل
     assert isinstance(doc, dict) and doc.get("jobs")
-    assert "on" in doc or True in doc  # YAML 1.1 بيقرأ on كـ True
+    # YAML 1.1 بيقرأ "on" كـ True، فبنقبل المفتاحين
+    assert doc.get("on", doc.get(True)), "workflow without a trigger"
     for name, job in doc["jobs"].items():
         for step in job.get("steps", []):
             assert "run" in step or "uses" in step, f"{name}: step without run/uses"

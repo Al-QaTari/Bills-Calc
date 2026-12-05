@@ -509,8 +509,9 @@ def test_postgres_end_to_end(monkeypatch, official_file):
         monkeypatch.setenv(
             "POSTGRES_URI", srv.get_uri().replace("postgresql://", "postgres://", 1)
         )
-        import postgres_manager as m
         from sqlalchemy import text
+
+        import postgres_manager as m
 
         m.dispose_shared_engines()
         db = m.PostgresDBManager()

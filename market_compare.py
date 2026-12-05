@@ -155,8 +155,8 @@ def stats_takeaway(stats: pd.DataFrame) -> str:
     best = stats.loc[stats["avg"].idxmax()]
     msg = f"في الفترة دي، أعلى متوسط عائد كان لأجل {int(best['tenor'])} يوم ({pct(best['avg'])})."
     diffs = (stats["last"] - stats["avg"]).round(2)
-    below = [int(t) for t, d in zip(stats["tenor"], diffs) if d <= -0.5]
-    above = [int(t) for t, d in zip(stats["tenor"], diffs) if d >= 0.5]
+    below = [int(t) for t, d in zip(stats["tenor"], diffs, strict=False) if d <= -0.5]
+    above = [int(t) for t, d in zip(stats["tenor"], diffs, strict=False) if d >= 0.5]
     if below:
         msg += (
             " آخر عائد أقل من المتوسط في: " + "، ".join(f"{t} يوم" for t in below) + "."

@@ -33,8 +33,7 @@ AGE=$(( (NOW-LAST)/86400 ))
 if [ "$H" = "$OLD" ] && [ "$AGE" -lt "$MAX_AGE_DAYS" ]; then echo "SKIP nothing changed in the ledger and last backup is $AGE days old"; exit 0; fi
 mkdir -p backups; F="backups/db_$(date -u +%Y%m%d_%H%M%S).dump.gpg"
 pg_dump "$POSTGRES_URI" -Fc --no-owner --no-acl | gpg --batch --yes --pinentry-mode loopback --symmetric --cipher-algo AES256 --passphrase-fd 3 -o "$F" 3<<<"$BACKUP_PASSPHRASE"
-# integrity: decrypt and read the table of contents
-# integrity check: decrypt to a temp file and read its table of contents
+# integrity: decrypt to a temp file and read its table of contents
 # (piping into pg_restore -l breaks: it stops reading early and gpg then fails under pipefail once the dump is bigger than the pipe buffer)
 gpg --batch -q -d --pinentry-mode loopback --passphrase-fd 3 -o "$W/check.dump" "$F" 3<<<"$BACKUP_PASSPHRASE" || { echo "FAIL backup file is not readable"; exit 1; }
 TOC=$(pg_restore -l "$W/check.dump") || { echo "FAIL backup file is not readable"; exit 1; }

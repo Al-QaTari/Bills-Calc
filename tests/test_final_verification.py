@@ -8,8 +8,6 @@
 5) إعادة المحاولة async في backoff_retry.
 """
 
-import os
-import sys
 import asyncio
 from decimal import Decimal
 from fractions import Fraction
@@ -17,11 +15,9 @@ from fractions import Fraction
 import pandas as pd
 import pytest
 
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
-
 import constants as C
 from db_manager import SQLiteDBManager
-from treasury_core.calculations import calculate_primary_yield, analyze_secondary_sale
+from treasury_core.calculations import analyze_secondary_sale, calculate_primary_yield
 from treasury_core.models import PrimaryYieldInput, SecondarySaleInput
 
 # ---------- 1) اتساق الآجال ----------

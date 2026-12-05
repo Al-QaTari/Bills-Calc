@@ -3,10 +3,11 @@ Dependency injection container for the Treasury Bills Calculator application.
 حاوية حقن التبعيات لتطبيق حاسبة أذون الخزانة.
 """
 
-from typing import Dict, Type, Any
-from treasury_core.ports import YieldDataSource, HistoricalDataStore
+from typing import Any, Dict, Type
+
 from cbe_scraper import CbeScraper
 from db_manager import get_db_manager
+from treasury_core.ports import HistoricalDataStore, YieldDataSource
 
 
 class DependencyContainer:

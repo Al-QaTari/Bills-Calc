@@ -407,13 +407,7 @@ def test_admin_panel_sender_mock():
     pytest.importorskip("streamlit")
     import secret_admin_panel as S
 
-    obj = (
-        S.SecretAdminPanel.__new__(S.SecretAdminPanel)
-        if hasattr(S, "SecretAdminPanel")
-        else None
-    )
-    if obj is None:
-        pytest.skip("class name differs")
+    obj = S.SecretAdminPanel.__new__(S.SecretAdminPanel)
     obj.telegram_token = TOKEN
     obj.telegram_chat_id = CHAT
     with mock.patch.object(S.requests, "post", return_value=_resp()) as p:

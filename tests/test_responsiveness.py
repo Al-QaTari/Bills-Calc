@@ -132,6 +132,7 @@ def test_db_status_never_breaks_page(monkeypatch):
 
 def test_db_ping_real_sqlite(tmp_path):
     from sqlalchemy import create_engine
+
     import ui.home_page as hp
 
     class M:
