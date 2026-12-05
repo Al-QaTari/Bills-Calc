@@ -12,7 +12,7 @@ This module contains the home page functionality including:
 import logging
 import os
 import time
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Optional
 
 import pandas as pd
@@ -21,6 +21,7 @@ import streamlit as st
 from sqlalchemy import text
 
 import constants as C
+import db_refresh
 import ledger
 import ledger_auth
 import update_runner
@@ -41,16 +42,27 @@ logger = logging.getLogger(__name__)
 
 
 def update_data_async(
-    force_refresh: bool = False, is_force_update: bool = False
+    force_refresh: bool = False,
+    is_force_update: bool = False,
+    shown_session: Optional[date] = None,
 ) -> bool:
     """
     Start the data update in the background (never blocks the page).
     بيبدأ التحديث في الخلفية ويرجع فورًا. لو فيه تحديث شغال بالفعل مبيبدأش واحد تاني.
 
+    فيه نوعين، والاتنين بيتشاركوا نفس الحالة والـ single-flight:
+    - التحديث الشامل (لوحة الأدمن): نفس السكريبت القديم update_data.py --force-refresh،
+      اللي بيروح لموقع البنك المركزي ويحفظ ويبعت تنبيهات تليجرام.
+    - التحديث السريع (الصفحة الرئيسية): قراءة أحدث بيانات محفوظة من القاعدة بس —
+      مفيش متصفح ولا موقع ولا تنبيهات ولا كتابة، وبيخلص في ثواني.
+
     Returns True if a new update started, False if one was already running.
     """
-    return update_runner.start(
-        force_refresh=force_refresh, kind="full" if is_force_update else "quick"
+    if is_force_update:
+        return update_runner.start(force_refresh=True, kind="full")
+    db_adapter = container.get(HistoricalDataStore)
+    return update_runner.start_db_refresh(
+        lambda: db_refresh.read_latest_snapshot(db_adapter, shown_session)
     )
 
 
@@ -65,6 +77,51 @@ def _update_result_message(state: dict) -> tuple:
     status = state.get("status")
     result = state.get("result")
     kind_label = "الشامل" if full else "السريع"
+
+    # التحديث السريع: مفيش سكريبت ومفيش موقع، فالكلام عن اللي في القاعدة نفسها.
+    if not full:
+        detail = state.get("detail") or {}
+        latest = detail.get("latest_session")
+        # عزل LTR حوالين التاريخ: من غيره المتصفح بيعكس ترتيب الأرقام جوه نص عربي
+        latest_txt = f"\u2066{latest}\u2069" if latest else ""
+        if status == "success" and result == "db_newer":
+            return (
+                "success",
+                f"✅ التحديث السريع خلص - فيه عطاء أحدث في القاعدة ({latest_txt}) وظهر دلوقتي",
+            )
+        if status == "success" and result == "db_same":
+            return (
+                "success",
+                "✅ التحديث السريع خلص - مفيش حاجة أحدث في القاعدة، "
+                f"آخر عطاء محفوظ {latest_txt}",
+            )
+        if status == "success" and result == "db_empty":
+            return (
+                "error",
+                "❌ القاعدة مفيهاش أي عطاءات محفوظة - التحديث الشامل هو اللي بيجيب البيانات من الموقع",
+            )
+        if status == "success" and result == "failed":
+            return (
+                "error",
+                "❌ التحديث السريع ما اكتملش - جرّب تاني (التفاصيل في سجل التطبيق)",
+            )
+        if status == "timeout":
+            return (
+                "error",
+                "⏰ قاعدة البيانات ماردتش في الوقت المتوقع - جرّب تاني بعد شوية",
+            )
+        if status == "success":
+            return ("success", "✅ التحديث السريع خلص")
+        logger.error(
+            "quick refresh failed (stderr=%s): %s",
+            state.get("returncode"),
+            (state.get("stderr") or "")[-2000:],
+        )
+        return (
+            "error",
+            "❌ مقدرتش أقرا من قاعدة البيانات - جرّب تاني بعد شوية (التفاصيل في سجل التطبيق)",
+        )
+
     if status == "success" and result == "failed":
         return (
             "error",
@@ -130,9 +187,7 @@ def render_update_status() -> None:
         return
     if run_id and st.session_state.get("update_seen_run") != run_id:
         st.session_state.update_seen_run = run_id
-        _cached_latest_data.clear()
-        _cached_telegram_status.clear()
-        _cached_gate_run.clear()
+        _clear_live_caches()
         level, text = _update_result_message(state)
         # لون اسم الزر بعد التحديث: أخضر (فيه جديد) / أبيض (مفيش جديد) / أحمر (فشل). بيفضل 15 ثانية وبيرجع.
         st.session_state["update_label"] = {
@@ -144,7 +199,9 @@ def render_update_status() -> None:
             "result": (
                 "fail"
                 if level == "error"
-                else ("new" if state.get("result") == "new_data" else "none")
+                else (
+                    "new" if state.get("result") in ("new_data", "db_newer") else "none"
+                )
             ),
             "at": time.time(),
         }
@@ -257,8 +314,32 @@ def _portfolio_strip_rows(unlocked: bool) -> list:
 
 @st.cache_data(ttl=60, show_spinner=False)
 def _cached_latest_data(_db_adapter, _name: str):
-    """آخر بيانات للعرض: بتتخزن دقيقة، وبتتمسح أول ما تحديث يخلص."""
+    """آخر بيانات للعرض: بتتخزن دقيقة، وبتتمسح أول ما تحديث يبدأ أو يخلص."""
     return _db_adapter.load_latest_data()
+
+
+def _clear_live_caches() -> None:
+    """بيمسح كاشات القراءة من القاعدة، فأي قراءة بعد كده تبقى طازة."""
+    _cached_latest_data.clear()
+    _cached_all_history.clear()
+    _cached_telegram_status.clear()
+    _cached_gate_run.clear()
+    _cached_strip_rows.clear()
+
+
+def _clear_caches_on_state_change() -> None:
+    """بيمسح الكاشات قبل تحميل بيانات الصفحة أول ما حالة التحديث تتغير (يبدأ/يخلص).
+
+    ليه هنا ومش في render_update_status؟ لأن render_update_status بيتنده بعد ما
+    الصفحة تكون حمّلت بياناتها، فاللي بيتعرض في نفس التشغيل بيفضل قديم لحد التشغيل
+    اللي بعده. لما المسح يحصل قبل التحميل، البيانات الجديدة بتظهر في نفس التشغيل
+    اللي بيطلع فيه كارت النتيجة.
+    """
+    state = update_runner.get_state()
+    sig = (state.get("run_id"), state.get("status"))
+    if st.session_state.get("live_read_sig") != sig:
+        st.session_state["live_read_sig"] = sig
+        _clear_live_caches()
 
 
 @st.cache_data(ttl=300, show_spinner=False)
@@ -455,6 +536,8 @@ def render_home_page():
     )
 
     # Load data from database
+    # لو حالة التحديث اتغيرت (بدأ أو خلص)، الكاشات بتتمسح الأول عشان البيانات تتحمّل طازة
+    _clear_caches_on_state_change()
     db_adapter = container.get(HistoricalDataStore)
     data_df, last_update = _cached_latest_data(db_adapter, type(db_adapter).__name__)
     StateManager.set("df_data", data_df)
@@ -540,8 +623,9 @@ def render_home_page():
         width="content",
     )
     if update_btn_clicked:
-        # بيبدأ في الخلفية ويرجع فورًا: الصفحة متتوقفش، والتقدم بيظهر تحت (render_update_status)
-        update_data_async(force_refresh=True, is_force_update=False)
+        # السريع: قراءة من القاعدة بس (مفيش متصفح ولا موقع ولا تنبيهات)، وبيخلص في ثواني.
+        # بنبعت تاريخ الجلسة المعروض عشان الرسالة تقول إذا كان فيه أحدث في القاعدة ولا لأ.
+        update_data_async(shown_session=latest_session_date)
         st.rerun()
 
     # زر الانتقال إلى موقع البنك المركزي (بلون داكن وتفاعل hover)

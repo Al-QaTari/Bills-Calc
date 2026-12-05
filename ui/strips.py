@@ -253,7 +253,7 @@ def general_items(
         items.append(
             (
                 "a",
-                f"البيانات آخر تحديث لها {stale_date} (منذ {stale_days} يوم) - اضغط تحديث سريع",
+                f"البيانات آخر تحديث لها {stale_date} (منذ {stale_days} يوم) - تحتاج تحديثًا شاملًا",
             )
         )
     return items

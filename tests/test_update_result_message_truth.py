@@ -24,34 +24,38 @@ def _admin_update_block() -> str:
 def test_new_data_says_a_new_auction_was_fetched():
     from ui import home_page
 
-    for kind in ("quick", "full"):
-        level, text = home_page._update_result_message(
-            {"status": "success", "kind": kind, "result": "new_data"}
-        )
-        assert level == "success"
-        assert "عطاء جديد" in text and "اتجلب" in text
-        assert "مفيش عطاء جديد" not in text
+    # "اتجلب من الموقع" بقيت للشامل بس: السريع مبقاش بيروح للموقع خالص
+    level, text = home_page._update_result_message(
+        {"status": "success", "kind": "full", "result": "new_data"}
+    )
+    assert level == "success"
+    assert "عطاء جديد" in text and "اتجلب" in text
+    assert "مفيش عطاء جديد" not in text
 
 
 def test_no_new_data_does_not_claim_new_data_was_fetched():
     from ui import home_page
 
-    for kind in ("quick", "full"):
-        level, text = home_page._update_result_message(
-            {"status": "success", "kind": kind, "result": "no_new_data"}
-        )
-        assert level == "success"
-        # النص اللي كان بيكذب: "تم جلب أحدث البيانات"
-        assert "تم جلب" not in text and "اتجلب" not in text
-        assert "مفيش عطاء جديد" in text
-        assert "الأحدث" in text  # آخر عطاء في القاعدة هو الأحدث
+    level, text = home_page._update_result_message(
+        {"status": "success", "kind": "full", "result": "no_new_data"}
+    )
+    assert level == "success"
+    # النص اللي كان بيكذب: "تم جلب أحدث البيانات"
+    assert "تم جلب" not in text and "اتجلب" not in text
+    assert "مفيش عطاء جديد" in text
+    assert "الأحدث" in text  # آخر عطاء في القاعدة هو الأحدث
 
 
 def test_kind_is_named_in_the_message():
     from ui import home_page
 
     _, quick = home_page._update_result_message(
-        {"status": "success", "kind": "quick", "result": "no_new_data"}
+        {
+            "status": "success",
+            "kind": "quick",
+            "result": "db_same",
+            "detail": {"latest_session": "03/12/2026"},
+        }
     )
     _, full = home_page._update_result_message(
         {"status": "success", "kind": "full", "result": "no_new_data"}
@@ -82,13 +86,18 @@ def test_timeout_and_crash_stay_errors():
     from ui import home_page
 
     level, text = home_page._update_result_message(
-        {"status": "timeout", "kind": "quick"}
+        {"status": "timeout", "kind": "full"}
     )
     assert level == "error" and "انتهت مهلة" in text
+    # السريع بقى بيقرا من القاعدة، فالفشل بيقول كده (مش "فشل التحديث من الموقع")
+    level, text = home_page._update_result_message(
+        {"status": "timeout", "kind": "quick"}
+    )
+    assert level == "error" and "ماردتش" in text
     level, text = home_page._update_result_message(
         {"status": "failed", "kind": "quick", "stderr": "boom"}
     )
-    assert level == "error" and "فشل التحديث" in text and "boom" not in text
+    assert level == "error" and "مقدرتش أقرا" in text and "boom" not in text
 
 
 # ---------------- كارت واحد بس لكل تشغيل ----------------
