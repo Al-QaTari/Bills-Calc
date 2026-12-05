@@ -115,8 +115,15 @@ def test_decide_ignores_the_clock_beyond_the_window_rule():
 # ---------------------------------------------------------------- fail-open
 
 
-def _run_main(monkeypatch, env, reader):
+def _run_main(monkeypatch, env, reader, recorded=None):
     monkeypatch.setattr(gate_check, "read_stored_latest", reader)
+    recorded = [] if recorded is None else recorded
+
+    def fake_record(uri, run, reason, timeout_s=10):
+        recorded.append((uri, run, reason))
+        return True
+
+    monkeypatch.setattr(gate_check, "record_run", fake_record)
     out = io.StringIO()
     code = gate_check.main(env=env, stream=out, summary_path="")
     return code, out.getvalue()
@@ -178,6 +185,142 @@ def test_gate_never_reads_the_repo_sqlite():
     source = (ROOT / "scripts" / "gate_check.py").read_text(encoding="utf-8")
     assert "sqlite" not in source.lower()
     assert "cbe_historical_data.db" not in source
+
+
+# ------------------------------------------------- the heartbeat row the app reads
+
+
+class _FakeCursor:
+    def __init__(self, sink):
+        self.sink = sink
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def execute(self, sql, params=None):
+        self.sink.append((" ".join(sql.split()), params))
+
+
+class _FakeConn:
+    def __init__(self, sink, autocommit=False):
+        self.sink = sink
+        self.autocommit = autocommit
+
+    def cursor(self):
+        return _FakeCursor(self.sink)
+
+    def close(self):
+        self.sink.append(("CLOSED", None))
+
+
+def _connect(sink):
+    return lambda uri, **kw: _FakeConn(sink)
+
+
+def test_record_run_writes_one_row_that_is_overwritten():
+    sink = []
+    assert gate_check.record_run(
+        "postgres://x", True, "stored 2026-12-03 covers", connect=_connect(sink)
+    )
+    sql = [s for s, _ in sink]
+    assert any(
+        s.startswith("CREATE TABLE IF NOT EXISTS pipeline_heartbeat") for s in sql
+    )
+    upsert = next(s for s in sql if s.startswith("INSERT INTO pipeline_heartbeat"))
+    assert "ON CONFLICT (id) DO UPDATE" in upsert  # صف واحد بس، مبيتراكمش
+    assert ("run", "stored 2026-12-03 covers") in [p for _, p in sink if p]
+    assert sink[-1][0] == "CLOSED"
+
+
+def test_record_run_marks_a_skip_and_caps_the_reason():
+    sink = []
+    gate_check.record_run("postgres://x", False, "x" * 500, connect=_connect(sink))
+    params = [p for _, p in sink if p and len(p) == 2][0]
+    assert params[0] == "skip"
+    assert len(params[1]) == gate_check.REASON_MAX
+
+
+def test_record_run_failure_never_reaches_the_gate():
+    def down(uri, **kw):
+        raise OSError("connection refused")
+
+    assert gate_check.record_run("postgres://x", True, "why", connect=down) is False
+
+
+def test_a_scheduled_run_records_itself(monkeypatch):
+    recorded = []
+    code, out = _run_main(
+        monkeypatch,
+        {"EVENT": "schedule", "POSTGRES_URI": "postgres://x"},
+        lambda uri, timeout_s=10: dt.date(2026, 12, 3),
+        recorded=recorded,
+    )
+    assert out.strip() == "run=false"
+    assert len(recorded) == 1
+    uri, run, reason = recorded[0]
+    assert uri == "postgres://x" and run is False and reason
+
+
+def test_the_cron_job_dispatch_writes_the_heartbeat(monkeypatch):
+    # اللي شايل الحمل فعلاً: cron-job.org بيبعت dispatch بـ gated=true. لو ده
+    # ما كتبش الصف، الشريط هيحمر بعد 30 ساعة على التطبيق الحقيقي.
+    recorded = []
+    monkeypatch.setattr(
+        gate_check, "read_stored_latest", lambda uri, timeout_s=10: dt.date(2026, 12, 3)
+    )
+    monkeypatch.setattr(
+        gate_check,
+        "record_run",
+        lambda uri, run, reason, timeout_s=10: recorded.append((uri, run, reason)),
+    )
+    out = io.StringIO()
+    code = gate_check.main(
+        env={
+            "EVENT": "workflow_dispatch",
+            "GATED": "true",
+            "POSTGRES_URI": "postgres://x",
+        },
+        stream=out,
+        summary_path="",
+        probe=lambda: "",
+        now=at(2026, 12, 4, 8, 0),
+    )
+    assert code == 0 and out.getvalue().strip() == "run=false"
+    assert len(recorded) == 1 and recorded[0][0] == "postgres://x"
+
+
+def test_a_manual_run_never_writes_the_heartbeat(monkeypatch):
+    recorded = []
+    _run_main(
+        monkeypatch, {"EVENT": "workflow_dispatch"}, lambda *a, **k: None, recorded
+    )
+    assert recorded == []
+
+
+def test_a_dead_database_still_records_and_still_scrapes(monkeypatch):
+    recorded = []
+
+    def boom(uri, timeout_s=10):
+        raise OSError("down")
+
+    code, out = _run_main(
+        monkeypatch,
+        {"EVENT": "schedule", "POSTGRES_URI": "postgres://x"},
+        boom,
+        recorded,
+    )
+    assert out.strip() == "run=true"
+    assert recorded and recorded[0][1] is True
+
+
+def test_the_gate_step_already_has_what_the_heartbeat_needs():
+    # مفيش أي تعديل في الـ workflow: البوابة عندها POSTGRES_URI أصلاً
+    _, data = _workflow()
+    check = next(s for s in data["jobs"]["gate"]["steps"] if s.get("id") == "check")
+    assert check["env"]["POSTGRES_URI"] == "${{ secrets.POSTGRES_URI }}"
 
 
 # ------------------------------------------------------------ workflow wiring
@@ -247,6 +390,7 @@ def test_gated_dispatch_goes_through_the_data_check(monkeypatch):
             "read_stored_latest",
             lambda uri, t=10: called.append(1) or dt.date(2026, 12, 3),
         )
+        monkeypatch.setattr(gate_check, "record_run", lambda *a, **k: True)
         env = dict(env, POSTGRES_URI="postgresql://x")
         out = io.StringIO()
         gate_check.main(
@@ -393,6 +537,7 @@ def run_gate(monkeypatch, now, stored, page):
     monkeypatch.setattr(
         gate_check, "read_stored_latest", lambda uri, timeout_s=10: stored
     )
+    monkeypatch.setattr(gate_check, "record_run", lambda *a, **k: True)
     out = io.StringIO()
     code = gate_check.main(
         env={"EVENT": "schedule", "POSTGRES_URI": "postgres://x"},

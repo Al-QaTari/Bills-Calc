@@ -397,7 +397,12 @@ def test_scrape_workflow_alerts_when_crash_outside_update_step():
     steps = _wf("scheduled_scrape.yml")["jobs"]["scrape"]["steps"]
     upd = [s for s in steps if s.get("id") == "update"]
     assert upd and upd[0]["run"] == "python update_data.py --force-refresh"
-    alert = [s for s in steps if "failure()" in str(s.get("if", ""))]
+    # خطوة تسجيل فشل الشريط كمان شغالة على failure()، فبنختار خطوة تنبيه تليجرام نفسها
+    alert = [
+        s
+        for s in steps
+        if "failure()" in str(s.get("if", "")) and "--fail" in str(s.get("run", ""))
+    ]
     assert len(alert) == 1
     assert "steps.update.outcome != 'failure'" in alert[0]["if"]
     assert "--fail" in alert[0]["run"]

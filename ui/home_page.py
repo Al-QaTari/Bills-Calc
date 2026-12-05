@@ -130,6 +130,7 @@ def render_update_status() -> None:
         st.session_state.update_seen_run = run_id
         _cached_latest_data.clear()
         _cached_telegram_status.clear()
+        _cached_gate_run.clear()
         level, text = _update_result_message(state)
         # لون اسم الزر بعد التحديث: أخضر (فيه جديد) / أبيض (مفيش جديد) / أحمر (فشل). بيفضل 15 ثانية وبيرجع.
         st.session_state["update_label"] = {
@@ -147,6 +148,36 @@ def render_update_status() -> None:
         }
         # overlay: بيظهر فوق الصفحة في مكان ثابت، من غير ما يزحزح أي عنصر. الفشل بيفضل لحد ما يقفله.
         notify(level, text)
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def _cached_gate_run(_db_adapter, _name: str) -> dict:
+    """
+    آخر تشغيل للزناد من جدول pipeline_heartbeat (صف واحد بيكتبه scripts/gate_check.py).
+    بيرجع {"run_at", "decision", "reason"}، وقيم فاضية لو الجدول لسه مش موجود.
+    """
+    empty = {"run_at": None, "decision": None, "reason": None}
+    engine = getattr(_db_adapter, "engine", None)
+    if engine is None:
+        return empty
+    try:
+        with engine.connect() as conn:
+            row = conn.execute(
+                text(
+                    "SELECT last_gate_run_at, last_gate_decision, last_gate_reason "
+                    "FROM pipeline_heartbeat WHERE id = 1"
+                )
+            ).fetchone()
+    except Exception as e:  # noqa: BLE001
+        logger.debug("gate run skipped: %s", type(e).__name__)
+        return empty
+    if not row:
+        return empty
+    return {
+        "run_at": row[0].isoformat() if row[0] is not None else None,
+        "decision": row[1],
+        "reason": row[2],
+    }
 
 
 @st.cache_data(ttl=300, show_spinner=False)
@@ -468,14 +499,24 @@ def render_home_page():
 
     # لو النهارده يوم عطاء (خميس/أحد) وبيانات عطاء النهارده دخلت قاعدة البيانات
     # بالفعل، البطاقة تنقل للعطاء اللي بعده فورًا بدل ما تستنى لحد نص الليل
-    if now_cairo.weekday() in (3, 6) and not data_df.empty:
+    # آخر جلسة محفوظة فعلًا بتتقرا مرة واحدة، وبتستخدم كمان في عنصر «آخر تشغيل»:
+    # يوم عطاء يعدّي من غير جلسة جديدة = خلل، مش سوق واقف.
+    latest_session_date = None
+    if not data_df.empty:
         latest_session = pd.to_datetime(
             data_df[C.SESSION_DATE_COLUMN_NAME], format="%d/%m/%Y", errors="coerce"
         ).max()
-        if pd.notna(latest_session) and latest_session.date() >= now_cairo.date():
-            next_auction_dt, next_auction_day = get_next_auction_date(
-                _shift_days(now_cairo, 1)
-            )
+        if pd.notna(latest_session):
+            latest_session_date = latest_session.date()
+
+    if (
+        now_cairo.weekday() in (3, 6)
+        and latest_session_date is not None
+        and latest_session_date >= now_cairo.date()
+    ):
+        next_auction_dt, next_auction_day = get_next_auction_date(
+            _shift_days(now_cairo, 1)
+        )
 
     # تحذير لو البيانات المعروضة قديمة (أكتر من 3 أيام). العطاءات أحد وخميس بس، فأكبر فجوة
     # طبيعية 3 أيام (خميس → أحد). بيظهر كعنصر برتقالي في الشريط لما يكون صحيح بس.
@@ -485,6 +526,7 @@ def render_home_page():
         stale_date = last_update_date
 
     tg = _cached_telegram_status(db_adapter, type(db_adapter).__name__)
+    gate_run = _cached_gate_run(db_adapter, type(db_adapter).__name__)
     db_state, db_name = db_status()
     days_to_auction = (next_auction_dt.date() - now_cairo.date()).days
 
@@ -498,6 +540,11 @@ def render_home_page():
         db_name=db_name,
         stale_date=stale_date,
         stale_days=stale_days,
+        gate_run_at=gate_run["run_at"],
+        gate_decision=gate_run["decision"],
+        gate_reason=gate_run["reason"],
+        last_session_date=latest_session_date,
+        now=now_cairo,
     )
     unlocked = ledger_auth.is_authenticated()
     portfolio = strips.portfolio_items(
