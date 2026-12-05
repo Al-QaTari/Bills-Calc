@@ -95,8 +95,9 @@ def test_timeout_and_crash_stay_errors():
 def test_one_card_per_run_even_when_the_update_started_from_the_admin_panel(
     monkeypatch,
 ):
-    from ui import home_page
     import streamlit as st
+
+    from ui import home_page
 
     toasts = []
     monkeypatch.setattr(

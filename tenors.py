@@ -12,9 +12,9 @@
    قبل أحدث جلسة في القاعدة. أجل بطل ينزل بيختفي لوحده، وأجل جديد بيظهر لوحده.
 """
 
-from typing import Iterable, List, Optional
-
 import logging
+from typing import Any, Dict, Iterable, List, Optional
+
 import pandas as pd
 
 logger = logging.getLogger(__name__)
@@ -139,3 +139,60 @@ def calc_days(tenor: int, df: Optional[pd.DataFrame]) -> int:
     except Exception as e:
         logger.debug(f"actual days fallback to tenor: {e}")
     return int(tenor)
+
+
+def yield_change_alerts(
+    df: Optional[pd.DataFrame],
+    threshold_percent: float = 0.5,
+    tenor_col: str = "tenor",
+    session_col: str = "session_date",
+    yield_col: str = "yield",
+) -> List[Dict[str, Any]]:
+    """
+    تنبيهات تغيّر العائد: كل أجل بيتقارن بجلسته السابقة هو نفسه، مش بتاريخ عام مشترك.
+
+    المقارنة بتاريخ واحد سابق مشترك كانت بتسقّط عطاء الخميس (182/364) لأن آخر تاريخ
+    سابق (الأحد) مش فيه الآجال دي، وده كان بيوقف التنبيهات. الآجال الملغاة مبتتبعتش.
+    """
+    if df is None or df.empty or len(df) < 2:
+        return []
+    if not {tenor_col, session_col, yield_col}.issubset(df.columns):
+        return []
+
+    work = df.copy()
+    work[session_col] = _session_dt(work[session_col])
+    work = work.dropna(subset=[session_col])
+    if work.empty:
+        return []
+    work = normalize_tenor_column(work, tenor_col, session_col)
+    active = set(active_tenors(work, tenor_col=tenor_col, session_col=session_col))
+
+    alerts = []
+    for tenor in work[tenor_col].unique():
+        if int(tenor) not in active:
+            continue  # أجل ملغي: مفيش تنبيهات عنه
+        rows = work[work[tenor_col] == tenor].sort_values(
+            by=session_col, ascending=False
+        )
+        if len(rows) < 2:
+            continue
+        latest_entry = rows.iloc[0]
+        previous_entry = rows.iloc[1]
+        latest_yield = float(latest_entry[yield_col])
+        previous_yield = float(previous_entry[yield_col])
+        if previous_yield == 0:
+            continue
+        change = ((latest_yield - previous_yield) / previous_yield) * 100
+        if abs(change) >= threshold_percent:
+            alerts.append(
+                {
+                    "tenor": int(tenor),
+                    "latest_yield": latest_yield,
+                    "previous_yield": previous_yield,
+                    "change_percent": float(change),
+                    "direction": "زيادة" if change > 0 else "انخفاض",
+                    "latest_date": latest_entry[session_col].strftime("%Y-%m-%d"),
+                    "previous_date": previous_entry[session_col].strftime("%Y-%m-%d"),
+                }
+            )
+    return alerts

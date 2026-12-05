@@ -1,7 +1,7 @@
 """Spinner inside update buttons: CSS only, shown only while an update runs."""
 
-import utils
 import update_runner
+import utils
 from ui import home_page
 
 

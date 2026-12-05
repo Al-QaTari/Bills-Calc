@@ -36,7 +36,7 @@ WINDOW_START_HOUR = 16
 # treated as "current"; anything outside it is treated as "missing".
 TOLERANCE_DAYS = 1
 
-# One row, indexed by the primary key (tenor, session_date). 279 rows today.
+# One row, indexed by the primary key (tenor, session_date).
 LATEST_SESSION_SQL = "SELECT max(to_date(session_date, 'DD/MM/YYYY')) FROM cbe_t_bills"
 
 # One row that says when the gate last ran. The app's strip reads it to answer

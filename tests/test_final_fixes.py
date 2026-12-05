@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import re
 import threading
 import time
 
@@ -353,7 +354,7 @@ def test_wait_for_table_ready_falls_back_to_fixed_wait(monkeypatch):
 def test_scraper_no_longer_waits_for_networkidle_or_fixed_sleep():
     src = _read("cbe_scraper.py")
     assert 'wait_until="networkidle"' not in src
-    assert "await asyncio.sleep(2)\r\n\r\n                        # أخذ لقطة" not in src
+    assert not re.search(r"await asyncio\.sleep\(2\)[\s\S]{0,120}أخذ لقطة", src)
     assert 'wait_until="domcontentloaded"' in src
 
 
@@ -512,14 +513,6 @@ def test_css_hides_status_widget_spinner_and_skeleton():
         assert sel in css
 
 
-def test_quiet_spinner_is_a_noop_context():
-    import utils
-
-    with utils.quiet_spinner("جاري..."):
-        x = 1
-    assert x == 1
-
-
 def test_update_progress_poller_renders_nothing(monkeypatch):
     from ui import home_page
 
@@ -634,6 +627,7 @@ def test_sqlite_save_failure_is_raised_not_swallowed(tmp_path, monkeypatch):
     """فشل حفظ SQLite لازم يوصل للمتصل، وإلا التحديث يبان ناجح وهو ما اتحفظش."""
     import pandas as pd
     import pytest
+
     import constants as C
     from db_manager import SQLiteDBManager
 
@@ -649,7 +643,6 @@ def test_sqlite_save_failure_is_raised_not_swallowed(tmp_path, monkeypatch):
             C.DATE_COLUMN_NAME: ["2026-11-01 10:00:00"],
         }
     )
-    df = df.rename(columns={C.DATE_COLUMN_NAME: C.DATE_COLUMN_NAME})
     with pytest.raises(Exception):
         db.save_data(df)
 
@@ -659,6 +652,7 @@ def test_container_data_store_falls_back_to_sqlite_when_postgres_fails(
 ):
     """الصفحة الرئيسية بتاخد المخزن من الحاوية: فشل PostgreSQL مايوقعهاش."""
     import streamlit as st
+
     import db_manager
     from dependency_container import DependencyContainer
     from treasury_core.ports import HistoricalDataStore
@@ -681,7 +675,9 @@ def test_container_data_store_falls_back_to_sqlite_when_postgres_fails(
 def test_get_latest_yields_works_inside_a_running_loop(monkeypatch):
     """كان create_task(...).result() بيرمي InvalidStateError لو في loop شغال."""
     import asyncio
+
     import pandas as pd
+
     from cbe_scraper import CbeScraper
 
     scraper = CbeScraper.__new__(CbeScraper)
@@ -702,10 +698,11 @@ def test_get_latest_yields_works_inside_a_running_loop(monkeypatch):
 
 def test_postgres_history_failure_is_not_cached_as_empty(monkeypatch):
     """عطل مؤقت في القاعدة ماينفعش يتخزّن كـ "مفيش بيانات" لمدة 10 دقايق."""
-    import streamlit as st
     import pandas as pd
-    import postgres_manager as pm
+    import streamlit as st
+
     import constants as C
+    import postgres_manager as pm
 
     st.cache_data.clear()
     mgr = pm.PostgresDBManager.__new__(pm.PostgresDBManager)
@@ -757,6 +754,7 @@ def test_scheduled_scrape_bypasses_cache():
 
 def test_secondary_db_save_failure_is_reported_not_logged_as_success(monkeypatch):
     import asyncio
+
     import update_data as ud
 
     class A:

@@ -1,17 +1,19 @@
 # cbe_scraper.py
-import os
-import sys
-import pandas as pd
-from timeutil import cairo_now
-from io import StringIO
 import asyncio
-from typing import Optional, Callable, List, Dict, Any
 import logging
-from contextlib import contextmanager
+import os
 import platform
-import redis
 import subprocess
+import sys
 import threading
+from contextlib import contextmanager
+from io import StringIO
+from typing import Callable, List, Optional
+
+import pandas as pd
+import redis
+
+from timeutil import cairo_now
 
 # استيرادات محسنة مع معالجة أخطاء Windows
 try:
@@ -31,10 +33,10 @@ except ImportError:
     BS4_AVAILABLE = False
 
 try:
-    from treasury_core.ports import YieldDataSource, HistoricalDataStore
-    from enhanced_cache import EnhancedCache
-    from backoff_retry import backoff_retry
     import constants as C
+    from backoff_retry import backoff_retry
+    from enhanced_cache import EnhancedCache
+    from treasury_core.ports import HistoricalDataStore, YieldDataSource
 except ImportError as e:
     print(f"⚠️ تحذير: مكتبة مفقودة - {e}")
 
@@ -149,11 +151,7 @@ class CbeScraper(YieldDataSource):
             self.cache = None
 
     def _verify_page_structure(self, page_source: str) -> None:
-        """
-        التحقق من هيكل الصفحة.
-        ✅ FIX: تم إزالة try/except للسماح بإظهار الخطأ RuntimeRrror عند فشل التحقق.
-        هذا يجعل البرنامج أكثر قوة ويصلح الاختبار الفاشل.
-        """
+        """التحقق من هيكل الصفحة: علامة أساسية ناقصة = RuntimeError (مفيش ابتلاع للخطأ)."""
         essential_markers = getattr(
             C, "ESSENTIAL_TEXT_MARKERS", ["النتائج", "تاريخ الجلسة", "المقبولة"]
         )
@@ -231,8 +229,9 @@ class CbeScraper(YieldDataSource):
                         C, "ACCEPTED_BIDS_KEYWORD", "المقبولة"
                     )
                     accepted_bids_header = header.find_next(
-                        lambda tag: tag.name in ["p", "strong"]
-                        and accepted_bids_keyword in tag.get_text()
+                        lambda tag, keyword=accepted_bids_keyword: tag.name
+                        in ["p", "strong"]
+                        and keyword in tag.get_text()
                     )
 
                     if not accepted_bids_header:
@@ -565,7 +564,7 @@ class CbeScraper(YieldDataSource):
                                 "playwright install chromium"
                             )
                             logger.error(error_msg)
-                            raise RuntimeError(error_msg)
+                            raise RuntimeError(error_msg) from e
 
                         if "timeout" in error_str:
                             logger.error(
@@ -651,21 +650,6 @@ class CbeScraper(YieldDataSource):
         except Exception as e:
             logger.error(f"❌ خطأ في التحقق من صحة التواريخ في التخزين المؤقت: {e}")
             return None
-
-    async def get_historical_data_for_gaps(
-        self, gaps: List[Dict[str, Any]]
-    ) -> pd.DataFrame:
-        """
-        جلب البيانات التاريخية لملء الفجوات المحددة.
-        """
-        logger.info(f"🔍 جاري محاولة جلب {len(gaps)} فجوة في البيانات...")
-
-        tenor_col = getattr(C, "TENOR_COLUMN_NAME", "tenor")
-        yield_col = getattr(C, "YIELD_COLUMN_NAME", "yield")
-        session_date_col = getattr(C, "SESSION_DATE_COLUMN_NAME", "session_date")
-        date_col = getattr(C, "DATE_COLUMN_NAME", "date")
-
-        return pd.DataFrame(columns=[tenor_col, yield_col, session_date_col, date_col])
 
     async def get_latest_yields_async(
         self, force_refresh: bool = False
@@ -765,7 +749,6 @@ def validate_scraped_data(
     في المستقبل. أما الشذوذ الممكن (قفزة كبيرة عن آخر جلسة) فيُسجَّل كتحذير فقط
     وتُقبل البيانات، لأنه ممكن يكون حركة سوق حقيقية.
     """
-    import constants as C
     from datetime import timedelta
 
     if df is None or df.empty:
@@ -876,7 +859,6 @@ async def fetch_and_update_data_async(
         if latest_data is None or latest_data.empty:
             if status_callback:
                 status_callback("لم يتم العثور على بيانات جديدة على الموقع")
-            _increment_failure_count()
             return False
 
         # الخطوة 1.5: فحص المعقولية قبل أي حفظ — لو القيم مستحيلة يُرفع ValueError
@@ -888,39 +870,13 @@ async def fetch_and_update_data_async(
         if status_callback:
             status_callback("تم الجلب، جاري التحقق من التكرار...")
 
-        # التحقق دائمًا مما إذا كانت البيانات مكررة قبل أي محاولة ملء فجوات أو حفظ
-        debug_cols = [
-            getattr(C, "TENOR_COLUMN_NAME", "tenor"),
-            getattr(C, "YIELD_COLUMN_NAME", "yield"),
-            getattr(C, "SESSION_DATE_COLUMN_NAME", "session_date"),
-        ]
-        logger.info(
-            f"[DEBUG] قيم الأعمدة الأساسية في latest_data:\n{latest_data[debug_cols].to_string(index=False)}"
-        )
+        # التحقق دائمًا مما إذا كانت البيانات مكررة قبل أي حفظ
         is_duplicate, reason = data_store.is_duplicate_data(latest_data)
         if is_duplicate:
             if status_callback:
                 status_callback(f"✅ البيانات مكررة - لا حاجة للحفظ: {reason}")
             logger.info(f"✅ تم اكتشاف البيانات المكررة: {reason}")
             return False
-
-        # إذا لم تكن مكررة، تحقق من الفجوات أولاً
-        try:
-            gaps = data_store.detect_data_gaps()
-            if gaps:
-                if status_callback:
-                    status_callback(
-                        f"تم اكتشاف {len(gaps)} فجوة في البيانات، جاري المحاولة لملءها..."
-                    )
-                historical_data = await data_source.get_historical_data_for_gaps(gaps)
-                if not historical_data.empty:
-                    data_store.save_data(historical_data)
-                    if status_callback:
-                        status_callback(
-                            f"✅ تم ملء {len(historical_data)} سجل لفجوات البيانات"
-                        )
-        except Exception as e:
-            logger.warning(f"⚠️ خطأ في معالجة فجوات البيانات: {e}")
 
         # الآن نقوم بالحفظ لأن البيانات جديدة وغير مكررة
         try:
@@ -932,7 +888,6 @@ async def fetch_and_update_data_async(
                 status_callback("✅ تم حفظ البيانات الجديدة بنجاح!")
 
             logger.info("✅ تم حفظ البيانات الجديدة في قاعدة البيانات")
-            _reset_failure_count()
             return True
 
         except Exception as e:
@@ -946,25 +901,3 @@ async def fetch_and_update_data_async(
         if status_callback:
             status_callback(f"خطأ في العملية: {str(e)}")
         return None
-
-
-# دوال مساعدة لحساب عدد مرات الفشل
-_FAILURE_COUNT = 0
-_MAX_FAILURES = 5
-
-
-def _increment_failure_count() -> int:
-    """زيادة عداد الفشل وترجيع القيمة الحالية"""
-    global _FAILURE_COUNT
-    _FAILURE_COUNT += 1
-    logger.warning(
-        f"⚠️ فشل في جلب البيانات (المحاولة {_FAILURE_COUNT}/{_MAX_FAILURES})"
-    )
-    return _FAILURE_COUNT
-
-
-def _reset_failure_count():
-    """إعادة تعيين عداد الفشل"""
-    global _FAILURE_COUNT
-    _FAILURE_COUNT = 0
-    logger.info("🔄 تم إعادة تعيين عداد الفشل بعد التحديث الناجح")

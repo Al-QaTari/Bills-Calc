@@ -14,8 +14,8 @@ from datetime import date, datetime, timedelta, timezone
 from html import escape
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-import ledger
 import constants as C
+import ledger
 
 Item = Tuple[str, str]  # (css class: "" | "b" | "a" | "g" | "r", text)
 
@@ -170,7 +170,10 @@ def pipeline_item(
     if run_at is not None and now.tzinfo is not None:
         hours = int((now - run_at).total_seconds() // 3600)
         if hours >= stale_hours:
-            return ("r", "لا يوجد تشغيل منذ 30 ساعة · تحقّق من cron-job.org")
+            return (
+                "r",
+                f"لا يوجد تشغيل منذ {stale_hours} ساعة · تحقّق من cron-job.org",
+            )
 
     expected = last_passed_auction_day(now.date())
     if last_session_date is None:
@@ -303,7 +306,8 @@ def _group(items: List[Item], hidden: bool = False) -> str:
         f'<span class="it{(" " + c) if c else ""}"><i></i>{escape(t)}</span>'
         for c, t in items
     )
-    return f'<div class="grp"{" aria-hidden=" + chr(34) + "true" + chr(34) if hidden else ""}>{spans}</div>'
+    aria = ' aria-hidden="true"' if hidden else ""
+    return f'<div class="grp"{aria}>{spans}</div>'
 
 
 def strip_copies(chars: int) -> int:

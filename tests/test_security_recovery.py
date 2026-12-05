@@ -1,8 +1,10 @@
-import pytest
 from unittest.mock import patch
+
 import pandas as pd
-from db_manager import SQLiteDBManager
+import pytest
 from sqlalchemy.exc import OperationalError  # استيراد الخطأ الصحيح من SQLAlchemy
+
+from db_manager import SQLiteDBManager
 
 # اختبارات الأمان واسترجاع البيانات
 
@@ -12,8 +14,9 @@ def test_sql_injection_protection():
     اختبار الحماية من حقن SQL: نخزّن نص حقن كقيمة عادية، والجدول لازم يفضل سليم
     والنص يرجع زي ما هو بالظبط (يعني اتعامل معاه كبيانات مش كأمر).
     """
-    import constants as C
     from sqlalchemy import text
+
+    import constants as C
 
     payload = "x'); DROP TABLE " + C.TABLE_NAME + "; --"
     db_manager = SQLiteDBManager(":memory:")
@@ -40,8 +43,9 @@ def test_input_validation():
     اختبار التحقق من صحة المدخلات قبل معالجتها.
     """
     # هذا الاختبار لا يعتمد على قاعدة البيانات ويعمل كما هو
-    from factories import InputModelFactory
     from pydantic import ValidationError
+
+    from factories import InputModelFactory
 
     # حالة 1: قيمة سالبة للقيمة الاسمية
     with pytest.raises(ValidationError):

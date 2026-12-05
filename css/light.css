@@ -137,7 +137,7 @@ div[data-testid="stDownloadButton"] button:disabled p {
 /* لون التوهج في الوضع الفاتح (polish.css) */
 div[data-testid="stExpander"] summary, div[data-testid="stExpander"] summary p { color: #0f172a !important; }
 
-/* v7: نفس تدرجات الألوان (أزرق/بنفسجي/ذهبي) في الوضع الفاتح */
+/* نفس تدرجات الألوان (أزرق/بنفسجي/ذهبي) في الوضع الفاتح */
 :root {
     --glow-rgb: 37, 99, 235;
     --hero-bg: linear-gradient(135deg, #dbeafe 0%, #ede9fe 100%);

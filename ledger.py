@@ -12,8 +12,8 @@
 - الرسوم غير المعروفة قيمتها None (مش صفر) وبتتعلم "غير مؤكدة".
 """
 
-import os
 import logging
+import os
 import weakref
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -423,9 +423,6 @@ class LedgerStore:
 @dataclass
 class Summary:
     open_count: int
-    open_face_total: float
-    expected_net_open: float
-    expected_net_by_year: Dict[int, float]  # حسب سنة الاستحقاق (تقدير)
     realized_net_by_year: Dict[int, float]  # حسب سنة نزول الفلوس (من الكشف فقط)
     realized_report_by_year: Dict[int, Dict[str, float]]  # تقرير السنة (من الكشف فقط)
     unsettled_past_maturity: int
@@ -434,14 +431,10 @@ class Summary:
 
 def summarize(rows: List[Dict[str, Any]], today: date) -> Summary:
     open_rows = [r for r in rows if not is_settled(r)]
-    exp_year: Dict[int, float] = {}
     real_year: Dict[int, float] = {}
     report: Dict[int, Dict[str, float]] = {}
     for r in rows:
-        if not is_settled(r):
-            y = period_date(r).year
-            exp_year[y] = exp_year.get(y, 0.0) + expected_net(r)
-        else:
+        if is_settled(r):
             rn = realized_net(r)
             if rn is not None:
                 y = period_date(r).year
@@ -456,9 +449,6 @@ def summarize(rows: List[Dict[str, Any]], today: date) -> Summary:
                 d["net"] += rn
     return Summary(
         open_count=len(open_rows),
-        open_face_total=sum(float(r["face_value"]) for r in open_rows),
-        expected_net_open=sum(expected_net(r) for r in open_rows),
-        expected_net_by_year=dict(sorted(exp_year.items())),
         realized_net_by_year=dict(sorted(real_year.items())),
         realized_report_by_year=dict(sorted(report.items())),
         unsettled_past_maturity=sum(1 for r in open_rows if r["maturity_date"] < today),
@@ -808,7 +798,8 @@ def alert_text(a: Dict[str, Any]) -> str:
 # ---------------------------------------------------------------------------
 def maturity_epoch_ms(maturity: date) -> int:
     """لحظة بداية يوم الاستحقاق بتوقيت القاهرة (مع الـ DST الصح) كـ epoch بالميلي ثانية."""
-    from datetime import datetime, time as dtime
+    from datetime import datetime
+    from datetime import time as dtime
 
     from timeutil import cairo_tz
 

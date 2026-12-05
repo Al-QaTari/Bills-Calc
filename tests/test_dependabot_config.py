@@ -1,23 +1,18 @@
-"""Dependabot config: monthly, both ecosystems kept, major bumps ignored.
+"""Dependabot config: monthly, both ecosystems kept, major bumps ignored."""
 
-No yaml module on purpose: CI installs only requirements.txt, which has no
-YAML parser. The file is simple enough to parse by lines.
-"""
-
-import re
 from pathlib import Path
+
+import yaml
 
 CONFIG = Path(__file__).resolve().parent.parent / ".github" / "dependabot.yml"
 
 
 def _blocks():
-    text = CONFIG.read_text(encoding="utf-8")
-    lines = [ln.rstrip() for ln in text.splitlines() if not ln.lstrip().startswith("#")]
-    body = "\n".join(lines)
-    assert re.search(r"^version:\s*2\s*$", body, re.M)
-    parts = re.split(r"^\s*-\s+package-ecosystem:", body, flags=re.M)[1:]
-    assert parts, "no update blocks found"
-    return {p.split("\n", 1)[0].strip().strip('"'): p for p in parts}
+    doc = yaml.safe_load(CONFIG.read_text(encoding="utf-8"))
+    assert doc["version"] == 2
+    blocks = {b["package-ecosystem"]: b for b in doc["updates"]}
+    assert blocks, "no update blocks found"
+    return blocks
 
 
 def test_both_ecosystems_present():
@@ -26,16 +21,17 @@ def test_both_ecosystems_present():
 
 def test_each_block_is_monthly_at_root():
     for name, block in _blocks().items():
-        assert re.search(r'directory:\s*"/"', block), name
-        assert re.search(r'interval:\s*"monthly"', block), name
+        assert block["directory"] == "/", name
+        assert block["schedule"]["interval"] == "monthly", name
 
 
 def test_major_updates_ignored_everywhere():
     for name, block in _blocks().items():
-        assert re.search(r'dependency-name:\s*"\*"', block), name
-        assert "version-update:semver-major" in block, name
-        assert "minor" not in block.split("ignore:")[1], name
-        assert "patch" not in block.split("ignore:")[1], name
+        ignored = block["ignore"]
+        assert [i["dependency-name"] for i in ignored] == ["*"], name
+        assert [i["update-types"] for i in ignored] == [
+            ["version-update:semver-major"]
+        ], name
 
 
 def test_file_uses_lf_and_is_utf8():

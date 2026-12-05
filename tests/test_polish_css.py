@@ -1,4 +1,4 @@
-"""Static checks for css/polish.css and css/light.css (v7 look)."""
+"""Static checks for css/polish.css and css/light.css (the polished look)."""
 
 import os
 import re
@@ -47,8 +47,9 @@ def test_font_stack_has_fallbacks():
     assert re.search(r"Cairo[^;]*sans-serif", css)
 
 
-def test_light_and_polish_define_same_accent_family():
+def test_light_theme_redefines_the_palette_tokens():
+    """الوضع الفاتح بيعرّف نفس متغيّرات الألوان اللي التصميم بيعتمد عليها."""
     light = _read("light.css")
-    polish = _read("polish.css")
+    for token in ("--color-primary", "--color-secondary", "--color-accent"):
+        assert re.search(rf"{token}\s*:", light), token
     assert "--text-primary" in light
-    assert "linear-gradient" in polish

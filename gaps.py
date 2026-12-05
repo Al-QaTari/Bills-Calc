@@ -50,7 +50,7 @@ def find_session_gaps(rows: Iterable[Tuple[Any, ...]]) -> List[Dict[str, Any]]:
     """
     rows: أزواج (الأجل، تاريخ الجلسة DD/MM/YYYY) أو ثلاثيات بتاريخ الإصدار الرسمي
     كعنصر تالت. لو تاريخ الإصدار موجود وصالح (ثلاثاء) بيتحدد بيه الأسبوع مباشرة، ولو
-    فاضي بيتحسب من تاريخ الجلسة زي الأول."
+    فاضي بيتحسب من تاريخ الجلسة زي الأول.
     الناتج: قايمة فجوات بنفس الشكل القديم (start_date, end_date, missing_dates,
     gap_length) مع tenor_family لتوضيح الأجل المتأثر. missing_dates هي تواريخ الجلسة
     المتوقعة (الأحد أو الخميس) للأسابيع الناقصة.
@@ -84,7 +84,7 @@ def find_session_gaps(rows: Iterable[Tuple[Any, ...]]) -> List[Dict[str, Any]]:
     gaps: List[Dict[str, Any]] = []
     for family in sorted(weeks_by_weekday):
         weeks = sorted(weeks_by_weekday[family])
-        for previous, current in zip(weeks, weeks[1:]):
+        for previous, current in zip(weeks, weeks[1:], strict=False):
             diff = (current - previous).days
             if diff <= WEEK_DAYS:
                 continue

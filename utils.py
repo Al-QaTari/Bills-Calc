@@ -3,15 +3,16 @@ Utility functions for the Treasury Bills Calculator application.
 وظائف مساعدة لتطبيق حاسبة أذون الخزانة.
 """
 
-import os
-import logging
-import time
-from typing import Optional
-import pandas as pd
 import html
+import logging
+import os
+import time
 import uuid
+from typing import Optional
 
+import pandas as pd
 import streamlit as st
+
 import constants as C
 
 logger = logging.getLogger(__name__)
@@ -75,13 +76,6 @@ def notify(level: str, text, *, seconds=None) -> None:
         f'<div class="bc-toast-src" data-id="{uuid.uuid4().hex}" data-level="{kind}" '
         f'data-ms="{int(seconds) * 1000}">{body}</div>'
     )
-
-
-def quiet_spinner(*_args, **_kwargs):
-    """بديل st.spinner من غير أي مؤشر تحميل ظاهر: الشغل بيتم عادي والواجهة مبتعرضش حاجة."""
-    from contextlib import nullcontext
-
-    return nullcontext()
 
 
 LIGHT_THEME_ATTR = "data-app-theme"

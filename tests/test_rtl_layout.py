@@ -11,9 +11,11 @@ def _read(rel):
 
 
 def _rtl_block():
+    """البلوك اللي بعد عنوان قسم الاتجاه (رقم القسم في العنوان بيتغيّر، فمش بنعتمد عليه)."""
     css = _read("css/styles.css")
-    assert "12. اتجاه موحّد" in css
-    return css.split("12. اتجاه موحّد", 1)[1]
+    match = re.search(r"\|\s*\d+\.\s*اتجاه موحّد", css)
+    assert match, "RTL section header not found in css/styles.css"
+    return css[match.end() :]
 
 
 def test_global_rtl_rule_covers_markdown_and_widgets():

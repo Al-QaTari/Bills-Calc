@@ -6,8 +6,8 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import create_engine, event
 
 import ledger
-import utils
 import update_runner
+import utils
 from ui import strips
 
 SECRET = 987654321.0
@@ -422,12 +422,14 @@ def test_unlocked_read_includes_face_value(tmp_path):
 # ---------------- الصفحة: مقفول/مفتوح ----------------
 def test_home_page_wiring_uses_unlocked_flag_and_cache_has_no_amounts():
     import inspect
+
     from ui import home_page
 
     src = inspect.getsource(home_page)
     assert "ledger_auth.is_authenticated()" in src
     cached = inspect.getsource(home_page._cached_strip_rows.__wrapped__)
-    assert "include_amounts=False" in cached and "True" not in cached
+    assert "include_amounts=False" in cached
+    assert "include_amounts=True" not in cached
 
 
 def test_login_and_logout_rerun_whole_page(monkeypatch):

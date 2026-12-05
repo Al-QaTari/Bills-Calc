@@ -1,15 +1,17 @@
 # ui/historical_data_view.py
-import streamlit as st
+from datetime import timedelta
+
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
-from utils import prepare_arabic_text, style_table_text
-from state_manager import StateManager
+import streamlit as st
+
 import constants as C
-import market_compare as mc
 import ledger
+import market_compare as mc
+from state_manager import StateManager
 from tenors import normalize_tenor_column
-from datetime import timedelta
+from utils import prepare_arabic_text, style_table_text
 
 
 def render_historical_data_view():
@@ -42,11 +44,8 @@ def render_historical_data_view():
     color_map = {"364 يوم": "#FFD700"}  # لون مميز لأجل السنة
 
     with st.expander(prepare_arabic_text("⚙️ خيارات العرض والتصفية"), expanded=True):
-        # ================== الجزء الذي تم تعديله ==================
         # عكس ترتيب الأعمدة لتناسب الواجهة العربية
         col1, col2 = st.columns([2, 3])
-
-        # ================== نهاية الجزء المعدل ==================
 
         with col1:
             st.markdown(
@@ -106,8 +105,6 @@ def render_historical_data_view():
         & (df[C.DATE_COLUMN_NAME].dt.date >= start_date)
         & (df[C.DATE_COLUMN_NAME].dt.date <= end_date)
     ].copy()  # إنشاء نسخة لتجنب SettingWithCopyWarning
-
-    # إضافة معلومات تشخيصية للبيانات المصفاة
 
     if filtered_df.empty:
         st.warning(prepare_arabic_text("لا توجد بيانات تطابق معايير التصفية المحددة."))
@@ -218,7 +215,6 @@ def _plain_layout(fig, title: str):
 def _my_open_bills():
     """أذونك المفتوحة، بس لو الدفتر مفتوح بكلمة المرور. غير كده بيرجع None."""
     try:
-        import ledger
         import ledger_auth
 
         if not ledger_auth.is_authenticated():

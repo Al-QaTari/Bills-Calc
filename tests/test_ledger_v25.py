@@ -4,8 +4,6 @@ from sqlalchemy import create_engine
 
 import ledger
 
-ALL = "purchase_debit,purchase_debit_date,credit_date,proceeds,tax,fees"
-
 
 def _row(**kw):
     r = {c: None for c in ledger._LEDGER_COLS}

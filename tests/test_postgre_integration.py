@@ -1,14 +1,16 @@
 # tests/test_postgre_integration.py
 
 import os
+
 import pytest
 import streamlit as st
 from sqlalchemy import text
 
+import constants as C
 from cbe_scraper import CbeScraper
 from postgres_manager import PostgresDBManager
+
 from .test_cbe_scraper import MOCK_HTML_CONTENT, assert_expected_rows
-import constants as C
 
 # ✅ تخطي الاختبار تلقائيًا إذا POSTGRES_URI غير موجود
 POSTGRES_URI = os.getenv("POSTGRES_URI")

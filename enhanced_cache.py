@@ -4,11 +4,13 @@ Enhanced caching mechanism for the Treasury Bills Calculator application.
 """
 
 import json
-import redis
 import logging
-import pandas as pd
-from typing import Optional, TypeVar, Generic
 from io import StringIO
+from typing import Generic, Optional, TypeVar
+
+import pandas as pd
+import redis
+
 import constants as C
 
 T = TypeVar("T")

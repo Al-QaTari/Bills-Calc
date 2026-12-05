@@ -3,16 +3,13 @@
 
 import os
 import subprocess
-import sys
-from datetime import datetime, timedelta
+from datetime import datetime
 
 import pandas as pd
 import pytest
 
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
-
+from ui.home_page import get_next_auction_date
 from utils import format_currency, prepare_arabic_text
-from ui.home_page import get_next_auction_date, format_countdown
 
 # ---------- utils ----------
 
@@ -49,13 +46,6 @@ def test_next_auction_date(day, expected_weekday):
     assert name == ("الخميس" if expected_weekday == 3 else "الأحد")
     assert nxt.date() >= day.date()
     assert (nxt.date() - day.date()).days <= 4
-
-
-def test_format_countdown():
-    assert format_countdown(timedelta(days=1, hours=2)) == "1 يوم و 2 ساعة"
-    assert format_countdown(timedelta(hours=5)) == "5 ساعة"
-    assert format_countdown(timedelta(minutes=30)) == "30 دقيقة"
-    assert format_countdown(timedelta(seconds=10)) == "قريباً جداً"
 
 
 # ---------- الكاش بدون redis ----------
@@ -167,6 +157,7 @@ def test_sqlite_load_latest_returns_latest_session_per_tenor(tmp_path):
 def test_update_data_does_not_reinstall_playwright(monkeypatch):
     """بنشغّل main فعليًا ونراقب أي أمر نظام: ممنوع يظهر فيه تثبيت playwright."""
     import asyncio
+
     import update_data
 
     launched = []

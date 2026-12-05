@@ -1,22 +1,24 @@
 import logging
 import os
 import threading
+from typing import Any, Dict, List, Optional, Tuple
+
 import pandas as pd
 import pytz
-from timeutil import cairo_now
-from typing import Optional, Tuple, List, Dict, Any
-from sqlalchemy import create_engine, text
-from sqlalchemy.exc import IntegrityError
 import streamlit as st
 from dotenv import load_dotenv
-from treasury_core.ports import HistoricalDataStore
+from sqlalchemy import create_engine, text
+from sqlalchemy.exc import IntegrityError
+
 import constants as C
 from gaps import ISSUE_DATE_COLUMN, find_session_gaps
 from tenors import (
-    normalize_tenor_column,
     latest_active_rows,
-    active_tenors,
+    normalize_tenor_column,
+    yield_change_alerts,
 )
+from timeutil import cairo_now
+from treasury_core.ports import HistoricalDataStore
 
 load_dotenv()
 
@@ -143,15 +145,6 @@ class PostgresDBManager(HistoricalDataStore):
             df_to_save[C.DATE_COLUMN_NAME] = df_to_save[
                 C.DATE_COLUMN_NAME
             ].dt.tz_convert("UTC")
-
-        # DEBUG: طباعة عدد الصفوف وقيم الأعمدة الأساسية قبل الحفظ
-        debug_cols = [
-            C.TENOR_COLUMN_NAME,
-            C.YIELD_COLUMN_NAME,
-            C.SESSION_DATE_COLUMN_NAME,
-        ]
-        logger.info(f"[DEBUG] سيتم حفظ {len(df_to_save)} صف في PostgreSQL:")
-        logger.info(f"[DEBUG] القيم:\n{df_to_save[debug_cols].to_string(index=False)}")
 
         session_dates = df_to_save[C.SESSION_DATE_COLUMN_NAME].unique().tolist()
         records = df_to_save.to_dict("records")
@@ -316,69 +309,11 @@ class PostgresDBManager(HistoricalDataStore):
             raise
 
     def check_yield_changes(self, threshold_percent: float = 0.5) -> list:
-        """
-        مقارنة كل أجل بجلسته السابقة الخاصة به (وليس بآخر تاريخ عام لكل الآجال).
-        الطريقة القديمة كانت تقارن بتاريخ واحد سابق مشترك، فتسقط تنبيهات عطاء الخميس
-        (182/364) لأن آخر تاريخ سابق (الأحد) لا يحتوي عليها - ولهذا توقفت التنبيهات.
-        """
+        """تنبيهات تغيّر العائد لكل أجل مقابل جلسته السابقة (المنطق في tenors)."""
         try:
-            all_data = self.load_all_historical_data()
-            if all_data.empty or len(all_data) < 2:
-                return []
-
-            date_col_name = C.SESSION_DATE_COLUMN_NAME
-            tenor_col = C.TENOR_COLUMN_NAME
-            yield_col = C.YIELD_COLUMN_NAME
-
-            all_data = all_data.copy()
-            all_data[date_col_name] = pd.to_datetime(
-                all_data[date_col_name], dayfirst=True, errors="coerce"
+            return yield_change_alerts(
+                self.load_all_historical_data(), threshold_percent
             )
-            all_data.dropna(subset=[date_col_name], inplace=True)
-            if all_data.empty:
-                return []
-
-            all_data = normalize_tenor_column(all_data, tenor_col, date_col_name)
-            _active = set(active_tenors(all_data, session_col=date_col_name))
-            alerts = []
-            # المرور على كل أجل على حدة ومقارنة آخر جلستين لهذا الأجل تحديدًا
-            for tenor in all_data[tenor_col].unique():
-                if int(tenor) not in _active:
-                    continue  # آجال ملغاة لا تُرسل عنها تنبيهات
-                tenor_data = all_data[all_data[tenor_col] == tenor].sort_values(
-                    by=date_col_name, ascending=False
-                )
-                if len(tenor_data) < 2:
-                    continue
-
-                latest_entry = tenor_data.iloc[0]
-                previous_entry = tenor_data.iloc[1]
-
-                latest_yield = float(latest_entry[yield_col])
-                previous_yield = float(previous_entry[yield_col])
-                if previous_yield == 0:
-                    continue
-
-                change = ((latest_yield - previous_yield) / previous_yield) * 100
-
-                if abs(change) >= threshold_percent:
-                    alerts.append(
-                        {
-                            "tenor": int(tenor),
-                            "latest_yield": latest_yield,
-                            "previous_yield": previous_yield,
-                            "change_percent": float(change),
-                            "direction": "زيادة" if change > 0 else "انخفاض",
-                            "latest_date": latest_entry[date_col_name].strftime(
-                                "%Y-%m-%d"
-                            ),
-                            "previous_date": previous_entry[date_col_name].strftime(
-                                "%Y-%m-%d"
-                            ),
-                        }
-                    )
-
-            return alerts
         except Exception as e:
             logger.error(f"ERROR in check_yield_changes: {e}", exc_info=True)
             return []
@@ -492,8 +427,3 @@ class PostgresDBManager(HistoricalDataStore):
         except Exception as e:
             logger.error(f"فشل في حساب عدد التحديثات اليومية: {str(e)}", exc_info=True)
             return 0
-
-
-@st.cache_resource(show_spinner=False)
-def get_db_manager() -> HistoricalDataStore:
-    return PostgresDBManager()

@@ -6,13 +6,11 @@ import glob
 import importlib
 import os
 import re
-import sys
 from pathlib import Path
 
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT))
 
 SOURCES = [
     p
@@ -144,12 +142,13 @@ def test_no_dead_css_classes_left():
     """Every custom class in the CSS is produced by the Python code
     (Streamlit's own classes are ignored)."""
     py_text = "".join(_read(p) for p in SOURCES)
-    ignore_prefix = ("st", "css-", "e1")
+    # Streamlit's own classes: st-something, stCamelCase, emotion hashes
+    streamlit_class = re.compile(r"^(?:st[-A-Z0-9]|css-|e1)")
     ignore_exact = {"block-container"}  # Streamlit's own container class
     dead = []
     for css_file in glob.glob(str(ROOT / "css" / "*.css")):
         for token in _css_class_tokens(_read(css_file)):
-            if token.startswith(ignore_prefix) or token in ignore_exact:
+            if streamlit_class.match(token) or token in ignore_exact:
                 continue
             if token.startswith("tenor-card--"):
                 # built in ui/home_page.py as f"tenor-card--{color_name}"
@@ -184,6 +183,7 @@ def test_cache_still_degrades_without_redis():
 def test_pydantic_holding_days_validator_still_active():
     """The field validator in SecondarySaleInput looked unused to a scanner but is live."""
     from pydantic import ValidationError
+
     from treasury_core.models import SecondarySaleInput
 
     ok = {

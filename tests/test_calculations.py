@@ -1,12 +1,8 @@
-import sys
-import os
 import pytest
 from pydantic import ValidationError
 
 # إصلاح مسار الاستيراد
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
-
-from treasury_core.calculations import calculate_primary_yield, analyze_secondary_sale
+from treasury_core.calculations import analyze_secondary_sale, calculate_primary_yield
 from treasury_core.models import PrimaryYieldInput, SecondarySaleInput
 
 # -------------------------------
@@ -69,7 +65,7 @@ class TestPrimaryYield:
             (769230.7692, 173076.9231),
             (4819.7544, 162.2210),
         ]
-        for case, (price, net) in zip(test_cases, expected):
+        for case, (price, net) in zip(test_cases, expected, strict=False):
             inputs = PrimaryYieldInput(**case)
             results = calculate_primary_yield(inputs)
             assert results.purchase_price == pytest.approx(price, abs=0.01)
@@ -202,7 +198,7 @@ class TestSecondarySale:
         }
 
         expected_period_yield = [18.9610, 19.8768, 19.8948, -0.2188]
-        for case, expected in zip(test_cases, expected_period_yield):
+        for case, expected in zip(test_cases, expected_period_yield, strict=False):
             inputs = SecondarySaleInput(**{**base_input, **case})
             results = analyze_secondary_sale(inputs)
             assert results.period_yield == pytest.approx(expected, abs=0.0001)

@@ -1,24 +1,24 @@
 # db_manager.py
-import pandas as pd
-import os
 import logging
-from typing import Tuple, Optional, List, Dict, Any
-import streamlit as st
-import pytz
-from timeutil import cairo_now
-from sqlalchemy import create_engine, text
+import os
 from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
 
-from treasury_core.ports import HistoricalDataStore
+import pandas as pd
+import pytz
+import streamlit as st
+from sqlalchemy import create_engine, text
+
 import constants as C
 from gaps import ISSUE_DATE_COLUMN, find_session_gaps
 from tenors import (
-    normalize_tenor_column,
     latest_active_rows,
-    active_tenors,
+    normalize_tenor_column,
+    yield_change_alerts,
 )
+from timeutil import cairo_now
+from treasury_core.ports import HistoricalDataStore
 
-# ✅ إضافة استيراد PostgresDBManager
 PostgresDBManager = None
 try:
     from postgres_manager import PostgresDBManager
@@ -64,7 +64,7 @@ class SQLiteDBManager(HistoricalDataStore):
         }
 
         # تكوين PRAGMA لتحسين الأداء
-        def set_pragma(dbapi_connection, connection_record):
+        def set_pragma(dbapi_connection, _connection_record):
             cursor = dbapi_connection.cursor()
             cursor.execute("PRAGMA journal_mode=WAL")
             cursor.execute("PRAGMA synchronous=NORMAL")
@@ -273,77 +273,11 @@ class SQLiteDBManager(HistoricalDataStore):
             return pd.DataFrame()
 
     def check_yield_changes(self, threshold_percent: float = 0.5) -> list:
-        """
-        مقارنة كل أجل بجلسته السابقة الخاصة به (وليس بآخر تاريخ عام لكل الآجال).
-        الطريقة القديمة كانت تقارن بتاريخ واحد سابق مشترك، فتسقط تنبيهات عطاء الخميس
-        (182/364) لأن آخر تاريخ سابق (الأحد) لا يحتوي عليها - ولهذا توقفت التنبيهات.
-        """
+        """تنبيهات تغيّر العائد لكل أجل مقابل جلسته السابقة (المنطق في tenors)."""
         try:
-            all_data = self.load_all_historical_data()
-            if all_data.empty or len(all_data) < 2:
-                return []
-
-            date_col_name = C.SESSION_DATE_COLUMN_NAME
-            tenor_col = C.TENOR_COLUMN_NAME
-            yield_col = C.YIELD_COLUMN_NAME
-
-            all_data = all_data.copy()
-            all_data[date_col_name] = pd.to_datetime(
-                all_data[date_col_name], dayfirst=True, errors="coerce"
+            return yield_change_alerts(
+                self.load_all_historical_data(), threshold_percent
             )
-            all_data.dropna(subset=[date_col_name], inplace=True)
-            if all_data.empty:
-                return []
-
-            all_data = normalize_tenor_column(
-                all_data, tenor_col, C.SESSION_DATE_COLUMN_NAME
-            )
-            _active = set(
-                active_tenors(
-                    all_data,
-                    tenor_col=tenor_col,
-                    session_col=C.SESSION_DATE_COLUMN_NAME,
-                )
-            )
-            alerts = []
-            # المرور على كل أجل على حدة ومقارنة آخر جلستين لهذا الأجل تحديدًا
-            for tenor in all_data[tenor_col].unique():
-                if int(tenor) not in _active:
-                    continue  # آجال ملغاة لا تُرسل عنها تنبيهات
-                tenor_data = all_data[all_data[tenor_col] == tenor].sort_values(
-                    by=date_col_name, ascending=False
-                )
-                if len(tenor_data) < 2:
-                    continue
-
-                latest_entry = tenor_data.iloc[0]
-                previous_entry = tenor_data.iloc[1]
-
-                latest_yield = float(latest_entry[yield_col])
-                previous_yield = float(previous_entry[yield_col])
-                if previous_yield == 0:
-                    continue
-
-                change = ((latest_yield - previous_yield) / previous_yield) * 100
-
-                if abs(change) >= threshold_percent:
-                    alerts.append(
-                        {
-                            "tenor": int(tenor),
-                            "latest_yield": latest_yield,
-                            "previous_yield": previous_yield,
-                            "change_percent": float(change),
-                            "direction": "زيادة" if change > 0 else "انخفاض",
-                            "latest_date": latest_entry[date_col_name].strftime(
-                                "%Y-%m-%d"
-                            ),
-                            "previous_date": previous_entry[date_col_name].strftime(
-                                "%Y-%m-%d"
-                            ),
-                        }
-                    )
-
-            return alerts
         except Exception as e:
             logger.error(f"ERROR in check_yield_changes: {e}", exc_info=True)
             return []
@@ -500,4 +434,4 @@ def get_db_manager(
         return manager, message
     except Exception as e:
         logger.error(f"❌ فشل تهيئة SQLiteDBManager: {e}", exc_info=True)
-        raise RuntimeError("لا يمكن العثور على مدير قاعدة بيانات مناسب")
+        raise RuntimeError("لا يمكن العثور على مدير قاعدة بيانات مناسب") from e

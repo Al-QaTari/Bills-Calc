@@ -1,21 +1,20 @@
-import streamlit as st
-from utils import notify
-from timeutil import cairo_now
-import threading
-import time
-import os
-import logging
-import requests
-import pandas as pd
-from tenors import active_tenors
-from datetime import datetime, timedelta
 import hashlib
 import json
+import logging
+import os
+import threading
+import time
+from datetime import datetime, timedelta
+
+import requests
+import streamlit as st
 from argon2 import PasswordHasher
-from argon2.exceptions import VerifyMismatchError, InvalidHashError
-import constants as C
+from argon2.exceptions import InvalidHashError, VerifyMismatchError
+
 import update_runner
-from utils import quiet_spinner, style_table_text
+from tenors import yield_change_alerts
+from timeutil import cairo_now
+from utils import notify, style_table_text
 
 # تهيئة logger
 logging.basicConfig(
@@ -160,11 +159,6 @@ class AlertManager:
         }
 
 
-# ==============================================================================
-# vvvvvvvvvvvvvvvvvvvvvvvv  بداية الجزء الذي تم تعديله  vvvvvvvvvvvvvvvvvvvvvvvvvv
-# ==============================================================================
-
-
 class DatabaseManager:
     def __init__(self, data_store):
         self.data_store = data_store
@@ -176,85 +170,12 @@ class DatabaseManager:
         return self.data_store.load_all_historical_data()
 
     def check_yield_changes(self, threshold: float = 0.5) -> list:
-        """
-        تقوم بفحص التغيرات في العائد لكل أجل على حدة (شاملة جميع الآجال)،
-        وتضمن أن جميع أنواع البيانات متوافقة مع JSON.
-        """
-        try:
-            all_data = self.data_store.load_all_historical_data()
-            if all_data.empty or len(all_data) < 2:
-                logger.info("لا توجد بيانات كافية للمقارنة.")
-                return []
-
-            # 1. تحويل عمود التاريخ إلى صيغة datetime للتعامل معه بشكل صحيح
-            all_data[C.SESSION_DATE_COLUMN_NAME] = pd.to_datetime(
-                all_data[C.SESSION_DATE_COLUMN_NAME], dayfirst=True
-            )
-
-            _active = set(active_tenors(all_data))
-            alerts = []
-
-            # 2. المرور على كل "أجل" (tenor) موجود في البيانات
-            unique_tenors = all_data[C.TENOR_COLUMN_NAME].unique()
-
-            for tenor in unique_tenors:
-                if int(tenor) not in _active:
-                    continue  # آجال ملغاة لا تُرسل عنها تنبيهات
-                # 3. فلترة البيانات لعزل بيانات هذا الأجل فقط وترتيبها من الأحدث للأقدم
-                tenor_data = all_data[
-                    all_data[C.TENOR_COLUMN_NAME] == tenor
-                ].sort_values(by=C.SESSION_DATE_COLUMN_NAME, ascending=False)
-
-                # 4. التأكد من وجود جلستين على الأقل للمقارنة
-                if len(tenor_data) < 2:
-                    continue
-
-                # 5. تحديد آخر جلستين لهذا الأجل
-                latest_entry = tenor_data.iloc[0]
-                previous_entry = tenor_data.iloc[1]
-
-                latest_yield = latest_entry[C.YIELD_COLUMN_NAME]
-                previous_yield = previous_entry[C.YIELD_COLUMN_NAME]
-
-                if previous_yield == 0:
-                    continue
-
-                # 6. حساب نسبة التغير
-                change = ((latest_yield - previous_yield) / previous_yield) * 100
-
-                # 7. إنشاء تنبيه إذا كان التغير يتجاوز الحد المسموح به
-                if abs(change) >= threshold:
-                    direction = "زيادة" if change > 0 else "انخفاض"
-                    alerts.append(
-                        {
-                            "tenor": int(tenor),
-                            "latest_yield": float(latest_yield),
-                            "previous_yield": float(previous_yield),
-                            "change_percent": float(change),
-                            "direction": direction,
-                            # استخدام التواريخ الفعلية من البيانات
-                            "latest_date": latest_entry[
-                                C.SESSION_DATE_COLUMN_NAME
-                            ].strftime("%d/%m/%Y"),
-                            "previous_date": previous_entry[
-                                C.SESSION_DATE_COLUMN_NAME
-                            ].strftime("%d/%m/%Y"),
-                        }
-                    )
-            return alerts
-
-        except Exception as e:
-            logger.error(f"خطأ في اكتشاف تغييرات العوائد: {str(e)}", exc_info=True)
-            return []
+        """تنبيهات تغيّر العائد (نفس منطق بقية التطبيق في tenors)."""
+        return yield_change_alerts(self.get_all_data(), threshold)
 
     def clear_all_data(self):
         """مسح جميع البيانات"""
         self.data_store.clear_all_data()
-
-
-# ==============================================================================
-# ^^^^^^^^^^^^^^^^^^^^^^^^  نهاية الجزء الذي تم تعديله  ^^^^^^^^^^^^^^^^^^^^^^^^^^
-# ==============================================================================
 
 
 class AuthSystem:
@@ -336,10 +257,8 @@ class SecretAdminPanel:
     def _render_login(self):
         """عرض صفحة تسجيل الدخول"""
         if st.button("🔒", key="secret_button"):
-            st.session_state.panel_clicks = st.session_state.get("panel_clicks", 0) + 1
-            if st.session_state.panel_clicks >= 1:
-                st.session_state.password_requested = True
-                _rerun_here()
+            st.session_state.password_requested = True
+            _rerun_here()
 
         if st.session_state.get("password_requested", False):
             with st.form("admin_login_form"):
@@ -415,11 +334,10 @@ class SecretAdminPanel:
 
         with col1:
             if st.button("🔍 اختبار قاعدة البيانات", width="stretch"):
-                with quiet_spinner():
-                    if self.db_manager.get_latest_data().empty:
-                        notify("error", "❌ لا توجد بيانات")
-                    else:
-                        notify("success", "✅ قاعدة البيانات متاحة")
+                if self.db_manager.get_latest_data().empty:
+                    notify("error", "❌ لا توجد بيانات")
+                else:
+                    notify("success", "✅ قاعدة البيانات متاحة")
 
         with col2:
             if st.button("📱 اختبار تليجرام", width="stretch"):
@@ -552,36 +470,33 @@ class SecretAdminPanel:
             "**الإرسال العادي:** يرسل التنبيهات الجديدة فقط التي لم يتم إرسالها من قبل."
         )
         if st.button("🔍 فحص وإرسال التنبيهات الجديدة", width="stretch"):
-            with quiet_spinner():
-                threshold = float(os.environ.get("ALERTS_THRESHOLD", "0.5"))
-                alerts = self.db_manager.check_yield_changes(threshold)
+            threshold = float(os.environ.get("ALERTS_THRESHOLD", "0.5"))
+            alerts = self.db_manager.check_yield_changes(threshold)
 
-                if not alerts:
-                    notify("info", "لا توجد تغييرات.")
-                    return
+            if not alerts:
+                notify("info", "لا توجد تغييرات.")
+                return
 
-                new_alerts = [
-                    a for a in alerts if not self.alert_manager.is_duplicate(a)
-                ]
+            new_alerts = [a for a in alerts if not self.alert_manager.is_duplicate(a)]
 
-                if not new_alerts:
-                    notify(
-                        "success",
-                        "✅ لا توجد تنبيهات جديدة لإرسالها. البيانات لم تتغير بشكل كبير.",
-                    )
-                    return
-
-                success = 0
-                for alert in new_alerts:
-                    message = self._generate_alert_message(alert)
-                    if self._send_telegram(message):
-                        self.alert_manager.mark_sent(alert)
-                        success += 1
-
+            if not new_alerts:
                 notify(
                     "success",
-                    f"تم إرسال {success} من أصل {len(new_alerts)} تنبيه جديد بنجاح.",
+                    "✅ لا توجد تنبيهات جديدة لإرسالها. البيانات لم تتغير بشكل كبير.",
                 )
+                return
+
+            success = 0
+            for alert in new_alerts:
+                message = self._generate_alert_message(alert)
+                if self._send_telegram(message):
+                    self.alert_manager.mark_sent(alert)
+                    success += 1
+
+            notify(
+                "success",
+                f"تم إرسال {success} من أصل {len(new_alerts)} تنبيه جديد بنجاح.",
+            )
 
         st.markdown("---")
 
@@ -591,26 +506,23 @@ class SecretAdminPanel:
         if st.button(
             "🚀 إرسال إجباري لجميع التنبيهات", type="primary", width="stretch"
         ):
-            with quiet_spinner():
-                try:
-                    # استخدمنا 0.0 كحد أدنى لإرسال كل التغيرات
-                    alerts = self.db_manager.check_yield_changes(0.0)
+            try:
+                # استخدمنا 0.0 كحد أدنى لإرسال كل التغيرات
+                alerts = self.db_manager.check_yield_changes(0.0)
 
-                    if not alerts:
-                        notify("info", "لا توجد تغييرات ليتم إرسالها.")
-                    else:
-                        success_count = 0
-                        for alert in alerts:
-                            message = self._generate_alert_message(alert)
-                            if self._send_telegram(message):
-                                self.alert_manager.mark_sent(alert)
-                                success_count += 1
+                if not alerts:
+                    notify("info", "لا توجد تغييرات ليتم إرسالها.")
+                else:
+                    success_count = 0
+                    for alert in alerts:
+                        message = self._generate_alert_message(alert)
+                        if self._send_telegram(message):
+                            self.alert_manager.mark_sent(alert)
+                            success_count += 1
 
-                        notify(
-                            "success", f"✅ تم إرسال {success_count} تنبيه بشكل إجباري."
-                        )
-                except Exception as e:
-                    notify("error", f"⚠️ حدث خطأ أثناء الإرسال الإجباري: {e}")
+                    notify("success", f"✅ تم إرسال {success_count} تنبيه بشكل إجباري.")
+            except Exception as e:
+                notify("error", f"⚠️ حدث خطأ أثناء الإرسال الإجباري: {e}")
 
     def _generate_alert_message(self, alert: dict) -> str:
         """توليد رسالة تنبيه"""
@@ -720,43 +632,3 @@ def render_secret_admin_panel(data_store):
     except Exception as e:
         logger.error(f"خطأ في عرض اللوحة: {str(e)}", exc_info=True)
         # مفيش st.error: الدالة دي بتتنفذ لكل زائر، ونص الخطأ ممكن يكشف تفاصيل داخلية. اللوج كفاية.
-
-
-if __name__ == "__main__":
-
-    class MockDataStore:
-        def load_latest_data(self):
-            return (
-                pd.DataFrame(
-                    {
-                        "session_date": [cairo_now().strftime("%d/%m/%Y")],
-                        "tenor": [91],
-                        "yield": [5.1],
-                    }
-                ),
-                None,
-            )
-
-        def load_all_historical_data(self):
-            df = pd.DataFrame(
-                {
-                    "session_date": [
-                        (cairo_now() - timedelta(days=7)).strftime("%d/%m/%Y"),
-                        (cairo_now() - timedelta(days=1)).strftime("%d/%m/%Y"),
-                        cairo_now().strftime("%d/%m/%Y"),
-                    ],
-                    "tenor": [91, 91, 91],
-                    "yield": [4.9, 5.0, 5.1],
-                }
-            )
-            return df
-
-        def get_latest_session_date(self):
-            return cairo_now().strftime("%Y-%m-%d")
-
-        def clear_all_data(self):
-            logger.info("Mock clear_all_data called.")
-            pass
-
-    st.set_page_config(layout="wide")
-    render_secret_admin_panel(MockDataStore())

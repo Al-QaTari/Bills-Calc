@@ -1,11 +1,17 @@
+from decimal import Decimal
+from pathlib import Path
+
 import pandas as pd
 import pytest
-from decimal import Decimal
-from treasury_core.calculations import calculate_primary_yield, analyze_secondary_sale
-from treasury_core.models import PrimaryYieldInput
-from factories import InputModelFactory
+
 import constants as C
+import tenors
+from factories import InputModelFactory
 from state_manager import StateManager
+from treasury_core.calculations import analyze_secondary_sale, calculate_primary_yield
+from treasury_core.models import PrimaryYieldInput
+
+ROOT = Path(__file__).resolve().parent.parent
 
 # اختبارات المقارنة والتكامل
 
@@ -101,42 +107,31 @@ def test_end_to_end_calculation_flow():
 
 
 def test_data_flow_integration():
-    """
-    اختبار تكامل تدفق البيانات بين مكونات النظام.
-    """
-    # تهيئة بيانات تاريخية وهمية
-    historical_df = pd.DataFrame(
-        {
-            "date": ["2023-01-01", "2023-01-01", "2023-01-01", "2023-01-01"],
-            "tenor": [91, 182, 273, 357],
-            "yield": [20.5, 21.0, 21.5, 22.0],
-        }
+    """مسار البيانات الحقيقي للحاسبتين: الآجال والأيام الفعلية من جدول الجلسات."""
+    StateManager.set(
+        "historical_df",
+        pd.DataFrame(
+            {
+                "session_date": ["01/01/2023"] * 4,
+                "tenor": [91, 182, 273, 357],
+                "yield": [20.5, 21.0, 21.5, 22.0],
+            }
+        ),
     )
+    # نفس اللي load_all_historical_data بيرجّعه: التوحيد بيضيف عمود الأيام الفعلية
+    df = tenors.normalize_tenor_column(StateManager.get("historical_df"))
+    # 357 يوم هو نفس الأذن السنوي: بيتوحّد للعرض، والأيام الفعلية بتفضل 357
+    assert tenors.active_tenors(df) == [91, 182, 273, 364]
+    assert tenors.calc_days(364, df) == 357
+    assert tenors.calc_days(91, df) == 91
 
-    # تخزين البيانات في مدير الحالة
-    StateManager.set("historical_df", historical_df)
 
-    # استخراج أحدث البيانات (محاكاة لما يحدث في app.py)
-    latest_indices = historical_df.loc[historical_df.groupby("tenor")["date"].idxmax()]
-
-    # تخزين أحدث البيانات في مدير الحالة
-    StateManager.set("df_data", latest_indices.reset_index(drop=True))
-
-    # التحقق من وجود البيانات
-    df_data = StateManager.get("df_data")
-    assert df_data is not None
-    assert not df_data.empty
-    assert "yield" in df_data.columns
-    assert "tenor" in df_data.columns
-
-    # التحقق من صحة عملية الترشيح - وجود جميع الآجال
-    assert set(df_data["tenor"]) == set([91, 182, 273, 357])
-    assert dict(zip(df_data["tenor"], df_data["yield"])) == {
-        91: 20.5,
-        182: 21.0,
-        273: 21.5,
-        357: 22.0,
-    }
+def test_calculators_read_the_historical_frame():
+    """الحاسبتين بيقروا جدول الجلسات الحقيقي، مش مفتاح مش مكتوب في أي مكان."""
+    for rel in ("ui/primary_yield_calculator.py", "ui/secondary_sale_calculator.py"):
+        src = (ROOT / rel).read_text(encoding="utf-8")
+        assert 'StateManager.get("historical_df")' in src, rel
+        assert "_df_data_for_tenors" not in src, rel
 
 
 def test_state_consistency():

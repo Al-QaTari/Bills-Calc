@@ -10,6 +10,7 @@ import sys
 import urllib.error
 from pathlib import Path
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -199,7 +200,25 @@ def test_healthy_credentials_pass(capsys):
 
 
 def test_latest_session_from_the_repo_copy():
-    assert latest_session.latest_session() == "29/11/2026"
+    """بيقري نسخة الريبو ويرجّع أحدث جلسة فيها.
+
+    الملف بيتحدّث مع كل جلسة جديدة، فالمقارنة بتتم مع أقصى تاريخ محسوب من نفس
+    الملف (بترتيب التواريخ) مش مع تاريخ مثبّت في الاختبار.
+    """
+    db = ROOT / "data" / "cbe_historical_data.db"
+    if not db.exists():
+        pytest.skip("repo sqlite not present")
+    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    try:
+        rows = con.execute(
+            "SELECT session_date FROM cbe_t_bills WHERE session_date IS NOT NULL"
+        ).fetchall()
+    finally:
+        con.close()
+    dates = [r[0] for r in rows if r[0]]
+    assert dates, "repo sqlite has no sessions"
+    newest = max(dates, key=lambda s: (s[6:10], s[3:5], s[0:2]))
+    assert latest_session.latest_session() == newest
 
 
 def test_latest_session_parses_dates_not_text(tmp_path):

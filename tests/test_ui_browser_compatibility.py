@@ -1,9 +1,11 @@
-import pytest
 import os
-from unittest.mock import patch, MagicMock
-from state_manager import StateManager
-import pandas as pd
 from decimal import Decimal
+from unittest.mock import MagicMock, patch
+
+import pandas as pd
+import pytest
+
+from state_manager import StateManager
 
 # هذا الملف يحتوي على إصلاحات لمسارات الـ 'patch'
 
@@ -135,31 +137,6 @@ def test_secondary_sale_calculator_ui(mock_streamlit):
         # التحقق من استدعاء الدوال المتوقعة
         mock_create_input.assert_called_once()
         mock_analyze.assert_called_once_with(mock_create_input.return_value)
-
-
-def test_responsive_design():
-    """
-    اختبار تجاوب التصميم مع أحجام الشاشات المختلفة.
-    """
-    import os
-
-    # التحقق من وجود ملف CSS
-    css_path = os.path.join(
-        os.path.dirname(os.path.dirname(__file__)), "css", "styles.css"
-    )
-    assert os.path.exists(css_path)
-
-    # قراءة محتوى ملف CSS
-    with open(css_path, "r", encoding="utf-8") as f:
-        css_content = f.read()
-
-    # التحقق من وجود تعريفات للشاشات المختلفة (تصميم متجاوب)
-    assert "@media" in css_content, "لا توجد تعريفات للشاشات المختلفة في ملف CSS"
-
-    # التحقق من وجود تعريفات للجوال
-    assert any(
-        term in css_content.lower() for term in ["mobile", "phone", "max-width"]
-    ), "لا توجد تعريفات للشاشات الصغيرة"
 
 
 def test_browser_compatibility():

@@ -6,16 +6,15 @@ import time
 
 import pandas as pd
 import streamlit as st
-from utils import notify
 import streamlit.components.v1 as components
 
+import constants as C
 import ledger
 import ledger_auth
 import market_compare as mc
-import constants as C
 from state_manager import StateManager
 from timeutil import cairo_now
-from utils import format_currency, prepare_arabic_text, style_table_text
+from utils import format_currency, notify, prepare_arabic_text, style_table_text
 
 logger = logging.getLogger(__name__)
 

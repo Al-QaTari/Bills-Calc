@@ -6,10 +6,10 @@ Backoff retry decorator for handling transient failures in the Treasury Bills Ca
 import asyncio
 import inspect
 import logging
-import time
 import random
-from typing import TypeVar, Callable, Any, Dict, Optional
+import time
 from functools import wraps
+from typing import Any, Callable, Dict, Optional, TypeVar
 
 T = TypeVar("T")
 

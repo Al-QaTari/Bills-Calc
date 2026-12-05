@@ -7,8 +7,8 @@ import constants as C
 from db_manager import SQLiteDBManager
 from tenors import (
     active_tenors,
-    calc_days,
     auction_day_groups,
+    calc_days,
     group_label,
     latest_active_rows,
     normalize_tenor,

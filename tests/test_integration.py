@@ -1,15 +1,12 @@
 # tests/test_integration.py
-import sys
-import os
-import pytest
 import pandas as pd
+import pytest
 import streamlit as st
 
 # تعديل مسار المشروع الرئيسي
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
-
 from cbe_scraper import CbeScraper
 from db_manager import SQLiteDBManager
+
 from .test_cbe_scraper import MOCK_HTML_CONTENT, assert_expected_rows
 
 

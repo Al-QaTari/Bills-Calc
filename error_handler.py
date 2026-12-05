@@ -22,7 +22,3 @@ def suppress_websocket_errors():
     warnings.filterwarnings("ignore", message=".*WebSocketClosedError.*")
     warnings.filterwarnings("ignore", message=".*no running event loop.*")
     warnings.filterwarnings("ignore", message=".*Stream is closed.*")
-
-
-# Initialize error suppression on import
-suppress_websocket_errors()

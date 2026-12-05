@@ -12,15 +12,12 @@ jobs:
     name: ClamAV Virus Scan
     runs-on: ubuntu-latest
     
-    # --- START: Added Permissions Block ---
-    # This block limits the workflow's access to read-only
     permissions:
       contents: read
-    # --- END: Added Permissions Block ---
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Run ClamAV scan (Alternative)
-        uses: djdefi/gitavscan@main
+        uses: djdefi/gitavscan@v23

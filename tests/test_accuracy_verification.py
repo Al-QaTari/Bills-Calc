@@ -8,7 +8,8 @@ Accuracy Verification Tests for Treasury Bills Calculator
 """
 
 import pytest
-from treasury_core.calculations import calculate_primary_yield, analyze_secondary_sale
+
+from treasury_core.calculations import analyze_secondary_sale, calculate_primary_yield
 from treasury_core.models import PrimaryYieldInput, SecondarySaleInput
 
 CENT = 0.01
@@ -152,7 +153,3 @@ class TestMathematicalConsistency:
         # الاحتفاظ لحد آخر يوم مش بيع ثانوي: لازم أقل من الأجل
         with pytest.raises(ValueError):
             _secondary(100000.0, 25.0, 364, 364, 25.0, 20.0)
-
-
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])

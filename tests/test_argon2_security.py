@@ -3,13 +3,15 @@ Test Argon2 password hashing security
 اختبار أمان تشفير كلمات المرور باستخدام Argon2
 """
 
-import pytest
-from argon2 import PasswordHasher
-from argon2.exceptions import VerifyMismatchError
-from secret_admin_panel import SecretAdminPanel
 from unittest.mock import (
     MagicMock,
 )  # --- التعديل هنا: استيراد الأداة اللازمة للاختبار ---
+
+import pytest
+from argon2 import PasswordHasher
+from argon2.exceptions import VerifyMismatchError
+
+from secret_admin_panel import SecretAdminPanel
 
 
 @pytest.fixture(autouse=True)
@@ -77,11 +79,9 @@ class TestArgon2Security:
 
     def test_secret_admin_panel_password_hashing(self):
         """Test SecretAdminPanel password hashing with Argon2"""
-        # --- التعديل هنا: إنشاء كائن وهمي وتمريره لحل خطأ TypeError ---
         mock_data_store = MagicMock()
         panel = SecretAdminPanel(data_store=mock_data_store)
 
-        # --- التعديل هنا: تصحيح منطق الاختبار ---
         test_password = "admin_secret_123"
 
         # 1. نقوم بتشفير كلمة مرور جديدة
@@ -134,11 +134,9 @@ class TestArgon2Security:
 
     def test_invalid_hash_handling(self):
         """Test handling of invalid or corrupted hashes"""
-        # --- التعديل هنا: إنشاء كائن وهمي وتمريره لحل خطأ TypeError ---
         mock_data_store = MagicMock()
         panel = SecretAdminPanel(data_store=mock_data_store)
 
-        # --- التعديل هنا: تصحيح منطق الاختبار ---
         # نتأكد من أن دالة verify تعيد False بأمان عند التعامل مع hash تالف
 
         # Test with invalid hash

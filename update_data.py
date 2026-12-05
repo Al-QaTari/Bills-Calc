@@ -11,14 +11,16 @@ import logging
 import os
 import platform
 import sys
-from datetime import datetime, timedelta, time
+import traceback
+from datetime import date, datetime, time, timedelta
 from html import escape
 from pathlib import Path
-from typing import Any, Dict, Optional, List
+from typing import Any, Dict, List, Optional
 
 import requests
-from timeutil import cairo_now
 from sqlalchemy import text
+
+from timeutil import cairo_now
 
 # ---------------------------
 # إعداد مسار المشروع بأمان
@@ -84,8 +86,8 @@ SQLiteDBManager = None
 
 try:
     from cbe_scraper import CbeScraper, fetch_and_update_data_async  # type: ignore
-    from postgres_manager import PostgresDBManager  # type: ignore
     from db_manager import SQLiteDBManager  # type: ignore
+    from postgres_manager import PostgresDBManager  # type: ignore
 
     CUSTOM_MODULES_AVAILABLE = True
 except Exception as e:
@@ -587,12 +589,8 @@ def _reset_failure_count():
 # ---------------------------
 # حساب وقت التحديث التالي (منقح)
 # ---------------------------
-def _next_business_date(start_date: datetime.date) -> datetime.date:
-    """
-    إعادة أول يوم عمل (الافتراض: يوم العمل هو Sun-Thu => أيام الأسبوع 0..6: Mon=0)
-    ولكن الكود السابق اعتبر الجمعة والسبت عطلة (4 و5) — نترك نفس الفرضية:
-    هنا نعتبر أيام العطلة هي 4 (Friday) و5 (Saturday).
-    """
+def _next_business_date(start_date: date) -> date:
+    """أول يوم عمل من start_date وطالع. العطلة هنا الجمعة والسبت (weekday 4 و5)."""
     candidate = start_date
     while candidate.weekday() in [4, 5]:
         candidate += timedelta(days=1)
@@ -683,7 +681,9 @@ async def safe_fetch_and_update(
         )
         return result
     except asyncio.TimeoutError:
-        raise asyncio.TimeoutError("تجاوز الوقت المسموح لجلب البيانات (3 دقائق)")
+        raise asyncio.TimeoutError(
+            "تجاوز الوقت المسموح لجلب البيانات (3 دقائق)"
+        ) from None
     except Exception as e:
         logger.error(f"خطأ في جلب البيانات: {e}", exc_info=True)
         raise
@@ -946,8 +946,8 @@ class _RunScopedScraper:
 
 async def main(force_refresh: bool):
     """الدالة الرئيسية للتحديث (async)"""
-    # ملاحظة: تثبيت متصفح Playwright يتم مرة واحدة عند بناء الحاوية (entrypoint.sh)
-    # أو عند إعداد بيئة GitHub Actions - لا حاجة لإعادة التثبيت مع كل تحديث.
+    # ملاحظة: cbe_scraper بيثبّت متصفح Playwright مرة واحدة أول ما يحتاجه،
+    # مش مع كل تحديث.
     if not CUSTOM_MODULES_AVAILABLE:
         logger.error(
             f"❌ لا يمكن تشغيل السكريبت بدون المكتبات المطلوبة: {getattr(missing_custom_modules_error, 'args', missing_custom_modules_error)}"
@@ -979,9 +979,6 @@ async def main(force_refresh: bool):
         save_success = False
 
         # منطق الحفظ المحسن - يحفظ فقط في قاعدة بيانات واحدة أولاً للتحقق من التكرار
-        updated = None
-        save_success = False
-
         # جرب أولاً مع أول قاعدة بيانات متاحة
         primary_adapter = adapters[0]
         try:
@@ -1066,8 +1063,6 @@ async def main(force_refresh: bool):
         logger.error(f"❌ خطأ في جلب البيانات أو المعالجة: {e}", exc_info=True)
         count = _increment_failure_count()
         # سجل التفاصيل وأرسل تنبيه
-        import traceback
-
         error_details = f"❗ فشل التحديث المجدول: {e} (فشل متتالي رقم {count})\n\nتفاصيل:\n{traceback.format_exc()}"
         logger.critical(error_details)
         if os.environ.get("SENTRY_DSN") and SENTRY_AVAILABLE:
@@ -1186,7 +1181,5 @@ if __name__ == "__main__":
         sys.exit(0)
     except Exception as e:
         print(f"💥 فشل تشغيل السكريبت: {e}")
-        import traceback
-
         traceback.print_exc()
         sys.exit(1)

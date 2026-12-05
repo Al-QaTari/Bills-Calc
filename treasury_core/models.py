@@ -3,7 +3,7 @@ Data models for the Treasury Bills Calculator application.
 نماذج البيانات لتطبيق حاسبة أذون الخزانة.
 """
 
-from pydantic import BaseModel, Field, PositiveFloat, NonNegativeFloat, field_validator
+from pydantic import BaseModel, Field, NonNegativeFloat, PositiveFloat, field_validator
 
 
 class PrimaryYieldInput(BaseModel):
