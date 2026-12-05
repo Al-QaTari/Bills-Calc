@@ -457,3 +457,63 @@ def test_storage_size_counts_all_databases_and_falls_back_to_current(tmp_path):
     assert (
         abs(storage_line(True) - int(cur)) <= 2
     )  # الجمع فشل: القاعدة الحالية بس، والسكريبت كمل
+
+
+def test_two_writers_of_the_same_new_session_both_succeed(tmp_path, monkeypatch):
+    """The loser of a duplicate-session race retries once instead of failing."""
+    import threading
+    import time
+
+    import pandas as pd
+    from sqlalchemy import event
+
+    pgserver = pytest.importorskip("pgserver")
+    srv = pgserver.get_server(tmp_path / "pg", cleanup_mode="stop")
+    monkeypatch.setenv("POSTGRES_URI", srv.get_uri())
+    import postgres_manager as pm
+
+    pm.dispose_shared_engines()
+    store = pm.PostgresDBManager()
+
+    def frame(value):
+        return pd.DataFrame(
+            {
+                "tenor": [91, 182, 273, 364],
+                "yield": [value] * 4,
+                "session_date": ["13/12/2026"] * 4,
+                "scrape_date": [pd.Timestamp.utcnow()] * 4,
+            }
+        )
+
+    def slow(conn, cursor, statement, parameters, context, executemany):
+        if statement.lstrip().upper().startswith("DELETE"):
+            time.sleep(1.5)
+
+    event.listen(store.engine, "before_cursor_execute", slow)
+    errors = []
+
+    def write(value):
+        try:
+            store.save_data(frame(value))
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    threads = [threading.Thread(target=write, args=(v,)) for v in (10.0, 20.0)]
+    try:
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        event.remove(store.engine, "before_cursor_execute", slow)
+        with store.engine.connect() as conn:
+            rows = conn.execute(
+                text("SELECT yield FROM cbe_t_bills WHERE session_date = :s"),
+                {"s": "13/12/2026"},
+            ).fetchall()
+    finally:
+        pm.dispose_shared_engines()
+        srv.cleanup()
+
+    assert errors == []
+    assert len(rows) == 4
+    assert len({r[0] for r in rows}) == 1

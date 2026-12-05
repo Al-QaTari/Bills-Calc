@@ -6,6 +6,7 @@ import pytz
 from timeutil import cairo_now
 from typing import Optional, Tuple, List, Dict, Any
 from sqlalchemy import create_engine, text
+from sqlalchemy.exc import IntegrityError
 import streamlit as st
 from dotenv import load_dotenv
 from treasury_core.ports import HistoricalDataStore
@@ -155,40 +156,53 @@ class PostgresDBManager(HistoricalDataStore):
         session_dates = df_to_save[C.SESSION_DATE_COLUMN_NAME].unique().tolist()
         records = df_to_save.to_dict("records")
 
-        try:
-            with self._get_connection() as conn:
-                with conn.begin():
-                    # حذف الصفوف القديمة لكل session_date
-                    conn.execute(
-                        text(
-                            f'DELETE FROM "{C.TABLE_NAME}" WHERE "{C.SESSION_DATE_COLUMN_NAME}" IN :session_dates'
-                        ),
-                        {"session_dates": tuple(session_dates)},
+        # محاولتين: لو كاتبين اتنين لنفس الجلسة الجديدة في نفس اللحظة (مثلًا زر التحديث السريع في
+        # التطبيق مع تشغيلة الـ workflow)، التاني بيخبط في المفتاح الأساسي. بنعيد مرة واحدة: المرة دي
+        # الحذف بيشوف الصفوف اللي اتحفظت فعلًا وبيستبدلها. نفس معنى الاستبدال، بدون فشل.
+        for attempt in (1, 2):
+            try:
+                with self._get_connection() as conn:
+                    with conn.begin():
+                        # حذف الصفوف القديمة لكل session_date
+                        conn.execute(
+                            text(
+                                f'DELETE FROM "{C.TABLE_NAME}" WHERE "{C.SESSION_DATE_COLUMN_NAME}" IN :session_dates'
+                            ),
+                            {"session_dates": tuple(session_dates)},
+                        )
+                        # حفظ الصفوف الجديدة
+                        conn.execute(
+                            text(f"""
+                                INSERT INTO "{C.TABLE_NAME}"
+                                ("{C.TENOR_COLUMN_NAME}", "{C.YIELD_COLUMN_NAME}",
+                                 "{C.SESSION_DATE_COLUMN_NAME}", "{C.DATE_COLUMN_NAME}")
+                                VALUES (:tenor, :yield, :session_date, :date)
+                                """),
+                            [
+                                {
+                                    "tenor": row[C.TENOR_COLUMN_NAME],
+                                    "yield": row[C.YIELD_COLUMN_NAME],
+                                    "session_date": row[C.SESSION_DATE_COLUMN_NAME],
+                                    "date": row[C.DATE_COLUMN_NAME],
+                                }
+                                for row in records
+                            ],
+                        )
+                break
+            except IntegrityError:
+                if attempt == 2:
+                    logger.error(
+                        "❌ فشل في حفظ البيانات إلى PostgreSQL: تعارض مفتاح بعد إعادة المحاولة",
+                        exc_info=True,
                     )
-                    # حفظ الصفوف الجديدة
-                    conn.execute(
-                        text(f"""
-                            INSERT INTO "{C.TABLE_NAME}"
-                            ("{C.TENOR_COLUMN_NAME}", "{C.YIELD_COLUMN_NAME}",
-                             "{C.SESSION_DATE_COLUMN_NAME}", "{C.DATE_COLUMN_NAME}")
-                            VALUES (:tenor, :yield, :session_date, :date)
-                            """),
-                        [
-                            {
-                                "tenor": row[C.TENOR_COLUMN_NAME],
-                                "yield": row[C.YIELD_COLUMN_NAME],
-                                "session_date": row[C.SESSION_DATE_COLUMN_NAME],
-                                "date": row[C.DATE_COLUMN_NAME],
-                            }
-                            for row in records
-                        ],
-                    )
-            logger.info(f"💾 {len(df_to_save)} سجل تم حفظه في PostgreSQL.")
-        except Exception as e:
-            logger.error(
-                f"❌ فشل في حفظ البيانات إلى PostgreSQL: {str(e)}", exc_info=True
-            )
-            raise
+                    raise
+                logger.warning("⚠️ تعارض مع كاتب تاني لنفس الجلسة، إعادة المحاولة مرة.")
+            except Exception as e:
+                logger.error(
+                    f"❌ فشل في حفظ البيانات إلى PostgreSQL: {str(e)}", exc_info=True
+                )
+                raise
+        logger.info(f"💾 {len(df_to_save)} سجل تم حفظه في PostgreSQL.")
 
     def clear_all_data(self) -> None:
         try:
