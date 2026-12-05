@@ -1,6 +1,7 @@
 """الشريطان المتحركان: الترتيب، الخصوصية (المبالغ مبتوصلش للصفحة وهي مقفولة)، ولون اسم الزر."""
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import create_engine, event
 
@@ -12,6 +13,10 @@ from ui import strips
 SECRET = 987654321.0
 SECRET_TXT = ("987654321", "987,654,321", "9.87654321e+08")
 TODAY = date(2026, 12, 3)
+CAIRO = ZoneInfo("Africa/Cairo")
+# الخميس 3/12/2026 الساعة 6 بالليل: آخر عطاء عدّى بالكامل الأحد 29/11
+NOW = datetime(2026, 12, 3, 18, 0, tzinfo=CAIRO)
+GATE_AT = "2026-12-03T15:00:00+00:00"  # = 5:00 م القاهرة، ساعة قبل NOW
 
 
 def _row(i, days, **over):
@@ -46,6 +51,11 @@ def _gen(**kw):
         days_to_auction=3,
         db_state="ok",
         db_name="PostgreSQL",
+        gate_run_at=GATE_AT,
+        gate_decision="skip",
+        gate_reason="stored covers the expected auction day",
+        last_session_date=TODAY,
+        now=NOW,
     )
     args.update(kw)
     return strips.general_items(**args)
@@ -76,22 +86,23 @@ def test_telegram_label_shows_date_and_12h_clock():
     assert strips.telegram_sent_label("not-a-date") == ""
 
 
-def test_general_order_is_telegram_auction_db():
+def test_general_order_is_telegram_auction_db_gate():
     items = _gen()
-    assert [c for c, _ in items] == ["", "b", ""]
+    assert [c for c, _ in items] == ["", "b", "", ""]
     assert (
         items[0][1] == "تليجرام: تم إرسال تنبيه الخميس \u206603-12-2026\u2069 8:15 م"
     )  # 18:15 UTC = 20:15 القاهرة
     assert items[1][1] == "العطاء القادم: الأحد 2026-12-06، بعد 3 أيام"
     assert items[2][1] == "قاعدة البيانات: PostgreSQL متصلة"
+    assert items[3][1] == "آخر تشغيل: \u206603/12\u2069 · 5:00 م"
 
 
 def test_db_states_and_colors():
-    assert _gen(db_state="fallback", db_name="SQLite")[-1] == (
+    assert _gen(db_state="fallback", db_name="SQLite")[2] == (
         "a",
         "قاعدة البيانات: SQLite (احتياطي)",
     )
-    assert _gen(db_state="bad")[-1] == ("r", "قاعدة البيانات: غير متصلة")
+    assert _gen(db_state="bad")[2] == ("r", "قاعدة البيانات: غير متصلة")
     assert not any("قاعدة" in t for _, t in _gen(db_state="unknown"))
 
 
@@ -118,6 +129,159 @@ def test_telegram_states():
     assert _gen(telegram_state="sent", telegram_sent_at="garbage")[0][1].startswith(
         "تليجرام: تم إرسال تنبيه"
     )
+
+
+# ---------------- عنصر «آخر تشغيل» (الزناد) ----------------
+def _gate_at(moment, hours_ago):
+    return (moment - timedelta(hours=hours_ago)).isoformat()
+
+
+def test_gate_item_is_normal_when_the_gate_runs_and_the_session_is_current():
+    assert strips.pipeline_item(
+        gate_run_at=GATE_AT, last_session_date=TODAY, now=NOW
+    ) == ("", "آخر تشغيل: \u206603/12\u2069 · 5:00 م")
+
+
+def test_gate_item_turns_red_after_30_hours_without_a_run():
+    fresh = strips.pipeline_item(
+        gate_run_at=_gate_at(NOW, 29), last_session_date=TODAY, now=NOW
+    )
+    assert fresh[0] == ""
+    stale = strips.pipeline_item(
+        gate_run_at=_gate_at(NOW, 30), last_session_date=TODAY, now=NOW
+    )
+    assert stale == (
+        "r",
+        "لا يوجد تشغيل منذ 30 ساعة · تحقّق من cron-job.org",
+    )
+    # مهما طالت المدة، النص المعتمد واحد: الحقيقة + مكان المتابعة، من غير سبب مخترع
+    two_days = strips.pipeline_item(
+        gate_run_at=_gate_at(NOW, 46), last_session_date=TODAY, now=NOW
+    )
+    assert two_days == (
+        "r",
+        "لا يوجد تشغيل منذ 30 ساعة · تحقّق من cron-job.org",
+    )
+
+
+def test_gate_item_turns_red_when_an_auction_day_passed_without_a_session():
+    # السبت 5/12 الضهر: الخميس 3/12 عدّى بالكامل، والبيانات واقفة على الأحد 29/11
+    saturday = datetime(2026, 12, 5, 12, 0, tzinfo=CAIRO)
+    item = strips.pipeline_item(
+        gate_run_at=_gate_at(saturday, 1),
+        last_session_date=date(2026, 11, 29),
+        now=saturday,
+    )
+    assert item == (
+        "r",
+        "لم تُسجَّل جلسة جديدة منذ \u206629/11\u2069",
+    )
+
+
+def test_gate_item_does_not_fire_on_the_auction_day_itself():
+    # الخميس 3/12 الساعة 10 بالليل والعطاء لسه ما نزلش: اليوم ما عدّاش، فمفيش حمرة
+    thursday_night = datetime(2026, 12, 3, 22, 0, tzinfo=CAIRO)
+    item = strips.pipeline_item(
+        gate_run_at=_gate_at(thursday_night, 1),
+        last_session_date=date(2026, 11, 29),
+        now=thursday_night,
+    )
+    assert item[0] == ""
+
+
+def test_gate_item_accepts_a_holiday_shifted_auction_once_it_is_stored():
+    # العطاء اتأخر من الأحد 6/12 لالاتنين 7/12 واتسجل: الثلاثاء مش خلل
+    tuesday = datetime(2026, 12, 8, 9, 0, tzinfo=CAIRO)
+    item = strips.pipeline_item(
+        gate_run_at=_gate_at(tuesday, 1),
+        last_session_date=date(2026, 12, 7),
+        now=tuesday,
+    )
+    assert item[0] == ""
+
+
+def test_a_skipped_auction_turns_red_and_the_text_shows_the_date():
+    # يوم عطاء عدّى من غير جلسة (إجازة أو خلل): بيحمر، والتاريخ في النص بيوضح السبب
+    monday = datetime(2026, 12, 7, 22, 0, tzinfo=CAIRO)
+    item = strips.pipeline_item(
+        gate_run_at=_gate_at(monday, 1),
+        last_session_date=date(2026, 12, 3),
+        now=monday,
+    )
+    assert item[0] == "r" and "\u206603/12\u2069" in item[1]
+
+
+def test_a_failed_run_shows_the_reason_we_know():
+    # الفشل بيتسجل بسببه وقت حدوثه، والشريط بيعرضه زي ما هو
+    item = strips.pipeline_item(
+        gate_run_at=GATE_AT,
+        gate_decision="failed",
+        gate_reason="فشل تحديث البيانات من موقع البنك المركزي",
+        last_session_date=TODAY,
+        now=NOW,
+    )
+    assert item == ("r", "فشل آخر تشغيل: فشل تحديث البيانات من موقع البنك المركزي")
+
+
+def test_a_failed_run_without_a_recorded_reason_says_so():
+    item = strips.pipeline_item(
+        gate_run_at=GATE_AT,
+        gate_decision="failed",
+        gate_reason=None,
+        last_session_date=TODAY,
+        now=NOW,
+    )
+    assert item == ("r", "فشل آخر تشغيل: سبب غير مسجّل")
+
+
+def test_gate_item_without_a_record_is_grey_not_red():
+    # أول تشغيلة مجدولة بعد تطبيق التحديث لسه ما جاتش: مفيش حكم، مش إنذار
+    assert strips.pipeline_item(gate_run_at=None, last_session_date=TODAY, now=NOW) == (
+        "g",
+        "لا يوجد تشغيل مسجّل بعد",
+    )
+    assert (
+        strips.pipeline_item(gate_run_at="garbage", last_session_date=TODAY, now=NOW)[0]
+        == "g"
+    )
+
+
+def test_gate_item_red_when_no_session_is_stored_at_all():
+    item = strips.pipeline_item(gate_run_at=GATE_AT, last_session_date=None, now=NOW)
+    assert item == ("r", "لم تُسجَّل جلسة جديدة")
+
+
+def test_gate_stamp_treats_a_naive_time_as_utc():
+    # psycopg2 بيرجع timestamptz واعي، بس لو وصل نص من غير منطقة زمنية فهو UTC
+    assert strips.short_stamp("2026-12-03T15:00:00") == "\u206603/12\u2069 · 5:00 م"
+    assert strips.short_stamp("2026-12-03T23:05:00+00:00") == (
+        "\u206604/12\u2069 · 1:05 ص"
+    )
+    assert strips.short_stamp(None) == "" and strips.short_stamp("x") == ""
+
+
+def test_last_passed_auction_day_skips_today():
+    assert strips.last_passed_auction_day(date(2026, 12, 3)) == date(2026, 11, 29)
+    assert strips.last_passed_auction_day(date(2026, 12, 4)) == date(2026, 12, 3)
+    assert strips.last_passed_auction_day(date(2026, 12, 6)) == date(2026, 12, 3)
+    assert strips.last_passed_auction_day(date(2026, 12, 7)) == date(2026, 12, 6)
+
+
+def test_red_gate_item_replaces_the_stale_data_warning():
+    # نفس الحقيقة (جلسة ناقصة) مبيتقولهاش مرتين في نفس الشريط
+    red = _gen(
+        gate_run_at=GATE_AT,
+        last_session_date=date(2026, 11, 26),
+        stale_date="2026-11-26",
+        stale_days=7,
+    )
+    assert red[-1][0] == "r" and "لم تُسجَّل جلسة جديدة" in red[-1][1]
+    assert not any("آخر تحديث" in t for _, t in red)
+
+
+def test_stale_data_warning_survives_when_the_gate_item_is_not_red():
+    green = _gen(stale_date="2026-11-28", stale_days=5)
+    assert any("آخر تحديث" in t for _, t in green)
 
 
 def test_days_phrase():

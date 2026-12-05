@@ -79,6 +79,15 @@ jobs:
           JOB_STATUS: ${{ job.status }}
         run: python3 scripts/heartbeat.py
 
+      # لو البوابة نفسها وقعت (خطأ في السكربت، الشبكة، تثبيت psycopg2) مفيش صف بيتكتب،
+      # والشريط كان هيقول «مفيش تشغيل» وكأن جيت هب سقط التشغيلة. الخطوة دي بتسجل الفشل
+      # بالسبب اللي إحنا عارفينه، والتطبيق بيعرضه في الشريط.
+      - name: Record a failed gate run
+        if: failure()
+        env:
+          POSTGRES_URI: ${{ secrets.POSTGRES_URI }}
+        run: python3 scripts/gate_check.py --record-failure "تعذّر تشغيل فحص البيانات"
+
   alerts:
     # لو البوابة قالت "البيانات محدّثة" التشغيلة بتاعت السحب مش هتشتغل، وبالتالي
     # تنبيه تليجرام فشل إرساله في التشغيلة اللي كتبت البيانات هيفضل معلّق للأبد.
@@ -264,3 +273,17 @@ jobs:
         run: |
           echo "::error::Telegram credential check failed; data was saved, fix the token or chat id."
           exit 1
+
+      # نفس الفكرة للجلب: الفشل بيتسجل بسببه الحقيقي من الخطوة اللي فشلت، مش بتخمين.
+      # (الخطوة دي بعد «Fail the job» عشان تلحق حتى لما التشغيلة تتقفل عمدًا.)
+      - name: Record a failed scrape run
+        if: failure()
+        env:
+          POSTGRES_URI: ${{ secrets.POSTGRES_URI }}
+          TG_OUTCOME: ${{ steps.tgcheck.outcome }}
+          UPDATE_OUTCOME: ${{ steps.update.outcome }}
+        run: |
+          reason="تعذّر تجهيز التشغيلة قبل جلب البيانات"
+          if [ "$UPDATE_OUTCOME" = "failure" ]; then reason="فشل تحديث البيانات من موقع البنك المركزي"; fi
+          if [ "$TG_OUTCOME" = "failure" ]; then reason="رُفضت بيانات تليجرام (التوكن أو Chat ID)"; fi
+          python scripts/gate_check.py --record-failure "$reason" || true

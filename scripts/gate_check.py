@@ -39,6 +39,30 @@ TOLERANCE_DAYS = 1
 # One row, indexed by the primary key (tenor, session_date). 279 rows today.
 LATEST_SESSION_SQL = "SELECT max(to_date(session_date, 'DD/MM/YYYY')) FROM cbe_t_bills"
 
+# One row that says when the gate last ran. The app's strip reads it to answer
+# "is the chain still trying?": a skipped run leaves no other trace, and a run
+# GitHub never fired leaves no trace at all. Only this row is written - nothing
+# is committed to the repo, and the row is overwritten, so it cannot grow.
+HEARTBEAT_DDL = """
+CREATE TABLE IF NOT EXISTS pipeline_heartbeat (
+    id smallint PRIMARY KEY CHECK (id = 1),
+    last_gate_run_at timestamptz NOT NULL,
+    last_gate_decision text NOT NULL,
+    last_gate_reason text
+)
+"""
+HEARTBEAT_UPSERT = """
+INSERT INTO pipeline_heartbeat (
+    id, last_gate_run_at, last_gate_decision, last_gate_reason
+) VALUES (1, now(), %s, %s)
+ON CONFLICT (id) DO UPDATE SET
+    last_gate_run_at = EXCLUDED.last_gate_run_at,
+    last_gate_decision = EXCLUDED.last_gate_decision,
+    last_gate_reason = EXCLUDED.last_gate_reason
+"""
+# Long enough to hold a real reason, short enough that the row stays tiny.
+REASON_MAX = 200
+
 # The same public page the scraper opens, fetched without a browser. The CBE
 # does not always publish on Sunday or Thursday: it has moved an auction before.
 # The calendar rule alone would then answer "nothing due" and stay silent until
@@ -165,6 +189,71 @@ def read_stored_latest(uri: str, timeout_s: int = 10) -> Optional[dt.date]:
         conn.close()
 
 
+def _write_heartbeat(
+    uri: str,
+    decision: str,
+    reason: str,
+    timeout_s: int = 10,
+    connect: Optional[Callable[..., object]] = None,
+) -> bool:
+    """Write the one heartbeat row. Never raises.
+
+    One upsert of one row (~150 bytes) on a table created the first time it is
+    needed. It is the only thing the app can read to tell what the scheduled
+    chain last did, so it is written on every scheduled run - including the runs
+    that decide to skip the scrape, and the runs that failed.
+    """
+    try:
+        if connect is None:
+            import psycopg2  # imported here so a missing driver never fails the gate
+
+            connect = psycopg2.connect
+        conn = connect(uri, connect_timeout=timeout_s)
+        try:
+            conn.autocommit = True
+            with conn.cursor() as cur:
+                cur.execute("SET statement_timeout = %s", (int(timeout_s) * 1000,))
+                cur.execute(HEARTBEAT_DDL)
+                cur.execute(
+                    HEARTBEAT_UPSERT,
+                    (decision, (reason or "")[:REASON_MAX]),
+                )
+        finally:
+            conn.close()
+        return True
+    except Exception as exc:  # noqa: BLE001 - the gate must never fail on this
+        sys.stderr.write(
+            "heartbeat: could not record the run (%s)\n" % type(exc).__name__
+        )
+        return False
+
+
+def record_run(
+    uri: str,
+    run: bool,
+    reason: str,
+    timeout_s: int = 10,
+    connect: Optional[Callable[..., object]] = None,
+) -> bool:
+    """A scheduled run that decided something: "run" or "skip"."""
+    return _write_heartbeat(uri, "run" if run else "skip", reason, timeout_s, connect)
+
+
+def record_failure(
+    uri: str,
+    reason: str,
+    timeout_s: int = 10,
+    connect: Optional[Callable[..., object]] = None,
+) -> bool:
+    """A run that failed, with the reason we actually know.
+
+    Called from the workflow's failure steps: the app shows this reason in the
+    strip, so it must stay a fact ("the update script failed"), never a guess
+    about why.
+    """
+    return _write_heartbeat(uri, "failed", reason, timeout_s, connect)
+
+
 def emit(
     run: bool, reason: str, stream=None, summary_path: Optional[str] = None
 ) -> None:
@@ -182,6 +271,19 @@ def emit(
         except OSError:
             pass
     sys.stderr.write(line)
+
+
+def finish(
+    uri: str, run: bool, reason: str, stream, summary_path, timeout_s: int
+) -> int:
+    """Record the run for the app's strip, then answer the workflow.
+
+    The record goes first: if it fails, the answer to the workflow still stands
+    (the gate's own decision never depends on the heartbeat write).
+    """
+    record_run(uri, run, reason, timeout_s)
+    emit(run, reason, stream, summary_path)
+    return 0
 
 
 def main(
@@ -219,13 +321,14 @@ def main(
     try:
         stored = read_stored_latest(uri, timeout_s)
     except Exception as exc:  # noqa: BLE001 - any read failure must fail open
-        emit(
+        return finish(
+            uri,
             True,
             f"could not read the database ({type(exc).__name__}); scraping",
             stream,
             summary_path,
+            timeout_s,
         )
-        return 0
 
     now = now or dt.datetime.now(CAIRO)
     run, reason = decide(now, stored)
@@ -242,9 +345,18 @@ def main(
             run = True
             reason = f"the site publishes {site}, stored is {stored}; scraping"
 
-    emit(run, reason, stream, summary_path)
-    return 0
+    return finish(uri, run, reason, stream, summary_path, timeout_s)
 
 
 if __name__ == "__main__":
+    # "python gate_check.py --record-failure <reason>" is what the workflow's
+    # failure steps call. It always exits 0: a failed heartbeat write must never
+    # turn a red run green or a green run red.
+    if "--record-failure" in sys.argv:
+        index = sys.argv.index("--record-failure")
+        reason = sys.argv[index + 1] if len(sys.argv) > index + 1 else ""
+        uri = (os.environ.get("POSTGRES_URI") or "").strip()
+        ok = record_failure(uri, reason) if uri else False
+        sys.stderr.write("heartbeat: failure recorded=%s\n" % ok)
+        raise SystemExit(0)
     raise SystemExit(main())

@@ -10,7 +10,7 @@
 from __future__ import annotations
 
 import math
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from html import escape
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
@@ -36,6 +36,13 @@ CHAR_PX = 6.8
 
 PORTFOLIO_MAX_ITEMS = 5
 STALE_DAYS = 3
+
+# آخر تشغيل للزناد: لو عدّى ده من غير تشغيل واحد يبقى الزناد نفسه واقف، مش السوق.
+# أطول فجوة طبيعية بين تشغيلين 20 ساعة (12 الظهر → 8 الصبح)، فـ30 ساعة معناها إن
+# تشغيلة كاملة اتسقطت.
+GATE_STALE_HOURS = 30
+# أيام العطاء: الأحد والخميس (weekday(): الإثنين = 0).
+AUCTION_WEEKDAYS = (6, 3)
 
 _DAY_NAMES = {
     0: "الإثنين",
@@ -86,6 +93,96 @@ def telegram_sent_label(sent_at: Optional[str]) -> str:
     return f"{_DAY_NAMES[dt.weekday()]} {date_txt} {hour12}:{dt:%M} {suffix}"
 
 
+def _as_cairo(value: Any) -> Optional[datetime]:
+    """وقت من القاعدة (نص ISO أو datetime) بتوقيت القاهرة، أو None لو مش مقروء.
+
+    الوقت المسجل من غير منطقة زمنية بيتعامل إنه UTC، لأن السيرفرات (GitHub Actions
+    وStreamlit Cloud) على UTC.
+    """
+    if not value:
+        return None
+    try:
+        import pytz
+
+        dt = (
+            value if isinstance(value, datetime) else datetime.fromisoformat(str(value))
+        )
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(pytz.timezone(C.TIMEZONE))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def short_stamp(value: Any) -> str:
+    """ "05/12 · 5:15 م": تاريخ من غير سنة وساعة 12. فاضي لو مش مقروء."""
+    dt = _as_cairo(value)
+    if dt is None:
+        return ""
+    hour12 = dt.hour % 12 or 12
+    suffix = "ص" if dt.hour < 12 else "م"
+    # عزل LTR حوالين التاريخ: من غيره المتصفح بيعكس ترتيب الأرقام جوه نص عربي
+    return f"\u2066{dt:%d/%m}\u2069 · {hour12}:{dt:%M} {suffix}"
+
+
+def last_passed_auction_day(today: date) -> date:
+    """آخر يوم عطاء (أحد/خميس) عدّى بالكامل، يعني قبل النهارده.
+
+    مش بنحسب النهارده نفسه: يوم العطاء النتائج بتطلع بعد الضهر، فلو حسبناه كان
+    الشريط يحمر كل أحد وخميس الساعة 4 قبل ما البيانات تنزل.
+    """
+    day = today - timedelta(days=1)
+    for _ in range(7):
+        if day.weekday() in AUCTION_WEEKDAYS:
+            return day
+        day -= timedelta(days=1)
+    return day
+
+
+def pipeline_item(
+    *,
+    gate_run_at: Any,
+    last_session_date: Optional[date],
+    now: datetime,
+    gate_decision: Optional[str] = None,
+    gate_reason: Optional[str] = None,
+    stale_hours: int = GATE_STALE_HOURS,
+) -> Item:
+    """عنصر «آخر تشغيل» في الشريط العام.
+
+    النصوص دي معتمدة منه حرفيًا، وفصحى زي باقي الشريط. مبنقولش سبب إلا لما
+    نكون عارفينه فعلًا: سبب فشل التشغيلة بيتسجل وقت الفشل، وفي حالة «مفيش
+    تشغيل» بنقول الحقيقة ومكان المتابعة بس، لأن السبب في cron-job.org أو GitHub
+    والتطبيق مش شايفه.
+    """
+    stamp = short_stamp(gate_run_at)
+    if not stamp:
+        # السجل بيتكتب أول تشغيلة مجدولة بعد تطبيق التحديث. لحد ساعتها مفيش حكم.
+        return ("g", "لا يوجد تشغيل مسجّل بعد")
+
+    if (gate_decision or "").strip().lower() == "failed":
+        return (
+            "r",
+            "فشل آخر تشغيل: " + ((gate_reason or "").strip() or "سبب غير مسجّل"),
+        )
+
+    run_at = _as_cairo(gate_run_at)
+    if run_at is not None and now.tzinfo is not None:
+        hours = int((now - run_at).total_seconds() // 3600)
+        if hours >= stale_hours:
+            return ("r", "لا يوجد تشغيل منذ 30 ساعة · تحقّق من cron-job.org")
+
+    expected = last_passed_auction_day(now.date())
+    if last_session_date is None:
+        return ("r", "لم تُسجَّل جلسة جديدة")
+    if last_session_date < expected:
+        return (
+            "r",
+            f"لم تُسجَّل جلسة جديدة منذ \u2066{last_session_date:%d/%m}\u2069",
+        )
+    return ("", f"آخر تشغيل: {stamp}")
+
+
 def general_items(
     *,
     telegram_state: str,
@@ -97,8 +194,17 @@ def general_items(
     db_name: str,
     stale_date: Optional[str] = None,
     stale_days: int = 0,
+    gate_run_at: Any = None,
+    gate_decision: Optional[str] = None,
+    gate_reason: Optional[str] = None,
+    last_session_date: Optional[date] = None,
+    now: Optional[datetime] = None,
 ) -> List[Item]:
-    """الترتيب: تليجرام، العطاء القادم، القاعدة، ثم تحذير البيانات القديمة (لو صح)."""
+    """الترتيب: تليجرام، العطاء القادم، القاعدة، آخر تشغيل، ثم تحذير البيانات القديمة (لو صح)."""
+    if now is None:
+        import pytz
+
+        now = datetime.now(pytz.timezone(C.TIMEZONE))
     items: List[Item] = []
     if telegram_state == "sent":
         label = telegram_sent_label(telegram_sent_at)
@@ -129,7 +235,18 @@ def general_items(
     elif db_state == "ok":
         items.append(("", f"قاعدة البيانات: {db_name} متصلة"))
 
-    if stale_date and stale_days > STALE_DAYS:
+    pipeline = pipeline_item(
+        gate_run_at=gate_run_at,
+        gate_decision=gate_decision,
+        gate_reason=gate_reason,
+        last_session_date=last_session_date,
+        now=now,
+    )
+    items.append(pipeline)
+
+    # تحذير البيانات القديمة مبيتكررش لو عنصر «آخر تشغيل» أحمر: نفس الحقيقة (جلسة
+    # ناقصة) بتبقى مكتوبة فيه بالتاريخ، فمفيش سطر تاني يقول نفس الكلام.
+    if stale_date and stale_days > STALE_DAYS and pipeline[0] != "r":
         items.append(
             (
                 "a",
