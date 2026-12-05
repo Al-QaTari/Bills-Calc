@@ -43,6 +43,7 @@ build/
 
 # Runtime state of the update script (عداد الفشل المتتالي - بديل الملف المحلي)
 update_state.json
+sent_alerts_cache.json
 
 # Backup installation files
 *.bak
