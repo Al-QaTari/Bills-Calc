@@ -445,7 +445,7 @@ def display_auction_results(
     st.markdown(
         f"""
         <div class="auction-title-container">
-            <div class="auction-day-heading"><span class="auction-day-emoji" aria-hidden="true"><svg viewBox="0 0 24 24" width="1em" height="1em"><rect x="2.5" y="4" width="19" height="17.5" rx="3.5" fill="#ffffff" stroke="#cbd5e1"></rect><path d="M2.5 10V7.5A3.5 3.5 0 0 1 6 4h12a3.5 3.5 0 0 1 3.5 3.5V10z" fill="#ef4444"></path><rect x="7" y="2" width="2.4" height="4.8" rx="1.2" fill="#1e3a8a"></rect><rect x="14.6" y="2" width="2.4" height="4.8" rx="1.2" fill="#1e3a8a"></rect><g fill="#2563eb"><rect x="6.2" y="12.4" width="3" height="2.6" rx=".8"></rect><rect x="10.5" y="12.4" width="3" height="2.6" rx=".8"></rect><rect x="14.8" y="12.4" width="3" height="2.6" rx=".8"></rect><rect x="6.2" y="16.6" width="3" height="2.6" rx=".8"></rect><rect x="10.5" y="16.6" width="3" height="2.6" rx=".8"></rect></g><rect x="14.8" y="16.6" width="3" height="2.6" rx=".8" fill="#f59e0b"></rect></svg></span> <span class="auction-day-text">{day_title}</span><span class="auction-day-text auction-day-date">{session_date_str}</span></div>
+            <div class="auction-day-heading auction-day-heading--framed"><span class="auction-day-emoji" aria-hidden="true"><svg viewBox="0 0 24 24" width="1em" height="1em"><rect x="2.5" y="4" width="19" height="17.5" rx="3.5" fill="#ffffff" stroke="#cbd5e1"></rect><path d="M2.5 10V7.5A3.5 3.5 0 0 1 6 4h12a3.5 3.5 0 0 1 3.5 3.5V10z" fill="#ef4444"></path><rect x="7" y="2" width="2.4" height="4.8" rx="1.2" fill="#1e3a8a"></rect><rect x="14.6" y="2" width="2.4" height="4.8" rx="1.2" fill="#1e3a8a"></rect><g fill="#2563eb"><rect x="6.2" y="12.4" width="3" height="2.6" rx=".8"></rect><rect x="10.5" y="12.4" width="3" height="2.6" rx=".8"></rect><rect x="14.8" y="12.4" width="3" height="2.6" rx=".8"></rect><rect x="6.2" y="16.6" width="3" height="2.6" rx=".8"></rect><rect x="10.5" y="16.6" width="3" height="2.6" rx=".8"></rect></g><rect x="14.8" y="16.6" width="3" height="2.6" rx=".8" fill="#f59e0b"></rect></svg></span> <span class="auction-day-text">{day_title}</span><span class="auction-day-text auction-day-date">{session_date_str}</span></div>
             <div class="auction-tenor-pills">{pills_html}</div>
         </div>
         """,
@@ -633,18 +633,6 @@ def render_home_page():
         update_data_async(shown_session=latest_session_date)
         st.rerun()
 
-    # زر الانتقال إلى موقع البنك المركزي (بلون داكن وتفاعل hover)
-    st.markdown(
-        """
-        <div class='centered-container'>
-            <a href="https://www.cbe.org.eg/ar/auctions/egp-t-bills" target="_blank">
-                <button class="cbe-link-btn">الانتقال إلى موقع البنك المركزي: عطاءات أذون الخزانة 🌐</button>
-            </a>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
     # كل عناصر حالة التحديث (الدايرة، المتابعة، لون الاسم، الرسالة) جوه حاوية ثابتة ومخفية:
     # لو ظهرت أو اختفت عناصر منفردة هنا وقت التحديث، كل اللي تحتها بيتزحزح خانة وStreamlit
     # بيمسحه ويرسمه تاني، فالصفحة والزرار كانوا بيتحركوا لفوق وتحت.
@@ -666,3 +654,15 @@ def render_home_page():
         display_auction_results("عطاء الخميس", group_label(_thu), data_df, _thu, _hist)
     if _sun:
         display_auction_results("عطاء الأحد", group_label(_sun), data_df, _sun, _hist)
+
+    # زر موقع البنك المركزي بعد كروت العطاء: أول رقم عائد يبقى فوقه في أول شاشة
+    st.markdown(
+        """
+        <div class='centered-container'>
+            <a href="https://www.cbe.org.eg/ar/auctions/egp-t-bills" target="_blank">
+                <button class="cbe-link-btn">الانتقال إلى موقع البنك المركزي: عطاءات أذون الخزانة 🌐</button>
+            </a>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )

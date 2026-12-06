@@ -114,15 +114,16 @@ def test_table_text_is_darkened_only_in_light_mode_and_none_is_a_dash():
     assert df.loc[1, "a"] != df.loc[1, "a"]  # الأصل متغيرش (NaN)
 
 
-def test_every_table_uses_the_shared_style_helper():
-    for path in (
-        "ui/portfolio.py",
-        "ui/historical_data_view.py",
-        "secret_admin_panel.py",
-    ):
+def test_every_dataframe_uses_the_shared_style_helper():
+    # الجداول اللي لسه dataframe لازم تعدي على مساعد التنسيق المشترك
+    for path in ("ui/portfolio.py", "secret_admin_panel.py"):
         src = _read(path)
         assert "style_table_text" in src, path
     assert _read("ui/portfolio.py").count("style_table_text(") == 2
+    # جدول «افهم السوق» بقى HTML عشان يبان كامل على الموبايل، فلونه من متغيرات الثيم
+    hv = _read("ui/historical_data_view.py")
+    assert "st.dataframe" not in hv
+    assert "table.stats-grid" in _css("css/styles.css")
 
 
 def test_light_theme_text_color_is_set_and_dark_is_not_touched():

@@ -88,8 +88,8 @@ def test_takeaways():
     assert "26.29" not in mc.curve_takeaway(latest)
     st_ = mc.period_stats(s[s["tenor"] == 91])
     assert st_.iloc[0]["avg"] == 27.25 and st_.iloc[0]["n"] == 2
-    assert "91" in mc.stats_takeaway(st_)
-    assert mc.curve_takeaway(None) and mc.stats_takeaway(None)
+    assert "91" in mc.range_takeaway(st_)
+    assert mc.curve_takeaway(None) and mc.range_takeaway(None)
 
 
 def test_csv_export_neutralizes_formula_notes():
@@ -100,3 +100,45 @@ def test_csv_export_neutralizes_formula_notes():
     row["note"] = "=HYPERLINK(1)"
     out = ledger.rows_to_csv([row])
     assert "'=HYPERLINK(1)" in out
+
+
+def _stats(last, avg):
+    return pd.DataFrame(
+        {
+            "tenor": [91, 182, 273, 364],
+            "avg": avg,
+            "min": [a - 0.5 for a in avg],
+            "max": [a + 0.5 for a in avg],
+            "last": last,
+            "n": [10, 10, 10, 10],
+        }
+    )
+
+
+def test_range_takeaway_uses_high_low_and_latest_only():
+    st_ = _stats(
+        last=[25.25, 25.74, 26.30, 26.35],
+        avg=[24.51, 25.34, 25.86, 25.78],
+    )
+    msg = mc.range_takeaway(st_)
+    assert "متوسط" not in msg
+    assert "26.36%" in msg and "273" in msg
+    assert "24.01%" in msg and "91" in msg
+    assert "25.25%" in msg and "26.35%" in msg
+
+
+def test_range_takeaway_handles_one_tenor_and_empty_input():
+    one = pd.DataFrame(
+        {
+            "tenor": [91],
+            "avg": [25.0],
+            "min": [24.5],
+            "max": [25.5],
+            "last": [25.25],
+            "n": [5],
+        }
+    )
+    msg = mc.range_takeaway(one)
+    assert "متوسط" not in msg
+    assert "آخر عطاء لكل الآجال كان" in msg
+    assert mc.range_takeaway(None) == "لا توجد بيانات في هذه الفترة."

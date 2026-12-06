@@ -20,6 +20,17 @@ import pandas as pd
 logger = logging.getLogger(__name__)
 
 NOMINAL_TENORS = [91, 182, 273, 364]
+
+# لوحة ألوان الآجال: لون واحد لكل أجل، بيتستخدم في كروت الآجال والبادجات
+# وفي أسطورة الرسم الخطي وأعمدة «آخر عائد لكل أجل». مفيش أحمر ولا أخضر لأي أجل
+# (الأحمر معناها خسارة في باقي التطبيق). قيم CSS في css/styles.css لازم تطابقها.
+TENOR_COLORS = {
+    91: "#fbbf24",  # كهرماني
+    182: "#60a5fa",  # أزرق
+    273: "#a78bfa",  # بنفسجي
+    364: "#cbd5e1",  # رمادي فاتح: باين على الكارت الداكن وما بيتلخبطش مع الكهرماني
+}
+DEFAULT_TENOR_COLOR = "#94a3b8"  # لأي أجل جديد ينزل من غير لون محدد
 TOLERANCE_DAYS = 35
 ACTIVE_WINDOW_DAYS = 120
 ACTUAL_DAYS_COL = "actual_days"
@@ -33,6 +44,12 @@ def normalize_tenor(days) -> Optional[int]:
         return None
     nearest = min(NOMINAL_TENORS, key=lambda n: abs(n - d))
     return nearest if abs(nearest - d) <= TOLERANCE_DAYS else d
+
+
+def tenor_color(tenor) -> str:
+    """لون الأجل في الكروت والرسوم. أي أجل جديد بياخد اللون الافتراضي."""
+    t = normalize_tenor(tenor)
+    return TENOR_COLORS.get(t, DEFAULT_TENOR_COLOR)
 
 
 def normalize_tenor_column(

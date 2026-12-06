@@ -53,3 +53,27 @@ def test_light_theme_redefines_the_palette_tokens():
     for token in ("--color-primary", "--color-secondary", "--color-accent"):
         assert re.search(rf"{token}\s*:", light), token
     assert "--text-primary" in light
+
+
+def test_english_enter_hint_is_hidden():
+    css = _read("styles.css")
+    assert re.search(r'\[data-testid="InputInstructions"\]\s*\{\s*display:\s*none', css)
+
+
+def test_headline_card_and_filter_chip_rules_exist():
+    css = _read("styles.css")
+    for color in ("#fbbf24", "#60a5fa", "#a78bfa", "#cbd5e1"):
+        assert color in css
+
+
+def test_mobile_tap_targets_are_at_least_44px():
+    css = _read("styles.css")
+    # قواعد اللمس كلها في بلوك الموبايل (ممكن يكون فيه أكتر من بلوك)
+    assert css.count("min-height: 44px") >= 4
+    assert "@media (max-width: 768px)" in css
+    assert "min-height: 44px" in css.split(".st-key-update_button_real")[1]
+
+
+def test_marquee_edge_fade_mask():
+    css = _read("styles.css")
+    assert "mask-image" in css and ".bc-mq" in css

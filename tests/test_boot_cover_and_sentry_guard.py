@@ -35,6 +35,15 @@ def test_auction_heading_icon_is_colored_inline_svg():
     assert 'stroke="currentColor"' not in src
 
 
+def test_auction_heading_is_wrapped_in_a_thin_frame():
+    """الشكل زي الأصل بالظبط، وبس اتحدد بإطار رفيع."""
+    src = _src("ui/home_page.py")
+    assert 'class="auction-day-heading auction-day-heading--framed"' in src
+    assert "auction-day-emoji" in src
+    css = _src("css/styles.css")
+    assert ".auction-day-heading--framed" in css
+
+
 def test_alert_summary_line_reports_each_outcome(monkeypatch):
     import update_data
 

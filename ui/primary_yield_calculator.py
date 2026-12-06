@@ -200,13 +200,15 @@ def display_primary_results(
         unsafe_allow_html=True,
     )
 
-    # Row 1 for the new card
+    # Row 1: الكارت العلوي في عمود واحد من تلاتة، بنفس عرض كروت الصف اللي تحته
     if face_value is not None:
         total_value = face_value + result.net_return
-        st.markdown(
-            f"<div class='metric-card-container-centered'><div class='metric-card gold'><span class='metric-title'>القيمة الاسمية + صافي الربح (مرجعي، ليس مبلغًا مستلمًا)</span><span class='metric-value'>{format_currency(total_value)}</span></div></div>",
-            unsafe_allow_html=True,
-        )
+        _pad_right, _top_col, _pad_left = st.columns(3)
+        with _top_col:
+            st.markdown(
+                f"<div class='metric-card gold'><span class='metric-title'>أصل المبلغ + صافي الربح</span><span class='metric-value'>{format_currency(total_value)}</span></div>",
+                unsafe_allow_html=True,
+            )
 
     # Row 2
     col1, col2, col3 = st.columns(3)
