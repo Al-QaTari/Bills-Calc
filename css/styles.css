@@ -888,20 +888,6 @@ table.stats-grid td.stats-last { color: var(--color-accent); } /* أهم عمو�
 }
 .bc-mq::before, .bc-mq::after { display: none !important; }
 
-/* زرار القفل في آخر الصفحة: زرار صغير هادي، مش كارت فاضي */
-.st-key-secret_button button {
-    /* مقاس 8f9c534 أو أكبر: هدف لمس 44px والقفل بنفس حجمه القديم (19.2px) */
-    min-height: 44px !important;
-    min-width: 44px !important;
-    padding: 0.25rem 0.75rem !important;
-    font-size: 1.2rem !important;
-    background: transparent !important;
-    border: 1px solid rgba(148, 163, 184, 0.35) !important;
-    color: var(--text-muted) !important;
-    opacity: 1;
-}
-.st-key-secret_button button:hover { opacity: 1; }
-
 /* أهداف اللمس على الموبايل: 44 بكسل على الأقل */
 @media (max-width: 768px) {
     .stNumberInput input { min-height: 44px !important; }

@@ -256,7 +256,7 @@ class SecretAdminPanel:
     @st.fragment
     def _render_login(self):
         """عرض صفحة تسجيل الدخول"""
-        if st.button("🔒", key="secret_button", help="دخول الإدارة"):
+        if st.button("🔒", key="secret_button"):
             st.session_state.password_requested = True
             _rerun_here()
 
