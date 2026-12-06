@@ -158,8 +158,8 @@ html, body {
     left: 100%; /* تحريك اللمعان عبر البطاقة */
 }
 .card--section-header, .section-header { /* تنسيق رأس القسم */
-    padding: 2rem;
-    margin: 1.5rem 0;
+    padding: 1.05rem 1.5rem;
+    margin: 0.9rem 0;
     background: linear-gradient(135deg, rgba(59,130,246,0.08) 0%, rgba(139,92,246,0.08) 50%, rgba(236,72,153,0.08) 100%);
     border-color: rgba(59,130,246,0.13);
     border-radius: var(--border-radius-lg);
@@ -168,8 +168,8 @@ html, body {
 .tenor-card{ /* تنسيق بطاقة عرض أجل الإذن */
     background: linear-gradient(135deg, var(--surface-color) 0%, var(--surface-color-alt) 100%);
     border: 3px solid rgba(246, 255, 0, 0.671);
-    padding: 1.3rem 0.9rem;
-    min-height: 160px;
+    padding: 0.8rem 0.9rem;
+    min-height: 126px;
     min-width: 0;
     max-width: none;
     width: 100%;
@@ -259,21 +259,21 @@ html, body {
 =============================================================================
 */
 .section-header .section-icon { /* أيقونة رأس القسم */
-    font-size: 3.2rem !important;
-    margin-bottom: 0.8rem !important;
+    font-size: 2rem !important;
+    margin-bottom: 0.3rem !important;
     animation: bounce 1.5s ease-in-out infinite;
     color: var(--color-accent) !important;
     filter: drop-shadow(0 2px 8px #000a) !important;
 }
 .section-header .section-title { /* عنوان رأس القسم */
-    font-size: 2.8rem !important;
+    font-size: 1.9rem !important;
     font-weight: 900 !important;
     color: var(--text-primary) !important;
-    margin-bottom: 0.8rem !important;
+    margin-bottom: 0.3rem !important;
     text-align: center !important;
 }
 .section-header .section-subtitle { /* العنوان الفرعي لرأس القسم */
-    font-size: 1.4rem !important;
+    font-size: 1.05rem !important;
     color: var(--text-muted) !important;
     font-weight: 500 !important;
     text-align: center !important;
@@ -290,8 +290,8 @@ html, body {
 }
 
 .tenor-card-icon { /* أيقونة بطاقة الأجل: بتنقّز بنفس إيقاع الحبة اللي فوق */
-    font-size: 1.4rem;
-    margin-bottom: 0.3rem;
+    font-size: 1.15rem;
+    margin-bottom: 0.05rem;
     animation: bcDotGlow 3.6s ease-in-out infinite;
 }
 @keyframes bcDotGlow { /* نبضة الحبة جوه الكارت بلون الأجل */
@@ -330,7 +330,7 @@ html, body {
 .tenor-card--green { --bc-glow-rgb: 34,197,94; border-color: #22c55e; }
 .tenor-card--purple { --bc-glow-rgb: 167,139,250; border-color: #a78bfa; }
 .tenor-card--yellow { --bc-glow-rgb: 251,191,36; border-color: #fbbf24; }
-.tenor-card--white { --bc-glow-rgb: 148,163,184; border-color: #94a3b8; }
+.tenor-card--white { --bc-glow-rgb: 203,213,225; border-color: #cbd5e1; }
 @keyframes bcCardGlow { /* توهج الإطار: هادي ثم أقوى */
     0%, 100% { box-shadow: 0 0 10px rgba(var(--bc-glow-rgb), .22), 0 8px 22px rgba(0,0,0,.30); }
     50% { box-shadow: 0 0 24px rgba(var(--bc-glow-rgb), .70), 0 10px 30px rgba(0,0,0,.30); }
@@ -415,7 +415,7 @@ html, body {
 .auction-tenor-pill--yellow { --bc-glow-rgb: 251,191,36; border-color: #fbbf24; color: #fcd34d; animation: bcPillGlow 3.6s ease-in-out infinite; }
 .auction-tenor-pill--blue { --bc-glow-rgb: 96,165,250; border-color: #60a5fa; color: #93c5fd; animation: bcPillGlow 3.6s ease-in-out infinite; }
 .auction-tenor-pill--purple { --bc-glow-rgb: 167,139,250; border-color: #a78bfa; color: #c4b5fd; animation: bcPillGlow 3.6s ease-in-out infinite; }
-.auction-tenor-pill--white { --bc-glow-rgb: 148,163,184; border-color: #94a3b8; color: #e2e8f0; animation: bcPillGlow 3.6s ease-in-out infinite; }
+.auction-tenor-pill--white { --bc-glow-rgb: 203,213,225; border-color: #cbd5e1; color: #e2e8f0; animation: bcPillGlow 3.6s ease-in-out infinite; }
 @keyframes bcPillGlow { /* نبض توهج الحبة، بنفس إيقاع الإطار */
     0%, 100% { box-shadow: 0 0 7px rgba(var(--bc-glow-rgb), .28); }
     50% { box-shadow: 0 0 18px rgba(var(--bc-glow-rgb), .75); }
@@ -425,38 +425,39 @@ html, body {
     color: var(--color-accent);
     border-radius: 18px;
     box-shadow: 0 4px 24px 0 rgba(0,0,0,0.18);
-    padding: 2rem 1.2rem 1.5rem 1.2rem;
-    margin: 2.5rem 0;
+    padding: 1.05rem 1.2rem 0.85rem 1.2rem;
+    /* المسافة تحت البطاقة زي الأصل (2.5rem): الشريط اللي تحتها ميبقاش لازق فيها */
+    margin: 0.8rem 0 2.5rem 0;
     text-align: center;
     border: 1.5px solid #444a57;
     animation: fadeInUp 1.1s cubic-bezier(.23,1.01,.32,1) 0.1s both;
 }
 .light-hero-card .hero-icon { /* أيقونة بطاقة الرأس */
-    font-size: 3.2rem;
+    font-size: 1.9rem;
     display: inline-block;
-    margin-bottom: 0.7rem;
+    margin-bottom: 0.25rem;
     animation: bounce 1.6s infinite;
     filter: drop-shadow(0 2px 8px #000a);
 }
 .light-hero-card h1 { /* عنوان بطاقة الرأس */
-    font-size: 2.5rem;
+    font-size: 1.65rem;
     font-weight: 800;
-    margin-bottom: 0.7rem;
+    margin-bottom: 0.25rem;
     letter-spacing: 0.5px;
     color: #fff;
     text-shadow: 0 2px 8px #000a;
 }
 .light-hero-card p { /* فقرة بطاقة الرأس */
-    font-size: 1.18rem;
-    margin-bottom: 0.7rem;
+    font-size: 0.95rem;
+    margin-bottom: 0.25rem;
     font-weight: 500;
     color: var(--color-accent);
     text-shadow: 0 1px 4px #0008;
 }
 .author-info { /* معلومات المؤلف */
-    font-size: 1.08rem;
+    font-size: 0.88rem;
     color: var(--color-accent-light);
-    margin-top: 0.5rem;
+    margin-top: 0.2rem;
     font-weight: 600;
     letter-spacing: 0.2px;
 }
@@ -490,7 +491,7 @@ html, body {
     gap: 1rem;
     align-items: stretch;
     max-width: 980px;
-    margin: 1.9rem auto 0.6rem auto;
+    margin: 0.55rem auto 0.6rem auto;
 }
 .date-cards-container { /* حاوية بطاقات التاريخ */
     display: flex;
@@ -588,8 +589,10 @@ div[data-testid="stVerticalBlock"] .card,div[data-testid="stHorizontalBlock"] .c
     .card, .card--section-header{
         padding: var(--padding-sm);
     }
-    .section-header .section-title { font-size: 1.5rem !important; }
-    .section-header .section-subtitle { font-size: 1rem !important; }
+    .section-header { padding: 0.7rem 0.85rem; }
+    .section-header .section-icon { font-size: 1.5rem !important; margin-bottom: 0.15rem !important; }
+    .section-header .section-title { font-size: 1.3rem !important; margin-bottom: 0.15rem !important; }
+    .section-header .section-subtitle { font-size: 0.9rem !important; }
     .tenor-cards-container { gap: 0.55rem; margin: 1.85rem auto 0.6rem auto; }
     .tenor-card {
         padding: 0.8rem 0.35rem;
@@ -747,4 +750,179 @@ div[data-testid="stVerticalBlock"] .card,div[data-testid="stHorizontalBlock"] .c
     .auction-tenor-pill {
         box-shadow: 0 0 12px rgba(var(--bc-glow-rgb), .45) !important;
     }
+}
+
+/*
+=============================================================================
+| 9. رؤوس الأقسام وجدول إحصاءات الآجال
+| - رؤوس الأقسام أقصر: كانت بتاخد نص الشاشة على الموبايل قبل ما تشوف أي رقم.
+| - جدول «العائد خلال الفترة المختارة» HTML بدل dataframe عشان يبان كامل على الموبايل.
+=============================================================================
+*/
+.stApp .section-header { /* المسافة فوق وتحت الرأس (كانت 1.5rem من قاعدة Streamlit) */
+    margin-top: 0.8rem !important;
+    margin-bottom: 0.8rem !important;
+}
+
+.stats-grid-wrap { /* الحاوية: لو ضاقت جدًا يبقى فيه تمرير أفقي بدل ما يتقطع بصمت */
+    width: 100%;
+    overflow-x: auto;
+    margin: 0.35rem 0 0.2rem;
+}
+
+table.stats-grid {
+    width: 100%;
+    border-collapse: collapse;
+    /* إطار كامل حوالين الجدول: كان مفتوح من تحت وآخر صف كان بيمسك في الصفحة */
+    border: 1px solid rgba(148, 163, 184, 0.25);
+    table-layout: fixed; /* كل الأعمدة بتتقسم بالتساوي فآخر عمود ما يتقطعش */
+    direction: rtl;
+    font-variant-numeric: tabular-nums;
+}
+
+table.stats-grid th,
+table.stats-grid td {
+    padding: 0.6rem 0.3rem;
+    text-align: center;
+    border-bottom: 1px solid rgba(148, 163, 184, 0.25);
+}
+
+table.stats-grid th { /* عناوين الأعمدة: تلتف على سطرين بدل ما تتقص */
+    color: var(--text-muted);
+    font-size: 0.9rem;
+    font-weight: 700;
+    line-height: 1.3;
+    white-space: normal;
+}
+
+table.stats-grid td {
+    color: var(--text-primary);
+    font-size: 1rem;
+    font-weight: 700;
+    white-space: nowrap;
+}
+
+table.stats-grid tbody tr:last-child td { border-bottom: none; }
+
+table.stats-grid td.stats-last { color: var(--color-accent); } /* أهم عمود: آخر عائد */
+
+@media (max-width: 768px) {
+    .stApp .section-header {
+        margin-top: 0.55rem !important;
+        margin-bottom: 0.55rem !important;
+    }
+    table.stats-grid th { font-size: 0.72rem; padding: 0.45rem 0.12rem; }
+    table.stats-grid td { font-size: 0.82rem; padding: 0.42rem 0.12rem; }
+}
+
+/*
+=============================================================================
+| 10. هرمية النتائج، حقول الإدخال، شرائح التصفية، الشريط، وأهداف اللمس
+=============================================================================
+*/
+/* البطاقة الرئيسية في نتائج الحاسبة: المبلغ اللي بيتستلم فعلًا */
+@media (max-width: 768px) {
+        }
+
+
+/* إخفاء تلميح Streamlit الإنجليزي "Press Enter to apply" (معرّف ثابت للمكوّن) */
+[data-testid="InputInstructions"] { display: none !important; }
+
+/* شرائح التصفية: خلفية محايدة، نقطة بلون الأجل، والسطر بيلف على الموبايل */
+.stMultiSelect [data-testid="stMultiSelectTagsContainer"],
+.stMultiSelect [data-testid="stMultiSelectTagsContainer"] > span {
+    flex-wrap: wrap !important;
+    row-gap: 0.35rem !important;
+}
+/* الحاوية كانت بارتفاع سطر واحد وبتقص الشريحة الرابعة: نخليها تكبر مع اللف */
+.stMultiSelect [data-testid="stMultiSelectTagsContainer"] {
+    height: auto !important;
+    overflow: visible !important;
+}
+.stMultiSelect div[role="group"],
+.stMultiSelect div[data-rac],
+.stMultiSelect div[class*="react-aria"] {
+    height: auto !important;
+    /* مساحة سطرين للشرائح: السطر التاني كان بيركب على الحقل اللي تحته */
+    min-height: 68px !important;
+}
+.stMultiSelect [data-testid="stMultiSelectTagsContainer"] {
+    min-height: 66px !important;
+}
+.stMultiSelect {
+    height: auto !important;
+}
+/* شرائح أصغر شوية عشان الأربعة يقدروا يقعدوا في سطر واحد على الموبايل */
+.stMultiSelect span[data-tag] {
+    font-size: 0.8rem !important;
+    padding: 0.1rem 0.4rem !important;
+}
+.stMultiSelect span[data-tag] {
+    display: inline-flex !important;
+    align-items: center;
+    gap: 0.25rem;
+    background: rgba(148, 163, 184, 0.16) !important;
+    border: 1px solid rgba(148, 163, 184, 0.32) !important;
+    color: var(--text-primary) !important;
+    border-radius: 999px !important;
+}
+.stMultiSelect span[data-tag] span[title] { color: var(--text-primary) !important; }
+.stMultiSelect span[data-tag] button { color: var(--text-muted) !important; }
+.stMultiSelect span[data-tag]::before { /* النقطة: لون الأجل زي الكروت والرسم */
+    content: "";
+    width: 0.55rem;
+    height: 0.55rem;
+    border-radius: 50%;
+    background: #94a3b8;
+    flex: 0 0 auto;
+}
+.stMultiSelect span[data-tag]:has(span[title^="91"])::before { background: #fbbf24; }
+.stMultiSelect span[data-tag]:has(span[title^="182"])::before { background: #60a5fa; }
+.stMultiSelect span[data-tag]:has(span[title^="273"])::before { background: #a78bfa; }
+.stMultiSelect span[data-tag]:has(span[title^="364"])::before { background: #cbd5e1; }
+
+/* الشريط المتحرك: تلاشي عند الطرفين بدل قص الكلمة في نص الحرف */
+.bc-mq {
+    -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 26px, #000 calc(100% - 26px), transparent 100%);
+    mask-image: linear-gradient(90deg, transparent 0, #000 26px, #000 calc(100% - 26px), transparent 100%);
+}
+.bc-mq::before, .bc-mq::after { display: none !important; }
+
+/* زرار القفل في آخر الصفحة: زرار صغير هادي، مش كارت فاضي */
+.st-key-secret_button button {
+    min-height: 34px !important;
+    width: 46px !important;
+    padding: 0 !important;
+    background: transparent !important;
+    border: 1px solid rgba(148, 163, 184, 0.35) !important;
+    color: var(--text-muted) !important;
+    opacity: 0.7;
+}
+.st-key-secret_button button:hover { opacity: 1; }
+
+/* أهداف اللمس على الموبايل: 44 بكسل على الأقل */
+@media (max-width: 768px) {
+    .stNumberInput input { min-height: 44px !important; }
+    .stSelectbox div[data-baseweb="select"] > div { min-height: 44px !important; }
+    .stCheckbox label { min-height: 44px; display: flex; align-items: center; gap: 0.5rem; }
+    .stApp .stButton > button { min-height: 44px !important; }
+}
+
+/* زرار التحديث السريع: أقل ارتفاع ممكن مع الحفاظ على هدف لمس 44 بكسل */
+.st-key-update_button_real button {
+    min-height: 44px !important;
+    padding: 0.35rem 1.2rem !important;
+}
+
+/* الزرار السريع: صف لوحده ومسافة تحته قبل رأس المجموعة */
+.st-key-update_button_real { margin-bottom: 0.9rem !important; }
+
+/* إطار رفيع حوالين رأس اليوم (العنوان والتاريخ) من غير تغيير في مقاساته */
+.auction-day-heading--framed {
+    border: 1px solid rgba(148, 163, 184, 0.32);
+    border-radius: 12px;
+    padding: 0.45rem 0.8rem;
+    max-width: 980px;
+    margin-left: auto;
+    margin-right: auto;
 }

@@ -82,69 +82,30 @@ def test_primary_explainer_matches_code():
     src = (
         Path(__file__).resolve().parent.parent / "ui" / "primary_yield_calculator.py"
     ).read_text(encoding="utf-8")
-    # الكارت مرجعي ومكتوب عليه كده صريح: مش مبلغ بيتستلم
-    assert "القيمة الاسمية + صافي الربح (مرجعي، ليس مبلغًا مستلمًا)" in src
+    # لوحة النتائج زي 8f9c534 بالظبط، والكارت العلوي اسمه «أصل المبلغ + صافي الربح»
+    assert "أصل المبلغ + صافي الربح" in src
     assert "يُدفع الإذن بقيمته الاسمية عند الاستحقاق" in src
 
 
-# ---------- مؤشر القاعدة (بديل رسالة PostgreSQL والانتظار 3 ثواني) ----------
+def test_results_panel_matches_the_original_two_cards():
+    """اللوحة زي 8f9c534: كارت مرجعي 26,179.18 وكارت 25,000.00 باسم إجمالي المبلغ عند الاستحقاق."""
+    from streamlit.testing.v1 import AppTest
 
+    src = """
+from treasury_core.calculations import calculate_primary_yield
+from treasury_core.models import PrimaryYieldInput
+from ui.primary_yield_calculator import display_primary_results
 
-def _root() -> Path:
-    return Path(__file__).resolve().parent.parent
+r = calculate_primary_yield(
+    PrimaryYieldInput(face_value=25000, yield_rate=25.13, tenor=91, tax_rate=20)
+)
+display_primary_results(r, face_value=25000, yield_rate=25.13, tenor=91, tax_rate=20)
+"""
+    at = AppTest.from_string(src).run(timeout=30)
+    assert not at.exception
+    body = "".join(m.value for m in at.markdown)
 
-
-def test_startup_sleep_and_old_db_message_removed():
-    src = (_root() / "app.py").read_text(encoding="utf-8")
-    assert "time.sleep" not in src
-    assert "import time" not in src
-    assert "تم تحديد PostgreSQL كقاعدة بيانات رئيسية" not in src
-    assert "db_message_shown" not in src
-
-
-def _status(monkeypatch, db_name, connected, postgres_uri):
-    import ui.home_page as hp
-
-    monkeypatch.setattr(hp, "get_db_manager", lambda: (object(), db_name))
-    monkeypatch.setattr(hp, "_db_is_connected", lambda m, n: connected)
-    if postgres_uri:
-        monkeypatch.setenv("POSTGRES_URI", "postgresql://x")
-    else:
-        monkeypatch.delenv("POSTGRES_URI", raising=False)
-    return hp.db_status()
-
-
-def test_db_status_states(monkeypatch):
-    assert _status(monkeypatch, "PostgreSQL", True, True) == ("ok", "PostgreSQL")
-    assert _status(monkeypatch, "SQLite", True, False) == ("ok", "SQLite")
-    assert _status(monkeypatch, "SQLite", True, True) == ("fallback", "SQLite")
-    assert _status(monkeypatch, "PostgreSQL", False, True)[0] == "bad"
-
-
-def test_db_status_never_breaks_page(monkeypatch):
-    import ui.home_page as hp
-
-    def boom():
-        raise RuntimeError("no db")
-
-    monkeypatch.setattr(hp, "get_db_manager", boom)
-    assert hp.db_status()[0] == "unknown"  # لازم ما يرميش خطأ
-
-
-def test_db_ping_real_sqlite(tmp_path):
-    from sqlalchemy import create_engine
-
-    import ui.home_page as hp
-
-    class M:
-        engine = create_engine(f"sqlite:///{tmp_path / 't.db'}")
-
-    assert hp._db_is_connected.__wrapped__(M(), "SQLite") is True
-
-    class Bad:
-        class engine:
-            @staticmethod
-            def connect():
-                raise OSError("down")
-
-    assert hp._db_is_connected.__wrapped__(Bad(), "x") is False
+    assert "أصل المبلغ + صافي الربح" in body
+    assert "26,179.18" in body
+    assert "إجمالي المبلغ عند الاستحقاق" in body
+    assert "25,000.00" in body

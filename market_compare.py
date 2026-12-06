@@ -153,27 +153,25 @@ def period_stats(filtered: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(rows).sort_values("tenor").reset_index(drop=True)
 
 
-def stats_takeaway(stats: pd.DataFrame) -> str:
+def range_takeaway(stats: pd.DataFrame) -> str:
+    """جملة واحدة من الأقل والأعلى وآخر عائد في الفترة، من غير أي متوسط.
+
+    أرقام البنك المركزي نفسها متوسط مرجح للعطاء، فمتوسط المتوسطات ملوش معنى
+    للقارئ: اللي يهمه أعلى عائد وأقله وآخر عطاء لكل أجل.
+    """
     if stats is None or stats.empty:
         return "لا توجد بيانات في هذه الفترة."
-    best = stats.loc[stats["avg"].idxmax()]
+    hi = stats.loc[stats["max"].idxmax()]
+    lo = stats.loc[stats["min"].idxmin()]
     msg = (
-        f"في هذه الفترة، كان أعلى متوسط عائد لأجل "
-        f"{counted(int(best['tenor']), 'day')} ({pct(best['avg'])})."
+        f"في الفترة المختارة، أعلى عائد سُجّل {pct(hi['max'])} لأجل "
+        f"{counted(int(hi['tenor']), 'day')}، وأقل عائد {pct(lo['min'])} لأجل "
+        f"{counted(int(lo['tenor']), 'day')}."
     )
-    diffs = (stats["last"] - stats["avg"]).round(2)
-    below = [int(t) for t, d in zip(stats["tenor"], diffs, strict=False) if d <= -0.5]
-    above = [int(t) for t, d in zip(stats["tenor"], diffs, strict=False) if d >= 0.5]
-    if below:
-        msg += (
-            " آخر عائد أقل من المتوسط في: "
-            + "، ".join(counted(t, "day") for t in below)
-            + "."
-        )
-    if above:
-        msg += (
-            " آخر عائد أعلى من المتوسط في: "
-            + "، ".join(counted(t, "day") for t in above)
-            + "."
-        )
+    last_hi = stats.loc[stats["last"].idxmax()]
+    last_lo = stats.loc[stats["last"].idxmin()]
+    if int(last_hi["tenor"]) == int(last_lo["tenor"]):
+        msg += f" وآخر عطاء لكل الآجال كان {pct(last_hi['last'])}."
+    else:
+        msg += f" وآخر عطاء لكل أجل بين {pct(last_lo['last'])} و{pct(last_hi['last'])}."
     return msg

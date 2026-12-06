@@ -1,4 +1,5 @@
 # ui/historical_data_view.py
+import math
 from datetime import timedelta
 
 import pandas as pd
@@ -10,8 +11,8 @@ import constants as C
 import ledger
 import market_compare as mc
 from state_manager import StateManager
-from tenors import normalize_tenor_column
-from utils import counted, prepare_arabic_text, style_table_text
+from tenors import normalize_tenor_column, tenor_color
+from utils import counted, prepare_arabic_text
 
 # نص العرض بس. القيم نفسها ثابتة عشان مقارنات الفلترة وحالة الجلسة ما تتأثرش.
 _DATE_FILTER_LABELS = {
@@ -21,6 +22,8 @@ _DATE_FILTER_LABELS = {
     "آخر سنة": "آخر سنة",
     "كل البيانات": "كل البيانات",
 }
+
+_LAST_COL = "آخر عائد"
 
 
 def render_historical_data_view():
@@ -50,10 +53,11 @@ def render_historical_data_view():
     min_date = df[C.DATE_COLUMN_NAME].min().date()
     max_date = df[C.DATE_COLUMN_NAME].max().date()
 
-    # المفتاح لازم يطابق نص المحور/الأسطورة نفسه (counted)، وإلا اللون يضيع بصمت
-    color_map = {counted(364, "day"): "#FFD700"}  # لون مميز لأجل السنة
+    # نفس لوحة ألوان الآجال في الكروت: المفتاح لازم يطابق نص المحور/الأسطورة نفسه
+    # (counted)، وإلا اللون يضيع بصمت
+    color_map = {counted(t, "day"): tenor_color(t) for t in all_tenors}
 
-    with st.expander(prepare_arabic_text("خيارات العرض والتصفية ⚙️"), expanded=True):
+    with st.expander(prepare_arabic_text("خيارات العرض والتصفية ⚙️"), expanded=False):
         # عكس ترتيب الأعمدة لتناسب الواجهة العربية
         col1, col2 = st.columns([2, 3])
 
@@ -145,13 +149,10 @@ def render_historical_data_view():
         )
         fig.update_layout(
             xaxis_title="التاريخ",
-            yaxis_title="معدل العائد (%)",
             hovermode="x unified",
         )
         # تواريخ المحور أفقي بصيغة يوم/شهر (بدل أسماء الشهور الإنجليزية)
         fig.update_xaxes(tickformat="%d/%m")
-        # عنوان المحور الرأسي يبعد عن أرقام التدريج بدل ما يتراكب عليها
-        fig.update_yaxes(title_standoff=14)
         # توحيد سمك ونوع الخط
         fig.update_traces(line=dict(width=3, dash="solid"))
     elif chart_type == "نقاط":
@@ -166,11 +167,9 @@ def render_historical_data_view():
         )
         fig.update_layout(
             xaxis_title="التاريخ",
-            yaxis_title="معدل العائد (%)",
             hovermode="x unified",
         )
         fig.update_xaxes(tickformat="%d/%m")
-        fig.update_yaxes(title_standoff=14)
     elif chart_type == "مخطط شريطي":
         bar_df = (
             filtered_df.groupby(["tenor_label"])[C.YIELD_COLUMN_NAME]
@@ -188,7 +187,6 @@ def render_historical_data_view():
         )
         fig.update_layout(
             xaxis_title="أجل الاستحقاق",
-            yaxis_title="معدل العائد (%)",
         )
         # توحيد سمك ونوع حدود الأعمدة
         fig.update_traces(marker_line_width=2, marker_line_color="#333")
@@ -201,10 +199,12 @@ def render_historical_data_view():
         margin=dict(l=50, r=50, t=80, b=50),
         legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
     )
+    # الوحدة على أرقام المحور نفسه (%) بدل عنوان رأسي متدور بيتزنق في الأرقام
+    fig.update_yaxes(title_text=None, ticksuffix="%", tickformat=".1f", automargin=True)
 
     # الحاوية بكى معروف عشان CSS يدّيها إطار زي باقي الكروت (من غير ما نغيّر مقاس الرسم)
     with st.container(key="yield_trend_card"):
-        st.plotly_chart(fig, width="stretch", config={"displayModeBar": True})
+        st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
 
     st.markdown("<hr class='content-divider-hr'>", unsafe_allow_html=True)
     render_market_insights(df, filtered_df)
@@ -220,16 +220,19 @@ def _takeaway(html: str) -> None:
     )
 
 
-def _plain_layout(fig, title: str):
-    fig.update_layout(
-        title=dict(text=prepare_arabic_text(title), x=0.5, xanchor="center"),
+def _plain_layout(fig, title: str | None = None):
+    """إطار الرسم الموحد. العنوان اختياري: العنوان الأساسي فوق الرسم في h3."""
+    layout = dict(
         font=dict(family="Arial, sans-serif", size=13),
         plot_bgcolor="rgba(0,0,0,0)",
         paper_bgcolor="rgba(0,0,0,0)",
-        margin=dict(l=30, r=30, t=60, b=40),
+        margin=dict(l=64, r=30, t=30, b=40),
         showlegend=False,
         dragmode=False,
     )
+    if title:
+        layout["title"] = dict(text=prepare_arabic_text(title), x=0.5, xanchor="center")
+    fig.update_layout(**layout)
     return fig
 
 
@@ -247,9 +250,90 @@ def _my_open_bills():
         return None
 
 
+def _ledger_has_open_bills() -> bool:
+    """هل في المحفظة أذون مفتوحة؟ العدد بس، من غير كلمة المرور.
+
+    جملة «إذا دخلت إلى محفظتي...» تظهر بس لو فعلًا فيه أذون تظهر على الرسم.
+    لو القاعدة مش متاحة، منعرضهاش.
+    """
+    try:
+        return any(ledger.is_open(r) for r in ledger.LedgerStore().list_all())
+    except Exception:  # noqa: BLE001  (القاعدة مش متاحة: منعرضش الجملة)
+        return False
+
+
+def _latest_bar_figure(latest: pd.DataFrame, bills) -> go.Figure:
+    """أعمدة آخر عائد لكل أجل: لون لكل أجل، ومحور رأسي مش من الصفر."""
+    tenors = [int(t) for t in latest["tenor"]]
+    labels = [counted(t, "day") for t in tenors]
+    values = [float(v) for v in latest["yield"]]
+    fig = go.Figure(
+        go.Bar(
+            x=labels,
+            y=values,
+            text=[f"{v:.2f}%" for v in values],
+            textposition="outside",
+            marker_color=[tenor_color(t) for t in tenors],
+            hovertemplate="%{x}: %{y:.2f}%<extra></extra>",
+        )
+    )
+    points = [
+        (
+            counted(int(mc.normalize_tenor(r["tenor_days"])), "day"),
+            float(r["yield_rate"]),
+            f"أذنك #{ledger.display_no(r)}",
+        )
+        for r in (bills or [])
+    ]
+    if points:
+        fig.add_trace(
+            go.Scatter(
+                x=[p[0] for p in points],
+                y=[p[1] for p in points],
+                mode="markers",
+                marker=dict(color="#FFD700", size=12, symbol="diamond"),
+                text=[p[2] for p in points],
+                hovertemplate="%{text}: %{y:.2f}%<extra></extra>",
+            )
+        )
+    # كل القيم في نطاق ضيق (حوالي 25–27%)، فمن الصفر الأعمدة بتطلع نفس الطول
+    # والفرق بين الآجال بيختفي. بنبدأ من تحت أقل قيمة بشوية ونسيب مساحة لفوق.
+    span = values + [p[1] for p in points]
+    low = math.floor((min(span) - 0.2) * 10) / 10
+    high = math.ceil((max(span) + 0.45) * 10) / 10
+    if high - low < 1.0:
+        high = low + 1.0
+    fig.update_yaxes(
+        title_text=None,
+        range=[low, high],
+        tickformat=".1f",
+        ticksuffix="%",
+        automargin=True,
+    )
+    return fig
+
+
+def _stats_table_html(table: pd.DataFrame) -> str:
+    """جدول الإحصاءات كـ HTML بدل dataframe: بيوصل عرضه كله على الموبايل."""
+    float_cols = {c for c in table.columns if pd.api.types.is_float_dtype(table[c])}
+    head = "".join(f"<th scope='col'>{c}</th>" for c in table.columns)
+    rows = []
+    for _, row in table.iterrows():
+        cells = []
+        for c in table.columns:
+            text = f"{float(row[c]):,.2f}%" if c in float_cols else str(row[c])
+            cls = " class='stats-last'" if c == _LAST_COL else ""
+            cells.append(f"<td{cls}>{text}</td>")
+        rows.append("<tr>" + "".join(cells) + "</tr>")
+    return (
+        "<div class='stats-grid-wrap'><table class='stats-grid' dir='rtl'>"
+        f"<thead><tr>{head}</tr></thead><tbody>{''.join(rows)}</tbody></table></div>"
+    )
+
+
 def render_market_insights(df: pd.DataFrame, filtered_df: pd.DataFrame) -> None:
     """منحنى العائد والتحليل الإحصائي بلغة بسيطة، مقفولين لحد ما تفتحهم."""
-    with st.expander("افهم السوق ببساطة (منحنى العائد وإحصائيات) 📊", expanded=False):
+    with st.expander("افهم السوق ببساطة (منحنى العائد وإحصائيات) 📊", expanded=True):
         sessions = mc.prepare_sessions(df)
         f_sessions = mc.prepare_sessions(filtered_df)
         latest = mc.latest_by_tenor(sessions)
@@ -260,50 +344,23 @@ def render_market_insights(df: pd.DataFrame, filtered_df: pd.DataFrame) -> None:
         )
         _takeaway(mc.curve_takeaway(latest))
         st.caption(
-            "كل عمود يمثل آخر عطاء سُجّل لأجل معين. وكلما ارتفع العمود، ارتفع العائد."
+            "كل عمود يمثل آخر عطاء سُجّل لأجل معين، ولكل أجل لونه في باقي التطبيق. "
+            "المحور الرأسي يبدأ قريبًا من أقل عائد وليس من الصفر، حتى تظهر الفروق "
+            "الصغيرة بين الآجال."
         )
         if not latest.empty:
-            fig = go.Figure(
-                go.Bar(
-                    x=[counted(int(t), "day") for t in latest["tenor"]],
-                    y=latest["yield"],
-                    text=[f"{y:.2f}%" for y in latest["yield"]],
-                    textposition="outside",
-                    marker_color="#3b82f6",
-                    hovertemplate="%{x}: %{y:.2f}%<extra></extra>",
-                )
-            )
             bills = _my_open_bills()
+            fig = _latest_bar_figure(latest, bills)
             if bills:
-                pts = []
-                for r in bills:
-                    pts.append(
-                        (
-                            counted(int(mc.normalize_tenor(r["tenor_days"])), "day"),
-                            float(r["yield_rate"]),
-                            f"أذنك #{ledger.display_no(r)}",
-                        )
-                    )
-                fig.add_trace(
-                    go.Scatter(
-                        x=[p[0] for p in pts],
-                        y=[p[1] for p in pts],
-                        mode="markers",
-                        marker=dict(color="#FFD700", size=12, symbol="diamond"),
-                        text=[p[2] for p in pts],
-                        hovertemplate="%{text}: %{y:.2f}%<extra></extra>",
-                    )
-                )
                 st.caption(
                     "الماسة الذهبية تمثل عائد أذونك المفتوحة، وتُقارن بالأعمدة 💎"
                 )
-            elif bills is None:
+            elif bills is None and _ledger_has_open_bills():
                 st.caption("إذا دخلت إلى «محفظتي» بكلمة المرور، ستظهر أذونك على الرسم.")
-            fig.update_yaxes(title_text="العائد (%)", rangemode="tozero")
             # نفس إطار الكروت زي رسم تطور العائد (من غير تغيير في مقاس الرسم)
             with st.container(key="market_bar_card"):
                 st.plotly_chart(
-                    _plain_layout(fig, "آخر عائد لكل أجل"),
+                    _plain_layout(fig),
                     width="stretch",
                     config={"displayModeBar": False},
                 )
@@ -314,32 +371,18 @@ def render_market_insights(df: pd.DataFrame, filtered_df: pd.DataFrame) -> None:
             unsafe_allow_html=True,
         )
         stats = mc.period_stats(f_sessions)
-        _takeaway(mc.stats_takeaway(stats))
+        _takeaway(mc.range_takeaway(stats))
         if not stats.empty:
             table = pd.DataFrame(
                 {
                     "الأجل": [counted(int(t), "day") for t in stats["tenor"]],
-                    "المتوسط %": stats["avg"],
-                    "الأقل %": stats["min"],
-                    "الأعلى %": stats["max"],
-                    "آخر عائد %": stats["last"],
+                    "الأقل": stats["min"],
+                    "الأعلى": stats["max"],
+                    _LAST_COL: stats["last"],
                 }
             )
-            cfg = {
-                c: (
-                    st.column_config.NumberColumn(format="%,.2f", alignment="center")
-                    if pd.api.types.is_float_dtype(table[c])
-                    else st.column_config.Column(alignment="center")
-                )
-                for c in table.columns
-            }
-            st.dataframe(
-                style_table_text(table),
-                width="stretch",
-                hide_index=True,
-                column_config=cfg,
-            )
+            st.markdown(_stats_table_html(table), unsafe_allow_html=True)
             st.caption(
-                "المتوسط هو العائد المعتاد في الفترة، والأقل والأعلى هما أدنى وأعلى "
-                "عائد سُجّل فيها، وآخر عائد هو أحدث عطاء."
+                "الأقل والأعلى هما أدنى وأعلى عائد سُجّل في الفترة المختارة، "
+                "وآخر عائد هو أحدث عطاء لكل أجل."
             )
