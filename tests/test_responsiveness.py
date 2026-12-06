@@ -131,13 +131,11 @@ def test_header_height_script_feeds_the_css_variable():
     assert "load_header_offset_script()" in src
 
 
-def test_secret_lock_button_keeps_a_44px_tap_target():
-    """القفل مش أصغر من 8f9c534: هدف لمس 44px وحجم الرمز 19.2px."""
-    css = (Path(__file__).resolve().parent.parent / "css" / "styles.css").read_text(
-        encoding="utf-8"
-    )
-    block = css.split(".st-key-secret_button button {", 1)[1].split("}", 1)[0]
-    assert "min-height: 44px" in block
-    assert "min-width: 44px" in block
-    assert "font-size: 1.2rem" in block
-    assert "width: 46px" not in block
+def test_secret_lock_button_keeps_the_standard_full_width_pill():
+    """زرار القفل زي 8f9c534: زرار التطبيق العادي بعرض العمود، من غير أي تخصيص."""
+    root = Path(__file__).resolve().parent.parent
+    styles = (root / "css" / "styles.css").read_text(encoding="utf-8")
+    assert ".st-key-secret_button button" not in styles
+    polish = _css()
+    assert ".st-key-secret_button{" in polish.replace(" ", "")
+    assert "justify-content: center" in polish
