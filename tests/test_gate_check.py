@@ -121,7 +121,15 @@ def test_decide_ignores_the_clock_beyond_the_window_rule():
 FROZEN_NOW = at(2026, 12, 6, 15, 0)
 
 
-def _run_main(monkeypatch, env, reader, recorded=None, now=None):
+# ومفيش اتصال بموقع البنك المركزي: لما التقويم يقول «مفيش حاجة مستحقة» البوابة
+# بتسأل الصفحة الحقيقية (probe_site_latest)، وفي CI الصفحة متاحة وبتعلن عطاء
+# النهارده، فالتوقع كان بيتغير حسب الشبكة. الاختبارات اللي بتختبر الـ probe
+# بتمرر probe= بتاعها بنفسها.
+def _offline_probe() -> str:
+    return ""
+
+
+def _run_main(monkeypatch, env, reader, recorded=None, now=None, probe=None):
     monkeypatch.setattr(gate_check, "read_stored_latest", reader)
     recorded = [] if recorded is None else recorded
 
@@ -131,7 +139,13 @@ def _run_main(monkeypatch, env, reader, recorded=None, now=None):
 
     monkeypatch.setattr(gate_check, "record_run", fake_record)
     out = io.StringIO()
-    code = gate_check.main(env=env, stream=out, summary_path="", now=now or FROZEN_NOW)
+    code = gate_check.main(
+        env=env,
+        stream=out,
+        summary_path="",
+        now=now or FROZEN_NOW,
+        probe=probe or _offline_probe,
+    )
     return code, out.getvalue()
 
 
