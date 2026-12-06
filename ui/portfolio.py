@@ -14,7 +14,15 @@ import ledger_auth
 import market_compare as mc
 from state_manager import StateManager
 from timeutil import cairo_now
-from utils import format_currency, notify, prepare_arabic_text, style_table_text
+from utils import (
+    counted,
+    format_currency,
+    format_date,
+    isolate_ltr,
+    notify,
+    prepare_arabic_text,
+    style_table_text,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -27,7 +35,7 @@ def _get_store():
         return ledger.LedgerStore()
     except ledger.LedgerUnavailable as e:
         st.error(
-            f"🔒 دفتر المحفظة مقفول: قاعدة PostgreSQL غير متاحة ({e}). مفيش بيانات اتحفظت."
+            f"دفتر المحفظة مغلق: قاعدة PostgreSQL غير متاحة ({e}). لم تُحفظ أي بيانات."
         )
         return None
 
@@ -56,7 +64,7 @@ def render_save_to_ledger() -> None:
         return
 
     if st.button(
-        prepare_arabic_text("🛒 اشتريت هذا الأذن"),
+        prepare_arabic_text("اشتريت هذا الأذن 🛒"),
         key="ledger_buy_button",
         width="stretch",
     ):
@@ -66,7 +74,7 @@ def render_save_to_ledger() -> None:
         return
 
     with st.container(border=True):
-        _heading("📒 تسجيل الشراء في المحفظة")
+        _heading("تسجيل الشراء في المحفظة 📒")
         if not ledger_auth.require_auth("save"):
             return
         store = _get_store()
@@ -74,15 +82,15 @@ def render_save_to_ledger() -> None:
             return
 
         issue_default = cairo_now().date()
-        with st.expander("✏️ تعديل التواريخ والرسوم (اختياري)"):
+        with st.expander("تعديل التواريخ والرسوم (اختياري) ✏️"):
             issue = st.date_input(
-                "تاريخ الإصدار (يوم تسليم الأذن ودفع الفلوس)",
+                "تاريخ الإصدار (يوم تسليم الإذن ودفع المبلغ)",
                 value=issue_default,
                 key="ledger_issue_date",
             )
             maturity_default = ledger.maturity_from_issue(issue, calc["tenor_days"])
             maturity = st.date_input(
-                f"تاريخ الاستحقاق (الإصدار + {calc['tenor_days']} يوم)",
+                "تاريخ الاستحقاق (الإصدار + " f"{counted(calc['tenor_days'], 'day')})",
                 value=maturity_default,
                 key=f"ledger_maturity_{issue}",
             )
@@ -94,7 +102,7 @@ def render_save_to_ledger() -> None:
                     value=ledger.estimate_redemption_fee(calc["face_value"]),
                     step=50.0,
                     key=f"ledger_redemption_fee_{int(calc['face_value'])}",
-                    help="1 في الألف بحد أقصى 1000 جنيه (حسب جدول الرسوم، مش مؤكد من الكشف).",
+                    help="1 في الألف بحد أقصى 1000 جنيه (حسب جدول الرسوم، غير مؤكد من كشف الحساب).",
                 )
             with c2:
                 custody_fee = st.number_input(
@@ -105,7 +113,7 @@ def render_save_to_ledger() -> None:
                     ),
                     step=10.0,
                     key=f"ledger_custody_fee_{int(calc['face_value'])}_{calc['tenor_days']}",
-                    help="0.02% سنويًا. لسه مش مؤكد إنه بيتخصم فعلاً.",
+                    help="0.02% سنويًا. لم يُتأكد بعد من خصمه فعليًا.",
                 )
             purchase_fee = st.number_input(
                 "رسم الشراء (تقدير)",
@@ -113,7 +121,8 @@ def render_save_to_ledger() -> None:
                 value=ledger.estimate_purchase_fee(calc["face_value"]),
                 step=10.0,
                 key=f"ledger_purchase_fee_{int(calc['face_value'])}",
-                help="2.5 لكل 100 ألف بحد أقصى 1000 جنيه (حسب جدول الرسوم). مش مؤكد إنه بيتطبق على الإصدار الأولي.",
+                help="2.5 لكل 100 ألف بحد أقصى 1000 جنيه (حسب جدول الرسوم). غير مؤكد تطبيقه "
+                "على الإصدار الأولي.",
             )
             note = st.text_input(
                 "ملاحظة (اختياري)",
@@ -121,9 +130,12 @@ def render_save_to_ledger() -> None:
                 max_chars=C.LEDGER_NOTE_MAX_CHARS,
             )
 
-        if st.button("💾 احفظ في المحفظة", key="ledger_save_confirm", type="primary"):
+        if st.button("احفظ في المحفظة 💾", key="ledger_save_confirm", type="primary"):
             if maturity <= issue:
-                notify("error", "الاستحقاق لازم يكون بعد الإصدار.")
+                notify(
+                    "error",
+                    "يجب أن يكون تاريخ الاستحقاق بعد تاريخ الإصدار.",
+                )
                 return
             try:
                 new_id = store.add(
@@ -144,14 +156,15 @@ def render_save_to_ledger() -> None:
                 logger.error("ledger save failed: %s", type(e).__name__)
                 if "LEDGER_MAX_ROWS" in str(e):
                     notify(
-                        "error", "المحفظة وصلت للحد الأقصى للأذون. مفيش حاجة اتسجلت."
+                        "error",
+                        "بلغت المحفظة الحد الأقصى لعدد الأذون. لم يُسجَّل شيء.",
                     )
                 else:
-                    notify("error", "تعذر الحفظ. مفيش حاجة اتسجلت.")
+                    notify("error", "تعذّر الحفظ. لم يُسجَّل شيء.")
                 return
             st.session_state["ledger_save_open"] = False
             st.session_state["ledger_flash"] = (
-                f"✅ اتسجل الأذن في المحفظة{_new_bill_label(store, new_id)}."
+                f"تم تسجيل الإذن في المحفظة{_new_bill_label(store, new_id)}."
             )
             st.rerun()
 
@@ -187,9 +200,9 @@ def _rows_dataframe(rows) -> pd.DataFrame:
                 "الضريبة %": r["tax_rate"],
                 "الضريبة (تقدير)": round(r["tax_amount"], 2),
                 "الرسوم المعروفة": round(ledger.known_fees_total(r), 2),
-                "رسوم مؤكدة؟": "نعم" if ledger.fees_complete(r) else "لا (تقدير)",
+                "مؤكدة من الكشف؟": "نعم" if ledger.fees_complete(r) else "لا (تقدير)",
                 "صافي متوقع (تقدير)": round(ledger.expected_net(r), 2),
-                "نزول الفلوس (كشف)": r["actual_credit_date"],
+                "إيداع المبلغ (كشف)": r["actual_credit_date"],
                 "صافي محقق (كشف)": None if rn is None else round(rn, 2),
             }
         )
@@ -207,13 +220,15 @@ def render_sale_to_ledger(inputs, result) -> None:
     if not inputs or result is None:
         return
     if st.button(
-        "🛒 بعت هذا الأذن (سجّله في المحفظة)", key="ledger_sell_button", width="stretch"
+        "بعت هذا الأذن (سجّله في المحفظة) 🛒",
+        key="ledger_sell_button",
+        width="stretch",
     ):
         st.session_state["ledger_sale_open"] = True
     if not st.session_state.get("ledger_sale_open"):
         return
     with st.container(border=True):
-        _heading("📒 تسجيل بيع في السوق الثانوي")
+        _heading("تسجيل بيع في السوق الثانوي 📒")
         if not ledger_auth.require_auth("sale"):
             return
         store = _get_store()
@@ -231,7 +246,7 @@ def render_sale_to_ledger(inputs, result) -> None:
             return
         if not open_rows:
             st.info(
-                "مفيش أذون مفتوحة في المحفظة. سجّل الشراء الأول من الحاسبة الأساسية."
+                "لا توجد أذون مفتوحة في المحفظة. سجّل الشراء أولًا من الحاسبة الأساسية."
             )
             return
         by_id = {r["id"]: r for r in open_rows}
@@ -239,22 +254,23 @@ def render_sale_to_ledger(inputs, result) -> None:
             "أي أذن بعته؟",
             options=list(by_id),
             format_func=lambda i: (
-                f"#{ledger.display_no(by_id[i])} • {by_id[i]['face_value']:,.0f} • {by_id[i]['tenor_days']} يوم"
+                f"#{ledger.display_no(by_id[i])} • {by_id[i]['face_value']:,.0f} • "
+                f"{counted(by_id[i]['tenor_days'], 'day')}"
             ),
             key="ledger_sale_select",
         )
         st.caption(
-            f"الإصدار {by_id[sel]['issue_date'].isoformat()} • "
-            f"الاستحقاق {by_id[sel]['maturity_date'].isoformat()}"
+            f"الإصدار {format_date(by_id[sel]['issue_date'])} • "
+            f"الاستحقاق {format_date(by_id[sel]['maturity_date'])}"
         )
         sold_on = st.date_input(
             "تاريخ البيع", value=cairo_now().date(), key="ledger_sold_on"
         )
         st.caption(
-            f"هيتسجل سعر البيع {format_currency(result.sale_price)} وصافي بعد الضريبة "
-            f"{format_currency(result.net_profit)} كتقدير، لحد ما تأكّده من الكشف."
+            f"سيُسجَّل سعر البيع {format_currency(result.sale_price)} وصافي بعد الضريبة "
+            f"{format_currency(result.net_profit)} كتقدير حتى تؤكده من كشف الحساب."
         )
-        if st.button("💾 سجّل البيع", key="ledger_sale_confirm", type="primary"):
+        if st.button("سجّل البيع 💾", key="ledger_sale_confirm", type="primary"):
             try:
                 store.update_row(
                     sel,
@@ -267,11 +283,11 @@ def render_sale_to_ledger(inputs, result) -> None:
                 )
             except Exception as e:  # noqa: BLE001
                 logger.error("ledger sale failed: %s", type(e).__name__)
-                notify("error", "تعذر الحفظ. مفيش حاجة اتسجلت.")
+                notify("error", "تعذّر الحفظ. لم يُسجَّل شيء.")
                 return
             st.session_state["ledger_sale_open"] = False
             st.session_state["ledger_flash_sale"] = (
-                f"✅ اتسجل بيع الأذن #{ledger.display_no(by_id[sel])}."
+                f"تم تسجيل بيع الإذن #{ledger.display_no(by_id[sel])}."
             )
             st.rerun()
 
@@ -317,9 +333,9 @@ _COUNTDOWN_JS = """
   function fmt(ms) {
     var neg = ms < 0, mins = Math.floor(Math.abs(ms) / 60000);
     var dd = Math.floor(mins / 1440), hh = Math.floor((mins % 1440) / 60), mm = mins % 60;
-    if (neg) { return dd ? "عدّى بـ " + dd + " يوم " + hh + " س" : "عدّى بـ " + hh + " س " + mm + " د"; }
-    if (dd) { return "فاضل " + dd + " يوم " + hh + " س " + mm + " د"; }
-    return hh ? "فاضل " + hh + " س " + mm + " د" : "فاضل " + mm + " د";
+    if (neg) { return dd ? "تأخّر " + dd + " يومًا " + hh + " س" : "تأخّر " + hh + " س " + mm + " د"; }
+    if (dd) { return "متبقٍ " + dd + " يومًا " + hh + " س " + mm + " د"; }
+    return hh ? "متبقٍ " + hh + " س " + mm + " د" : "متبقٍ " + mm + " د";
   }
   function tick() {
     if (d.hidden) { return; }
@@ -341,10 +357,13 @@ def render_top_cards(rows) -> None:
     t = ledger.top_summary(rows, cairo_now().date())
     nearest = t["nearest"]
     if nearest is None:
-        nearest_value, nearest_sub = "—", "مفيش أذون مفتوحة"
+        nearest_value, nearest_sub = "—", "لا توجد أذون مفتوحة"
     else:
         nearest_value = ledger.countdown_html(nearest["maturity_date"], _now_ms())
-        nearest_sub = f"{nearest['maturity_date'].isoformat()} • {format_currency(nearest['face_value'])}"
+        nearest_sub = (
+            f"{format_date(nearest['maturity_date'])} • "
+            f"{format_currency(nearest['face_value'])}"
+        )
     c1, c2, c3 = st.columns(3)
     cards = [
         (
@@ -356,8 +375,9 @@ def render_top_cards(rows) -> None:
                 else "إجمالي المستثمر (تقدير)"
             ),
             format_currency(t["invested"]),
-            f"{t['open_count']} أذن • قيمة اسمية {format_currency(t['face_open'])}"
-            f" • مؤكد من الكشف {t['invested_confirmed_count']} من {t['open_count']}",
+            f"{counted(t['open_count'], 'bill', zero='لا توجد أذون مفتوحة')} • قيمة اسمية "
+            f"{format_currency(t['face_open'])} • مؤكد من كشف الحساب "
+            f"{t['invested_confirmed_count']} من {t['open_count']}",
         ),
         (
             c2,
@@ -408,8 +428,9 @@ def render_timeline(rows) -> None:
             f"<div class='tl-name'>#{i['no']} • {i['tenor_days']} يوم"
             f"<small>{format_currency(i['face_value'])}</small></div>"
             f"<div><div class='tl-track'><div class='tl-fill' style='width:{i['pct']}%'></div></div>"
-            f"<div class='tl-dates'><span>{i['issue_date'].isoformat()}</span>"
-            f"<span>{i['maturity_date'].isoformat()}</span></div>{cmp_line}</div>"
+            f"<div class='tl-dates'><span>{isolate_ltr(format_date(i['issue_date']))}</span>"
+            f"<span>{isolate_ltr(format_date(i['maturity_date']))}</span></div>"
+            f"{cmp_line}</div>"
             f"<div class='tl-status'>{label}</div></div>"
         )
     html.append("</div>")
@@ -451,16 +472,33 @@ def _card(col, color: str, title: str, value: str, sub: str) -> None:
 def _show_table(df: pd.DataFrame) -> None:
     if len(df) > C.LEDGER_TABLE_MAX_ROWS:
         st.caption(
-            f"الجدول بيعرض أحدث {C.LEDGER_TABLE_MAX_ROWS} من {len(df)}. الدفتر كله في الـ CSV."
+            f"يعرض الجدول أحدث {C.LEDGER_TABLE_MAX_ROWS} من {len(df)}. "
+            "الدفتر كامل في ملف CSV."
         )
         df = df.head(C.LEDGER_TABLE_MAX_ROWS)
-    st.caption("اسحب الجدول يمين وشمال لو فيه أعمدة زيادة.")
-    cfg = {
-        c: st.column_config.Column(
-            alignment="center", width="small" if c == "الحالة" else None
-        )
-        for c in df.columns
+    st.caption("اسحب الجدول يمينًا ويسارًا إذا كانت هناك أعمدة إضافية.")
+    date_cols = {"الإصدار (رسمي)", "الاستحقاق (رسمي)", "إيداع المبلغ (كشف)"}
+    money_cols = {
+        "القيمة الاسمية",
+        "الضريبة (تقدير)",
+        "الرسوم المعروفة",
+        "صافي متوقع (تقدير)",
+        "صافي محقق (كشف)",
     }
+    cfg = {}
+    for c in df.columns:
+        if c in date_cols:
+            cfg[c] = st.column_config.DateColumn(
+                alignment="center", format="DD/MM/YYYY"
+            )
+        elif c in money_cols:
+            cfg[c] = st.column_config.NumberColumn(alignment="center", format="%,.2f")
+        elif c == "الأجل (يوم)":
+            cfg[c] = st.column_config.NumberColumn(alignment="center", format="%,d")
+        else:
+            cfg[c] = st.column_config.Column(
+                alignment="center", width="small" if c == "الحالة" else None
+            )
     st.dataframe(
         style_table_text(df), width="stretch", hide_index=True, column_config=cfg
     )
@@ -515,10 +553,10 @@ def _render_statement_confirmation(store, sel, r) -> None:
                 shown = saved.isoformat() if kind == "date" else f"{saved:,.2f}"
                 st.warning(
                     f"غيّرت الرقم بعد التأكيد. المؤكد المحفوظ لسه {shown}. "
-                    "اضغط «تأكيد القيمة» عشان القيمة الجديدة تتحفظ."
+                    "اضغط «تأكيد القيمة» لحفظ القيمة الجديدة."
                 )
             else:
-                st.info("تقدير (لسه مش مؤكد من الكشف)")
+                st.info("تقدير (لم يُؤكَّد من كشف الحساب بعد)")
             if status != "confirmed" and st.button(
                 "تأكيد القيمة",
                 key=f"ledger_c_{sel}_{key}",
@@ -533,7 +571,10 @@ def _render_statement_confirmation(store, sel, r) -> None:
                     )
                 except Exception as e:  # noqa: BLE001
                     logger.error("ledger confirm failed: %s", type(e).__name__)
-                    notify("error", "تعذر الحفظ (القاعدة مش متاحة). مفيش حاجة اتغيرت.")
+                    notify(
+                        "error",
+                        "تعذّر الحفظ (قاعدة البيانات غير متاحة). لم يتغيّر شيء.",
+                    )
                     return
                 ledger_auth.rerun_here()
     missing = [
@@ -541,10 +582,11 @@ def _render_statement_confirmation(store, sel, r) -> None:
     ]
     if missing:
         st.warning(
-            "الربح المحقق مش هيتحسب لحد ما تتأكد كل القيم. لسه: " + "، ".join(missing)
+            "لن يُحتسب الربح المحقق حتى تُؤكَّد كل القيم. المتبقي: "
+            + "، ".join(missing)
         )
     else:
-        st.success("كل القيم متأكدة، والربح المحقق لهذا الأذن بيتحسب من الكشف.")
+        st.success("كل القيم مؤكدة، والربح المحقق لهذا الإذن محتسب من كشف الحساب.")
 
 
 def render_portfolio() -> None:
@@ -562,7 +604,7 @@ def render_portfolio() -> None:
 
     _, mid, _ = st.columns([2, 1, 2])
     with mid:
-        if st.button("🚪 خروج", key="ledger_logout", width="stretch"):
+        if st.button("خروج 🚪", key="ledger_logout", width="stretch"):
             ledger_auth.logout()
             ledger_auth.rerun_page()
 
@@ -574,7 +616,9 @@ def render_portfolio() -> None:
         return
 
     if not rows:
-        st.info("الدفتر فاضي. احسب أذن من الحاسبة الأساسية واضغط «اشتريت هذا الأذن».")
+        st.info(
+            "الدفتر فارغ. احسب إذنًا من الحاسبة الأساسية ثم اضغط " "«اشتريت هذا الأذن»."
+        )
         return
 
     s = ledger.summarize(rows, cairo_now().date())
@@ -602,42 +646,49 @@ def render_portfolio() -> None:
         if half is None
         else f"{year} ({'النصف الأول' if half == 1 else 'النصف الثاني'})"
     )
-    _heading(f"الأذون اللي استحقاقها في {plabel} ({len(rep.entered)})")
+    _heading(f"الأذون المستحقة في {plabel} ({len(rep.entered)})")
     if rep.entered:
         _show_table(_rows_dataframe(rep.entered))
     else:
-        st.caption("مفيش أذون اتسجلت في السنة دي.")
+        st.caption("لا توجد أذون مسجلة في هذه السنة.")
     with st.container(border=True):
-        _heading(f"الربح المحقق في {plabel} (من كشف الحساب فقط، {rep.count} أذن)")
+        _heading(
+            f"الربح المحقق في {plabel} (من كشف الحساب فقط، "
+            f"{counted(rep.count, 'bill', zero='لم يُسجَّل أي إذن')})"
+        )
         r1, r2, r3, r4 = st.columns(4)
         for col, color, title, val in (
             (r1, "blue", "العائد الإجمالي", rep.gross),
-            (r2, "yellow", "الضرايب المدفوعة", rep.tax),
+            (r2, "yellow", "الضرائب المدفوعة", rep.tax),
             (r3, "purple", "رسوم البنك", rep.fees),
             (r4, "green-dark", "الصافي النهائي", rep.net),
         ):
             _card(col, color, title, format_currency(val), "")
         st.caption(
-            "الأذن بيتحسب في الفترة اللي فيها تاريخ استحقاقه (والمباع قبل الاستحقاق بتاريخ البيع)، حتى لو اتسجل في سنة قبلها."
+            "يُحتسب الإذن في الفترة التي يقع فيها تاريخ استحقاقه (والمباع قبل "
+            "الاستحقاق بتاريخ البيع)، حتى لو سُجّل في سنة سابقة."
         )
     if rep.realized_missing_numbers:
         st.warning(
-            f"{rep.realized_missing_numbers} أذن استحقاقها في {plabel} وأرقام الكشف ناقصة، "
-            "فمش داخلة في الصافي."
+            f"{counted(rep.realized_missing_numbers, 'bill')} استحقاقها في "
+            f"{plabel} وأرقام كشفها ناقصة، لذلك لا تُحتسب في الصافي."
         )
     if rep.open_from_year:
         st.info(
-            f"{len(rep.open_from_year)} أذن استحقاقها في {plabel} لسه مفتوحة. "
-            f"صافيها المتوقع (تقدير، مش محسوب فوق): {format_currency(rep.open_expected_net)}"
+            f"{counted(len(rep.open_from_year), 'bill')} استحقاقها في {plabel} "
+            f"ما زالت مفتوحة. صافيها المتوقع (تقدير، غير محتسب أعلاه): "
+            f"{format_currency(rep.open_expected_net)}"
         )
     if s.unsettled_past_maturity:
         st.warning(
-            f"{s.unsettled_past_maturity} أذن عدّى استحقاقها ولسه ماسجلتش أرقام الكشف. "
-            "سجّلها تحت عشان تتحسب في الربح المحقق."
+            f"{counted(s.unsettled_past_maturity, 'bill')} تجاوزت تاريخ "
+            "استحقاقها ولم تُسجَّل أرقام كشفها بعد. سجّلها أدناه لتُحتسب في "
+            "الربح المحقق."
         )
     if s.unconfirmed_fee_rows:
         st.caption(
-            "الرسوم في الصفوف غير المؤكدة تقدير، ورسم الشراء غير المعروف مش محسوب."
+            "الرسوم في الصفوف غير المؤكدة تقديرية، ورسم الشراء غير المعروف "
+            "غير محتسب."
         )
 
     _show_table(_rows_dataframe(rows))
@@ -646,7 +697,7 @@ def render_portfolio() -> None:
     e1, e2 = st.columns(2)
     stamp = cairo_now().strftime("%Y%m%d")
     e1.download_button(
-        "⬇️ تحميل الدفتر كله (CSV)",
+        "تحميل الدفتر كاملًا (CSV) ⬇️",
         data=("\ufeff" + ledger.rows_to_csv(rows)).encode("utf-8"),
         file_name=f"tbill_ledger_{stamp}.csv",
         mime="text/csv",
@@ -654,7 +705,7 @@ def render_portfolio() -> None:
         width="stretch",
     )
     e2.download_button(
-        f"⬇️ تحميل تقرير {plabel} (CSV)",
+        f"تحميل تقرير {plabel} (CSV) ⬇️",
         data=("\ufeff" + ledger.report_to_csv(rep)).encode("utf-8"),
         file_name=f"tbill_report_{ledger.period_label(year, half).replace(' ', '_')}.csv",
         mime="text/csv",
@@ -665,7 +716,7 @@ def render_portfolio() -> None:
     _heading("تأكيد من كشف الحساب / تعديل / حذف")
     by_id = {r["id"]: r for r in rows}
     sel = st.selectbox(
-        "اختار الأذن",
+        "اختر الإذن",
         options=list(by_id.keys()),
         format_func=lambda i: (
             f"#{ledger.display_no(by_id[i])} • {by_id[i]['face_value']:,.0f} • {by_id[i]['tenor_days']} يوم"
@@ -674,29 +725,33 @@ def render_portfolio() -> None:
     )
     r = by_id[sel]
     st.caption(
-        f"الإصدار {r['issue_date'].isoformat()} • الاستحقاق {r['maturity_date'].isoformat()}"
+        f"الإصدار {format_date(r['issue_date'])} • "
+        f"الاستحقاق {format_date(r['maturity_date'])}"
     )
 
-    with st.expander("🧾 الحركات المتوقعة على الحساب (تقدير تلقائي)"):
+    with st.expander("الحركات المتوقعة على الحساب (تقدير تلقائي) 🧾"):
         tl = pd.DataFrame(ledger.expected_timeline(r)).rename(
             columns={"date": "التاريخ", "item": "البند", "amount": "المبلغ"}
         )
         st.dataframe(style_table_text(tl), width="stretch", hide_index=True)
-        st.caption("التواريخ والمبالغ دي تقدير. اللي في كشف حسابك هو المرجع.")
+        st.caption("التواريخ والمبالغ تقديرية. المرجع هو كشف حسابك.")
 
     _render_statement_confirmation(store, sel, r)
 
-    with st.expander("🗑️ حذف هذا الأذن"):
-        sure = st.checkbox("متأكد إني عايز أحذفه", key=f"ledger_del_ok_{sel}")
+    with st.expander("حذف هذا الأذن 🗑️"):
+        sure = st.checkbox("أؤكد رغبتي في حذفه", key=f"ledger_del_ok_{sel}")
         if st.button("احذف", key=f"ledger_del_{sel}", disabled=not sure):
             try:
                 store.delete_row(sel)
             except Exception as e:  # noqa: BLE001
                 logger.error("ledger delete failed: %s", type(e).__name__)
-                notify("error", "تعذر الحذف (القاعدة مش متاحة). مفيش حاجة اتمسحت.")
+                notify(
+                    "error",
+                    "تعذّر الحذف (قاعدة البيانات غير متاحة). لم يُحذف شيء.",
+                )
                 return
             st.session_state["ledger_flash_del"] = (
-                f"🗑️ اتحذف الأذن #{ledger.display_no(r)}."
+                f"تم حذف الإذن #{ledger.display_no(r)}."
             )
             ledger_auth.rerun_here()
 

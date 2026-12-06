@@ -65,22 +65,22 @@ def test_telegram_label_shows_date_and_12h_clock():
     # 21:12 UTC = 23:12 القاهرة، الأحد 29-11-2026
     assert (
         strips.telegram_sent_label("2026-11-29T21:12:00")
-        == "الأحد \u206629-11-2026\u2069 11:12 م"
+        == "الأحد \u206629/11/2026\u2069 11:12 م"
     )
     # 00:05 UTC = 02:05 القاهرة (ص)
     assert (
         strips.telegram_sent_label("2026-11-30T00:05:00")
-        == "الإثنين \u206630-11-2026\u2069 2:05 ص"
+        == "الإثنين \u206630/11/2026\u2069 2:05 ص"
     )
     # 10:00 UTC = 12:00 القاهرة (الظهر = م، والساعة 12 مش 0)
     assert (
         strips.telegram_sent_label("2026-11-30T10:00:00")
-        == "الإثنين \u206630-11-2026\u2069 12:00 م"
+        == "الإثنين \u206630/11/2026\u2069 12:00 م"
     )
     # 09:07 UTC = 11:07 القاهرة (ص، من غير صفر زيادة)
     assert (
         strips.telegram_sent_label("2026-11-30T09:07:00")
-        == "الإثنين \u206630-11-2026\u2069 11:07 ص"
+        == "الإثنين \u206630/11/2026\u2069 11:07 ص"
     )
     assert strips.telegram_sent_label(None) == ""
     assert strips.telegram_sent_label("not-a-date") == ""
@@ -90,7 +90,7 @@ def test_general_order_is_telegram_auction_db_gate():
     items = _gen()
     assert [c for c, _ in items] == ["", "b", "", ""]
     assert (
-        items[0][1] == "تليجرام: تم إرسال تنبيه الخميس \u206603-12-2026\u2069 8:15 م"
+        items[0][1] == "تليجرام: تم إرسال تنبيه الخميس \u206603/12/2026\u2069 8:15 م"
     )  # 18:15 UTC = 20:15 القاهرة
     assert items[1][1] == "العطاء القادم: الأحد 2026-12-06، بعد 3 أيام"
     assert items[2][1] == "قاعدة البيانات: PostgreSQL متصلة"
@@ -100,7 +100,7 @@ def test_general_order_is_telegram_auction_db_gate():
 def test_db_states_and_colors():
     assert _gen(db_state="fallback", db_name="SQLite")[2] == (
         "a",
-        "قاعدة البيانات: SQLite (احتياطي)",
+        "قاعدة البيانات: SQLite (احتياطية)",
     )
     assert _gen(db_state="bad")[2] == ("r", "قاعدة البيانات: غير متصلة")
     assert not any("قاعدة" in t for _, t in _gen(db_state="unknown"))
@@ -116,14 +116,14 @@ def test_stale_item_only_when_true():
     last = _gen(stale_date="2026-11-28", stale_days=5)[-1]
     assert last == (
         "a",
-        "البيانات آخر تحديث لها 2026-11-28 (منذ 5 يوم) - تحتاج تحديثًا شاملًا",
+        "آخر تحديث للبيانات: \u20662026-11-28\u2069 (منذ 5 أيام) - تحتاج إلى تحديث شامل",
     )
 
 
 def test_telegram_states():
     assert _gen(telegram_state="pending")[0] == (
         "a",
-        "تليجرام: فيه تغيير في العائد لسه ماتبعتش تنبيهه",
+        "تليجرام: هناك تغيير في العائد لم يُرسل تنبيهه بعد",
     )
     assert _gen(telegram_state="none")[0][0] == "b"  # مفيش ما يُقال: العنصر مش بيظهر
     assert _gen(telegram_state="sent", telegram_sent_at="garbage")[0][1].startswith(
@@ -285,11 +285,11 @@ def test_stale_data_warning_survives_when_the_gate_item_is_not_red():
 
 
 def test_days_phrase():
-    assert strips.days_phrase(0) == "النهارده"
-    assert strips.days_phrase(1) == "بكرة"
+    assert strips.days_phrase(0) == "اليوم"
+    assert strips.days_phrase(1) == "غدًا"
     assert strips.days_phrase(2) == "بعد يومين"
     assert strips.days_phrase(3) == "بعد 3 أيام"
-    assert strips.days_phrase(12) == "بعد 12 يوم"
+    assert strips.days_phrase(12) == "بعد 12 يومًا"
 
 
 # ---------------- شريط المحفظة والخصوصية ----------------
@@ -301,7 +301,7 @@ def test_locked_never_contains_amounts_even_if_rows_carry_them():
     for needle in SECRET_TXT + ("987654",):
         assert needle not in html
     assert [t for _, t in items][0].startswith(
-        "أذن رقم 2 · القيمة •••••• · يستحق بعد 12 يوم"
+        "أذن رقم 2 · القيمة •••••• · يستحق بعد 12 يومًا"
     )
 
 
@@ -336,9 +336,9 @@ def test_portfolio_dot_colors_and_overdue():
     items = strips.portfolio_items(
         [_row(1, -2), _row(2, 14), _row(3, 15), _row(4, 0)], TODAY, False
     )
-    assert items[0] == ("r", "أذن رقم 1 · القيمة •••••• · متأخر 2 يوم")
+    assert items[0] == ("r", "أذن رقم 1 · القيمة •••••• · متأخر يومين")
     assert [c for c, _ in items] == ["r", "a", "a", "g"]
-    assert items[1][1].endswith("يستحق النهارده")
+    assert items[1][1].endswith("يستحق اليوم")
 
 
 def test_strip_html_is_escaped_and_repeated():
@@ -549,7 +549,7 @@ def test_failed_marker_shows_error_not_success():
     level, text = home_page._update_result_message(
         {"status": "success", "kind": "quick", "result": "failed"}
     )
-    assert level == "error" and "ما اكتملش" in text
+    assert level == "error" and "لم يكتمل التحديث السريع" in text
     level, _ = home_page._update_result_message(
         {"status": "success", "kind": "quick", "result": "no_new_data"}
     )
@@ -588,3 +588,111 @@ def test_telegram_status_cache_ttl_is_five_minutes_and_it_refreshes(monkeypatch)
     home_page._cached_telegram_status.clear()
     home_page._cached_telegram_status(FakeAdapter(), "Fake")
     assert calls["n"] == 2
+
+
+# ---------------------------------------------------------------------------
+# دوال التنسيق النصي (نصوص وأرقام وتواريخ) — كلها دوال خالصة بدون I/O
+# ---------------------------------------------------------------------------
+class TestNumberDateAndUnitText:
+    """counted / format_* / isolate_ltr: النص العربي والأرقام والتواريخ."""
+
+    def test_counted_uses_the_arabic_rules_for_every_count(self):
+        import utils
+
+        assert utils.counted(1, "day") == "1 يوم"
+        assert utils.counted(2, "day") == "يومين"  # المثنى
+        assert utils.counted(3, "day") == "3 أيام"  # 3–10 جمع
+        assert utils.counted(10, "day") == "10 أيام"
+        assert utils.counted(11, "day") == "11 يومًا"  # 11+ مفرد منصوب
+        assert utils.counted(91, "day") == "91 يومًا"
+        assert utils.counted(100, "day") == "100 يومًا"  # مئة يوم
+        assert utils.counted(102, "day") == "102 يومًا"
+        assert utils.counted(103, "day") == "103 أيام"
+
+    def test_counted_covers_every_unit_the_app_prints(self):
+        import utils
+
+        assert utils.counted(2, "month") == "شهرين"
+        assert utils.counted(12, "month") == "12 شهرًا"
+        assert utils.counted(2, "year") == "سنتين"
+        assert utils.counted(2, "hour") == "ساعتين"
+        assert utils.counted(2, "minute") == "دقيقتين"
+        assert utils.counted(2, "bill") == "إذنين"
+        assert utils.counted(5, "bill") == "5 أذون"
+        assert utils.counted(2, "attempt") == "محاولتين"
+        assert utils.counted(2, "alert") == "تنبيهين"
+        assert utils.counted(3, "alert") == "3 تنبيهات"
+
+    def test_counted_without_the_number_returns_the_word_only(self):
+        import utils
+
+        assert utils.counted(3, "day", with_number=False) == "أيام"
+        assert utils.counted(40, "day", with_number=False) == "يومًا"
+        assert utils.counted(2, "day", with_number=False) == "يومين"
+
+    def test_zero_count_is_plain_zero_or_the_given_sentence(self):
+        import utils
+
+        # خانة جدول أو رقم: صفر صريح
+        assert utils.counted(0, "day") == "0"
+        assert utils.counted(0, "bill") == "0"
+        assert utils.counted(0, "alert", with_number=False, zero="تنبيهات") == "تنبيهات"
+        # جملة كاملة: نص بديل بالفصحى
+        assert utils.counted(0, "bill", zero="لم يُسجَّل أي إذن") == "لم يُسجَّل أي إذن"
+
+    def test_ledger_report_reads_a_zero_bill_count_as_a_sentence(self):
+        import pathlib
+
+        src = pathlib.Path("ui/portfolio.py").read_text(encoding="utf-8")
+        assert "counted(rep.count, 'bill', zero='لم يُسجَّل أي إذن')" in src
+
+    def test_counted_formats_thousands_and_ignores_the_sign(self):
+        import utils
+
+        assert utils.counted(1200, "day") == "1,200 يومًا"
+        assert utils.counted(-3, "day") == "3 أيام"  # الإشارة تتقال في النص
+
+    def test_dates_are_day_month_year(self):
+        from datetime import date, datetime
+
+        import utils
+
+        assert utils.format_date(date(2026, 12, 4)) == "04/12/2026"
+        assert utils.format_date(datetime(2026, 1, 3, 9, 5)) == "03/01/2026"
+        assert utils.format_date(None) == ""
+
+    def test_time_is_twelve_hour_with_arabic_suffix(self):
+        from datetime import datetime
+
+        import utils
+
+        assert utils.format_time(datetime(2026, 12, 4, 0, 7)) == "12:07 ص"
+        assert utils.format_time(datetime(2026, 12, 4, 11, 59)) == "11:59 ص"
+        assert utils.format_time(datetime(2026, 12, 4, 12, 0)) == "12:00 م"
+        assert utils.format_time(datetime(2026, 12, 4, 23, 30)) == "11:30 م"
+        assert utils.format_time(None) == ""
+
+    def test_datetime_joins_the_date_and_the_time(self):
+        from datetime import datetime
+
+        import utils
+
+        assert (
+            utils.format_datetime(datetime(2026, 12, 4, 23, 30)) == "04/12/2026 11:30 م"
+        )
+        assert utils.format_datetime(None) == ""
+
+    def test_amounts_use_thousands_and_two_decimals(self):
+        import utils
+
+        assert utils.format_amount(235332.0439) == "235,332.04"
+        assert utils.format_amount(250000) == "250,000.00"
+        assert utils.format_amount(0, decimals=0) == "0"
+        assert utils.format_percent(4.9861) == "4.99%"
+
+    def test_ltr_isolation_wraps_the_whole_value(self):
+        import utils
+
+        wrapped = utils.isolate_ltr("04/12/2026")
+        assert wrapped == "\u206604/12/2026\u2069"
+        assert wrapped.startswith("\u2066") and wrapped.endswith("\u2069")

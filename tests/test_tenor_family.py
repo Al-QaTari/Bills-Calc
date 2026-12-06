@@ -91,7 +91,7 @@ def test_alert_across_flip_compares_same_bill(tmp_path):
 
 def test_groups_and_labels():
     assert auction_day_groups([91, 182, 273, 364]) == ([182, 364], [91, 273])
-    assert group_label([182, 364]) == "آجال (6 أشهر و 12 شهر)"
+    assert group_label([182, 364]) == "آجال (6 أشهر و 12 شهرًا)"
     assert group_label([91, 273]) == "آجال (3 أشهر و 9 أشهر)"
     assert active_tenors(pd.DataFrame()) == [91, 182, 273, 364]
 

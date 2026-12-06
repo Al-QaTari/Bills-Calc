@@ -16,6 +16,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import constants as C
 import ledger
+from utils import counted, format_date, isolate_ltr
 
 Item = Tuple[str, str]  # (css class: "" | "b" | "a" | "g" | "r", text)
 
@@ -56,21 +57,19 @@ _DAY_NAMES = {
 
 
 def days_phrase(days: int) -> str:
-    """ "النهارده" / "بكرة" / "بعد يومين" / "بعد 3 أيام" / "بعد 12 يوم"."""
+    """ "اليوم" / "غدًا" / "بعد يومين" / "بعد 3 أيام" / "بعد 12 يومًا"."""
     if days <= 0:
-        return "النهارده"
+        return "اليوم"
     if days == 1:
-        return "بكرة"
+        return "غدًا"
     if days == 2:
         return "بعد يومين"
-    if days <= 10:
-        return f"بعد {days} أيام"
-    return f"بعد {days} يوم"
+    return "بعد " + counted(days, "day")
 
 
 def telegram_sent_label(sent_at: Optional[str]) -> str:
     """
-    "الخميس 03-12-2026 8:15 م" بتوقيت القاهرة (تاريخ + ساعة 12) من وقت الإرسال المسجل في sent_alerts.
+    "الخميس 03/12/2026 8:15 م" بتوقيت القاهرة (تاريخ + ساعة 12) من وقت الإرسال المسجل في sent_alerts.
     الوقت المسجل من غير منطقة زمنية (datetime.now على السيرفر)، والسيرفرات (GitHub Actions و
     Streamlit Cloud) على UTC، فبنعتبره UTC ونحوله للقاهرة. لو مش مقروء: بنرجع نص فاضي.
     """
@@ -89,7 +88,7 @@ def telegram_sent_label(sent_at: Optional[str]) -> str:
     suffix = "ص" if dt.hour < 12 else "م"
     # علامتا عزل LTR (U+2066/U+2069) حوالين التاريخ: من غيرهم المتصفح بيعكس ترتيب الأرقام
     # في النص العربي، فيطلع "2026-11-29" بدل "29-11-2026".
-    date_txt = f"\u2066{dt:%d-%m-%Y}\u2069"
+    date_txt = isolate_ltr(format_date(dt))
     return f"{_DAY_NAMES[dt.weekday()]} {date_txt} {hour12}:{dt:%M} {suffix}"
 
 
@@ -122,7 +121,7 @@ def short_stamp(value: Any) -> str:
     hour12 = dt.hour % 12 or 12
     suffix = "ص" if dt.hour < 12 else "م"
     # عزل LTR حوالين التاريخ: من غيره المتصفح بيعكس ترتيب الأرقام جوه نص عربي
-    return f"\u2066{dt:%d/%m}\u2069 · {hour12}:{dt:%M} {suffix}"
+    return f"{isolate_ltr(f'{dt:%d/%m}')} · {hour12}:{dt:%M} {suffix}"
 
 
 def last_passed_auction_day(today: date) -> date:
@@ -150,7 +149,8 @@ def pipeline_item(
 ) -> Item:
     """عنصر «آخر تشغيل» في الشريط العام.
 
-    النصوص دي معتمدة منه حرفيًا، وفصحى زي باقي الشريط. مبنقولش سبب إلا لما
+    النصوص دي فصحى زي باقي الشريط (طلب المستخدم توحيد الفصحى في كل الشاشات).
+    مبنقولش سبب إلا لما
     نكون عارفينه فعلًا: سبب فشل التشغيلة بيتسجل وقت الفشل، وفي حالة «مفيش
     تشغيل» بنقول الحقيقة ومكان المتابعة بس، لأن السبب في cron-job.org أو GitHub
     والتطبيق مش شايفه.
@@ -217,11 +217,11 @@ def general_items(
             else ("", "تليجرام: تم إرسال تنبيه بأحدث تغيير في العائد")
         )
     elif telegram_state == "pending":
-        items.append(("a", "تليجرام: فيه تغيير في العائد لسه ماتبعتش تنبيهه"))
+        items.append(("a", "تليجرام: هناك تغيير في العائد لم يُرسل تنبيهه بعد"))
     elif telegram_state == "off":
         items.append(("g", "تليجرام: التنبيهات معطلة من الإعدادات"))
     elif telegram_state == "unconfigured":
-        items.append(("a", "تليجرام: مش مضبوط (التوكن أو Chat ID ناقص)"))
+        items.append(("a", "تليجرام: غير مهيأ (رمز البوت أو معرّف المحادثة مفقود)"))
 
     items.append(
         (
@@ -234,7 +234,7 @@ def general_items(
     if db_state == "bad":
         items.append(("r", "قاعدة البيانات: غير متصلة"))
     elif db_state == "fallback":
-        items.append(("a", "قاعدة البيانات: SQLite (احتياطي)"))
+        items.append(("a", "قاعدة البيانات: SQLite (احتياطية)"))
     elif db_state == "ok":
         items.append(("", f"قاعدة البيانات: {db_name} متصلة"))
 
@@ -253,7 +253,8 @@ def general_items(
         items.append(
             (
                 "a",
-                f"البيانات آخر تحديث لها {stale_date} (منذ {stale_days} يوم) - تحتاج تحديثًا شاملًا",
+                f"آخر تحديث للبيانات: {isolate_ltr(stale_date)} "
+                f"(منذ {counted(stale_days, 'day')}) - تحتاج إلى تحديث شامل",
             )
         )
     return items
@@ -285,13 +286,13 @@ def portfolio_items(
         else:
             value = MASK
         if days_left < 0:
-            when = f"متأخر {-days_left} يوم"
+            when = "متأخر " + counted(-days_left, "day")
         elif days_left == 0:
-            when = "يستحق النهارده"
+            when = "يستحق اليوم"
         elif days_left == 1:
-            when = "يستحق بكرة"
+            when = "يستحق غدًا"
         else:
-            when = f"يستحق بعد {days_left} يوم"
+            when = "يستحق بعد " + counted(days_left, "day")
         items.append(
             (
                 _dot_class(days_left),

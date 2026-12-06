@@ -29,8 +29,8 @@ def test_new_data_says_a_new_auction_was_fetched():
         {"status": "success", "kind": "full", "result": "new_data"}
     )
     assert level == "success"
-    assert "عطاء جديد" in text and "اتجلب" in text
-    assert "مفيش عطاء جديد" not in text
+    assert "عطاء جديد" in text and "تم جلب" in text
+    assert "لا يوجد عطاء جديد" not in text
 
 
 def test_no_new_data_does_not_claim_new_data_was_fetched():
@@ -41,8 +41,8 @@ def test_no_new_data_does_not_claim_new_data_was_fetched():
     )
     assert level == "success"
     # النص اللي كان بيكذب: "تم جلب أحدث البيانات"
-    assert "تم جلب" not in text and "اتجلب" not in text
-    assert "مفيش عطاء جديد" in text
+    assert "تم جلب عطاء" not in text
+    assert "لا يوجد عطاء جديد" in text
     assert "الأحدث" in text  # آخر عطاء في القاعدة هو الأحدث
 
 
@@ -79,7 +79,7 @@ def test_failed_result_keeps_the_error_path():
     level, text = home_page._update_result_message(
         {"status": "success", "kind": "full", "result": "failed"}
     )
-    assert level == "error" and "ما اكتملش" in text
+    assert level == "error" and "لم يكتمل التحديث" in text
 
 
 def test_timeout_and_crash_stay_errors():
@@ -93,11 +93,11 @@ def test_timeout_and_crash_stay_errors():
     level, text = home_page._update_result_message(
         {"status": "timeout", "kind": "quick"}
     )
-    assert level == "error" and "ماردتش" in text
+    assert level == "error" and "لم تستجب" in text
     level, text = home_page._update_result_message(
         {"status": "failed", "kind": "quick", "stderr": "boom"}
     )
-    assert level == "error" and "مقدرتش أقرا" in text and "boom" not in text
+    assert level == "error" and "تعذّرت القراءة" in text and "boom" not in text
 
 
 # ---------------- كارت واحد بس لكل تشغيل ----------------
@@ -128,7 +128,7 @@ def test_one_card_per_run_even_when_the_update_started_from_the_admin_panel(
     home_page.render_update_status()
     home_page.render_update_status()  # كارت واحد بس لكل تشغيل، مش واحد لكل رندر
     assert len(toasts) == 1
-    assert "مفيش عطاء جديد" in toasts[0][1]
+    assert "لا يوجد عطاء جديد" in toasts[0][1]
 
 
 def test_admin_panel_no_longer_raises_its_own_result_card():
@@ -136,7 +136,7 @@ def test_admin_panel_no_longer_raises_its_own_result_card():
     assert "notify(" not in block
     assert "تم التحديث بنجاح!" not in block
     # السجل نفسه لسه موجود
-    assert "📄 سجل التحديث" in block and "🔍 التفاصيل" in block
+    assert "سجل التحديث 📄" in block and "التفاصيل 🔍" in block
 
 
 def test_home_page_status_renders_before_the_admin_panel():

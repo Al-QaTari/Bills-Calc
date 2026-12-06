@@ -342,7 +342,7 @@ def test_newer_session_message_says_it_appeared_now():
         detail={"latest_session": "04/12/2026"},
     )
     assert level == "success"
-    assert "عطاء أحدث" in text and "04/12/2026" in text
+    assert "بيانات أحدث" in text and "04/12/2026" in text
     assert "اتجلب" not in text  # مفيش جلب من الموقع في التحديث السريع
 
 
@@ -354,12 +354,12 @@ def test_same_session_message_says_nothing_is_newer():
         detail={"latest_session": "03/12/2026"},
     )
     assert level == "success"
-    assert "مفيش حاجة أحدث" in text and "03/12/2026" in text
+    assert "لا توجد بيانات أحدث" in text and "03/12/2026" in text
 
 
 def test_empty_database_message_is_an_error():
     level, text = _msg(status="success", kind="quick", result="db_empty")
-    assert level == "error" and "مفيهاش" in text
+    assert level == "error" and "لا توجد عطاءات محفوظة" in text
 
 
 def test_quick_failure_message_hides_the_technical_details(caplog):
@@ -367,21 +367,21 @@ def test_quick_failure_message_hides_the_technical_details(caplog):
         level, text = _msg(
             status="failed", kind="quick", stderr="Traceback: psycopg2.OperationalError"
         )
-    assert level == "error" and "مقدرتش أقرا" in text
+    assert level == "error" and "تعذّرت القراءة" in text
     assert "Traceback" not in text and "psycopg2" not in text
     assert "psycopg2" in caplog.text  # التفاصيل في السجل بس
 
 
 def test_quick_timeout_message_is_an_error():
     level, text = _msg(status="timeout", kind="quick")
-    assert level == "error" and "ماردتش" in text
+    assert level == "error" and "لم تستجب" in text
 
 
 def test_full_update_messages_are_unchanged():
     level, text = _msg(status="success", kind="full", result="new_data")
-    assert level == "success" and "اتجلب من موقع البنك المركزي" in text
+    assert level == "success" and "تم جلب عطاء جديد من موقع البنك المركزي" in text
     level, text = _msg(status="success", kind="full", result="no_new_data")
-    assert level == "success" and "مفيش عطاء جديد" in text
+    assert level == "success" and "لا يوجد عطاء جديد" in text
     level, text = _msg(status="timeout", kind="full")
     assert level == "error" and "انتهت مهلة" in text
 

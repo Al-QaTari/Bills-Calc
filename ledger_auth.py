@@ -92,9 +92,7 @@ def require_auth(key: str) -> bool:
     بيجدد مهلة الجلسة مع كل نشاط.
     """
     if not is_configured():
-        st.error(
-            "🔒 دفتر المحفظة مقفول: كلمة المرور (LEDGER_PASSWORD) غير مضبوطة في Secrets."
-        )
+        st.error("دفتر المحفظة مغلق: لم تُضبط كلمة المرور.")
         return False
 
     if is_authenticated():
@@ -103,7 +101,10 @@ def require_auth(key: str) -> bool:
 
     locked_until = float(st.session_state.get(_LOCK_KEY, 0))
     if _globally_locked() or time.time() < locked_until:
-        notify("error", "🔒 محاولات كتير غلط. استنى شوية وجرب تاني.")
+        notify(
+            "error",
+            "محاولات كثيرة خاطئة. انتظر قليلًا ثم أعد المحاولة.",
+        )
         return False
 
     with st.form(f"ledger_login_{key}"):
@@ -123,5 +124,5 @@ def require_auth(key: str) -> bool:
             if attempts >= C.LEDGER_MAX_LOGIN_ATTEMPTS:
                 st.session_state[_LOCK_KEY] = time.time() + 300
                 st.session_state[_ATTEMPTS_KEY] = 0
-            notify("error", "كلمة المرور غلط.")
+            notify("error", "كلمة المرور غير صحيحة.")
     return False

@@ -109,7 +109,7 @@ def months_label(days: int) -> str:
         return "شهر"
     if m == 2:
         return "شهرين"
-    return f"{m} أشهر" if m <= 10 else f"{m} شهر"
+    return f"{m} أشهر" if m <= 10 else f"{m} شهرًا"
 
 
 SUNDAY_NOMINALS = (91, 273)

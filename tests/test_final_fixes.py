@@ -154,7 +154,7 @@ def test_home_update_data_async_uses_runner(monkeypatch):
         (
             {"status": "success", "kind": "full", "result": "no_new_data"},
             "success",
-            "مفيش عطاء جديد",
+            "لا يوجد عطاء جديد",
         ),
         (
             {
@@ -164,7 +164,7 @@ def test_home_update_data_async_uses_runner(monkeypatch):
                 "detail": {"latest_session": "04/12/2026"},
             },
             "success",
-            "عطاء أحدث",
+            "بيانات أحدث",
         ),
         (
             {
@@ -174,12 +174,24 @@ def test_home_update_data_async_uses_runner(monkeypatch):
                 "detail": {"latest_session": "03/12/2026"},
             },
             "success",
-            "مفيش حاجة أحدث",
+            "لا توجد بيانات أحدث",
         ),
         ({"status": "timeout", "kind": "full"}, "error", "انتهت مهلة"),
-        ({"status": "failed", "kind": "full", "stderr": "x1"}, "error", "فشل التحديث"),
-        ({"status": "failed", "kind": "full", "stderr": ""}, "error", "فشل التحديث"),
-        ({"status": "failed", "kind": "quick", "stderr": "x1"}, "error", "مقدرتش أقرا"),
+        (
+            {"status": "failed", "kind": "full", "stderr": "x1"},
+            "error",
+            "لم يكتمل التحديث",
+        ),
+        (
+            {"status": "failed", "kind": "full", "stderr": ""},
+            "error",
+            "لم يكتمل التحديث",
+        ),
+        (
+            {"status": "failed", "kind": "quick", "stderr": "x1"},
+            "error",
+            "تعذّرت القراءة",
+        ),
     ],
 )
 def test_update_result_messages(state, level, needle):
@@ -464,8 +476,8 @@ def test_telegram_test_workflow_is_manual_minimal_and_does_not_echo_secrets():
 def test_telegram_send_test_button_is_small_and_centered():
     src = _read("secret_admin_panel.py")
     assert 'st.container(horizontal_alignment="center")' in src
-    assert 'st.button("📨 إرسال", width="content")' in src
-    assert 'help="' not in src.split("📨 إرسال")[1][:120]  # tooltip بيبوّظ الـ CSS
+    assert 'st.button("إرسال 📨", width="content")' in src
+    assert 'help="' not in src.split("إرسال 📨")[1][:120]  # tooltip بيبوّظ الـ CSS
 
 
 # ---------- من غير انتظار عند كلمة المرور الغلط ----------

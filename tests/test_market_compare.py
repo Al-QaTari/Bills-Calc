@@ -55,7 +55,7 @@ def test_gap_over_21_days_is_none():
     s = mc.prepare_sessions(_df())
     assert mc.compare_bill(s, 182, 28.0, date(2026, 12, 7))["status"] == "none"
     assert mc.compare_bill(s, 182, 28.0, date(2026, 12, 6))["status"] != "none"
-    assert mc.bill_line({"status": "none"}) == "مفيش عطاء مقارن"
+    assert mc.bill_line({"status": "none"}) == "لا يوجد عطاء مقارن"
 
 
 def test_no_prior_auction_or_tenor_is_none():

@@ -36,6 +36,7 @@ from sqlalchemy import (
 )
 
 import constants as C
+from utils import counted, format_date
 
 logger = logging.getLogger(__name__)
 
@@ -637,10 +638,10 @@ STATUS_SOLD = "sold"
 
 STATUS_LABELS = {
     STATUS_OPEN: "مفتوح",
-    STATUS_NEAR: "قرب يستحق",
-    STATUS_OVERDUE: "استحق ولسه من غير أرقام كشف",
-    STATUS_SETTLED: "نزلت فلوسه (من الكشف)",
-    STATUS_SOLD: "اتباع (تقدير)",
+    STATUS_NEAR: "يقترب من الاستحقاق",
+    STATUS_OVERDUE: "استحق دون تسجيل أرقام كشف",
+    STATUS_SETTLED: "تم إيداع قيمته (من كشف الحساب)",
+    STATUS_SOLD: "تم بيعه (تقدير)",
 }
 
 
@@ -779,12 +780,16 @@ def due_alerts(rows: List[Dict[str, Any]], today: date) -> List[Dict[str, Any]]:
 def alert_text(a: Dict[str, Any]) -> str:
     d = a["days_left"]
     no = a["no"] if "no" in a else a["id"]
+    when = format_date(a["maturity_date"])
     if d < 0:
-        head = f"أذن #{no} استحق من {-d} يوم ({a['maturity_date'].isoformat()}) وأرقام الكشف لسه مش مسجلة"
+        head = (
+            f"الإذن #{no} استحق منذ {counted(-d, 'day')} ({when}) "
+            "وأرقام كشفه لم تُسجَّل بعد"
+        )
     elif d == 0:
-        head = f"حان الآن موعد استحقاق أذن #{no} ({a['maturity_date'].isoformat()})"
+        head = f"حان الآن موعد استحقاق الإذن #{no} ({when})"
     else:
-        head = f"أذن #{no} بيستحق بكرة ({a['maturity_date'].isoformat()})"
+        head = f"الإذن #{no} يستحق غدًا ({when})"
     return (
         f"⏰ {head}\n"
         f"القيمة الاسمية: {a['face_value']:,.2f} جنيه\n"
@@ -814,10 +819,10 @@ def countdown_text(remaining_ms: int) -> str:
     d, rem = divmod(minutes, 1440)
     h, m = divmod(rem, 60)
     if neg:
-        return f"عدّى بـ {d} يوم {h} س" if d else f"عدّى بـ {h} س {m} د"
+        return f"تأخّر {d} يومًا {h} س" if d else f"تأخّر {h} س {m} د"
     if d:
-        return f"فاضل {d} يوم {h} س {m} د"
-    return f"فاضل {h} س {m} د" if h else f"فاضل {m} د"
+        return f"متبقٍ {d} يومًا {h} س {m} د"
+    return f"متبقٍ {h} س {m} د" if h else f"متبقٍ {m} د"
 
 
 def countdown_html(maturity: date, now_ms: int) -> str:
