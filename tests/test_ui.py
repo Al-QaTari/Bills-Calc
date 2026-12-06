@@ -52,10 +52,14 @@ async def test_data_center_buttons_exist(browser_page):
     await browser_page.goto(STREAMLIT_APP_URL, timeout=30000)
 
     # تعريف المحددات للحالات الفعلية للزر بناءً على كود home_page.py
+    # الاسم المتاح بقى "تحديث سريع ⚡" و"تشغيل التحديث الشامل 🚀" (الأيقونة في آخر النص)،
+    # فبنطابق كلام الزر نفسه من غير الأيقونة عشان الاختبار ما يقعش لو الأيقونة اتحركت.
     # الحالة 1: الزر قابل للضغط
-    update_button_enabled = browser_page.get_by_role("button", name="⚡ تحديث سريع")
+    update_button_enabled = browser_page.get_by_role("button", name="تحديث سريع")
     # الحالة 2: الزر الشامل
-    update_button_force = browser_page.get_by_role("button", name="🚀 تحديث شامل")
+    update_button_force = browser_page.get_by_role(
+        "button", name="تشغيل التحديث الشامل"
+    )
 
     # التحقق من ظهور أي من الأزرار
     await expect(update_button_enabled.or_(update_button_force).first).to_be_visible(

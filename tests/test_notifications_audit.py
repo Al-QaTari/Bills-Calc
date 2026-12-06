@@ -1,8 +1,14 @@
 """Audit: every Telegram path with a mocked network. Dummy data only, no real secrets."""
 
 import importlib.util
+import json
 import logging
 import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import textwrap
 from datetime import date, timedelta
 from unittest import mock
 
@@ -490,3 +496,95 @@ def test_panel_test_message_explains_telegram_error_without_token():
     assert ok is False and TOKEN not in why
     obj.telegram_chat_id = None
     assert obj._send_test_message()[0] is False
+
+
+# ---------------------------------------------------------------------------
+# بيئة تشغيل ledger_alerts.yml الحقيقية: sparse checkout لأربع ملفات بس،
+# ومفيش pandas ولا streamlit في الـ pip. أي استيراد من utils بيكسر التشغيلة.
+# ---------------------------------------------------------------------------
+def test_ledger_imports_in_the_alerts_workflow_environment(tmp_path):
+    """
+    يعيد بيئة ledger_alerts.yml: مجلد فيه ملفات الـ sparse checkout بس،
+    وpandas/streamlit متبلوكين. لازم `import ledger` ينجح والنصوص تطلع زي ما هي.
+    """
+    root = pathlib.Path(__file__).resolve().parent.parent
+    sparse = tmp_path / "sparse"
+    (sparse / "scripts").mkdir(parents=True)
+    for name in ("ledger.py", "constants.py", "timeutil.py"):
+        shutil.copy(root / name, sparse / name)
+    shutil.copy(
+        root / "scripts" / "ledger_maturity_alert.py",
+        sparse / "scripts" / "ledger_maturity_alert.py",
+    )
+    # أي محاولة لاستيراد pandas أو streamlit تفشل زي ما بتحصل في الـ workflow
+    blocked = tmp_path / "blocked"
+    blocked.mkdir()
+    for mod in ("pandas", "streamlit"):
+        (blocked / f"{mod}.py").write_text(
+            f"raise ImportError('{mod} is not installed in this environment')\n",
+            encoding="utf-8",
+        )
+
+    code = textwrap.dedent("""
+        import json
+        import sys
+        from datetime import date
+
+        import ledger
+
+        today = date(2026, 12, 10)
+        base = {"face_value": 250000.0, "expected_tax": 2933.59,
+                "expected_net": 11734.36}
+        out = {
+            "tomorrow": ledger.alert_text(
+                dict(base, id=1, no=1, days_left=1,
+                     maturity_date=date(2026, 12, 11))
+            ),
+            "today": ledger.alert_text(
+                dict(base, id=2, no=2, days_left=0,
+                     maturity_date=date(2026, 12, 10))
+            ),
+            "overdue": ledger.alert_text(
+                dict(base, id=3, no=3, days_left=-3,
+                     maturity_date=date(2026, 12, 7))
+            ),
+            "countdown": [ledger.countdown_text(0), ledger.countdown_text(-90000000)],
+            "statuses": [ledger.STATUS_LABELS[k] for k in sorted(ledger.STATUS_LABELS)],
+            "blocked": [m for m in ("pandas", "streamlit") if m in sys.modules],
+        }
+        print(json.dumps(out, ensure_ascii=False))
+        """)
+
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join([str(sparse), str(blocked)])
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    env.pop("POSTGRES_URI", None)
+    res = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=sparse,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert res.returncode == 0, res.stderr
+    out = json.loads(res.stdout.strip().splitlines()[-1])
+
+    # مفيش pandas ولا streamlit اتحمّلوا
+    assert out["blocked"] == []
+    assert out["tomorrow"] == (
+        "⏰ الإذن #1 يستحق غدًا (11/12/2026)\n"
+        "القيمة الاسمية: 250,000.00 جنيه\n"
+        "الضريبة المتوقعة (تقدير): 2,933.59 جنيه\n"
+        "الصافي المتوقع (تقدير): 11,734.36 جنيه"
+    )
+    assert out["today"].startswith("⏰ حان الآن موعد استحقاق الإذن #2 (10/12/2026)")
+    assert out["overdue"].startswith("⏰ الإذن #3 استحق منذ 3 أيام (07/12/2026)")
+    assert out["countdown"][1] == "تأخّر 1 يومًا 1 س"
+    assert out["statuses"] == [
+        "يقترب من الاستحقاق",
+        "مفتوح",
+        "استحق دون تسجيل أرقام كشف",
+        "تم إيداع قيمته (من كشف الحساب)",
+        "تم بيعه (تقدير)",
+    ]

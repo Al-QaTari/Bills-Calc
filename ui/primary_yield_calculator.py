@@ -12,6 +12,7 @@ from treasury_core.calculations import calculate_primary_yield
 from treasury_core.models import PrimaryYieldResult
 from ui.portfolio import remember_calculation, render_save_to_ledger
 from utils import (
+    counted,
     format_currency,
     notify,
     prepare_arabic_text,
@@ -95,7 +96,7 @@ def render_primary_yield_calculator():
                 label_visibility="collapsed",
                 options=tenor_options,
                 index=0,
-                format_func=lambda x: f"{x} يوم",
+                format_func=lambda x: counted(x, "day"),
             )
             _prev_tenor = st.session_state.get("tenor")
             if _prev_tenor is None:

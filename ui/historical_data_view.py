@@ -50,7 +50,8 @@ def render_historical_data_view():
     min_date = df[C.DATE_COLUMN_NAME].min().date()
     max_date = df[C.DATE_COLUMN_NAME].max().date()
 
-    color_map = {"364 يوم": "#FFD700"}  # لون مميز لأجل السنة
+    # المفتاح لازم يطابق نص المحور/الأسطورة نفسه (counted)، وإلا اللون يضيع بصمت
+    color_map = {counted(364, "day"): "#FFD700"}  # لون مميز لأجل السنة
 
     with st.expander(prepare_arabic_text("خيارات العرض والتصفية ⚙️"), expanded=True):
         # عكس ترتيب الأعمدة لتناسب الواجهة العربية

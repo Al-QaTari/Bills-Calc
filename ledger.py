@@ -36,9 +36,37 @@ from sqlalchemy import (
 )
 
 import constants as C
-from utils import counted, format_date
 
 logger = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# تنسيق نصوص محلي (بدون utils)
+# الملف ده بيتشغّل كمان في workflow خفيف (ledger_alerts.yml) بـ sparse checkout
+# ومن غير pandas ولا streamlit، فأي استيراد من utils بيكسر التشغيلة قبل ما توصل
+# لقاعدة البيانات أصلًا. الدوال دي نفس مخرجات utils.counted/format_date بالظبط،
+# و test_ledger_alerts_workflow_env بيتأكد إن النص واحد.
+# ---------------------------------------------------------------------------
+def _counted_days(number: int) -> str:
+    """«3 أيام»، «11 يومًا»، «يومين» — نفس صيغة utils.counted(number, "day")."""
+    n = abs(int(number))
+    if n == 0:
+        return "0"
+    if n == 1:
+        return "1 يوم"
+    if n == 2:
+        return "يومين"
+    return f"{n:,} " + ("أيام" if 3 <= n % 100 <= 10 else "يومًا")
+
+
+def _format_date(value) -> str:
+    """تاريخ بصيغة يوم/شهر/سنة — نفس صيغة utils.format_date."""
+    if value is None:
+        return ""
+    try:
+        return f"{value:%d/%m/%Y}"
+    except (TypeError, ValueError):
+        return str(value)
 
 
 class LedgerUnavailable(RuntimeError):
@@ -780,10 +808,10 @@ def due_alerts(rows: List[Dict[str, Any]], today: date) -> List[Dict[str, Any]]:
 def alert_text(a: Dict[str, Any]) -> str:
     d = a["days_left"]
     no = a["no"] if "no" in a else a["id"]
-    when = format_date(a["maturity_date"])
+    when = _format_date(a["maturity_date"])
     if d < 0:
         head = (
-            f"الإذن #{no} استحق منذ {counted(-d, 'day')} ({when}) "
+            f"الإذن #{no} استحق منذ {_counted_days(-d)} ({when}) "
             "وأرقام كشفه لم تُسجَّل بعد"
         )
     elif d == 0:
