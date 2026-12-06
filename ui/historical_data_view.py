@@ -11,7 +11,16 @@ import ledger
 import market_compare as mc
 from state_manager import StateManager
 from tenors import normalize_tenor_column
-from utils import prepare_arabic_text, style_table_text
+from utils import counted, prepare_arabic_text, style_table_text
+
+# نص العرض بس. القيم نفسها ثابتة عشان مقارنات الفلترة وحالة الجلسة ما تتأثرش.
+_DATE_FILTER_LABELS = {
+    "فترة محددة": "فترة محددة",
+    "آخر 30 يوم": "آخر 30 يومًا",
+    "آخر 90 يوم": "آخر 90 يومًا",
+    "آخر سنة": "آخر سنة",
+    "كل البيانات": "كل البيانات",
+}
 
 
 def render_historical_data_view():
@@ -21,7 +30,7 @@ def render_historical_data_view():
         st.error(prepare_arabic_text("⚠️ لا توجد بيانات تاريخية متاحة."))
         st.info(
             prepare_arabic_text(
-                "💡 يمكنك تحديث البيانات من الصفحة الرئيسية للحصول على بيانات تاريخية."
+                "يمكنك جلب البيانات من «التحديث الشامل» في لوحة الإدارة."
             )
         )
         return
@@ -43,7 +52,7 @@ def render_historical_data_view():
 
     color_map = {"364 يوم": "#FFD700"}  # لون مميز لأجل السنة
 
-    with st.expander(prepare_arabic_text("⚙️ خيارات العرض والتصفية"), expanded=True):
+    with st.expander(prepare_arabic_text("خيارات العرض والتصفية ⚙️"), expanded=True):
         # عكس ترتيب الأعمدة لتناسب الواجهة العربية
         col1, col2 = st.columns([2, 3])
 
@@ -56,7 +65,7 @@ def render_historical_data_view():
                 prepare_arabic_text("آجال الأذون (أيام)"),
                 options=all_tenors,
                 default=all_tenors,
-                format_func=lambda x: f"{x} يوم",
+                format_func=lambda x: counted(x, "day"),
             )
 
             date_filter_type = st.radio(
@@ -65,6 +74,7 @@ def render_historical_data_view():
                 horizontal=True,
                 index=2,
                 key="date_filter_type",
+                format_func=lambda v: _DATE_FILTER_LABELS[v],
             )
 
             if date_filter_type == "فترة محددة":
@@ -116,7 +126,11 @@ def render_historical_data_view():
     )
 
     # إضافة عمود tenor_label للبيانات المصفاة
-    filtered_df["tenor_label"] = filtered_df[C.TENOR_COLUMN_NAME].astype(str) + " يوم"
+    filtered_df["tenor_label"] = [
+        counted(t, "day") for t in filtered_df[C.TENOR_COLUMN_NAME]
+    ]
+    # ترتيب الآجال تصاعديًا عشان الأسطورة وترتيب الخطوط يطلعوا مرتبين
+    filtered_df = filtered_df.sort_values([C.TENOR_COLUMN_NAME, C.DATE_COLUMN_NAME])
 
     if chart_type == "خط متصل":
         fig = px.line(
@@ -133,6 +147,10 @@ def render_historical_data_view():
             yaxis_title="معدل العائد (%)",
             hovermode="x unified",
         )
+        # تواريخ المحور أفقي بصيغة يوم/شهر (بدل أسماء الشهور الإنجليزية)
+        fig.update_xaxes(tickformat="%d/%m")
+        # عنوان المحور الرأسي يبعد عن أرقام التدريج بدل ما يتراكب عليها
+        fig.update_yaxes(title_standoff=14)
         # توحيد سمك ونوع الخط
         fig.update_traces(line=dict(width=3, dash="solid"))
     elif chart_type == "نقاط":
@@ -150,6 +168,8 @@ def render_historical_data_view():
             yaxis_title="معدل العائد (%)",
             hovermode="x unified",
         )
+        fig.update_xaxes(tickformat="%d/%m")
+        fig.update_yaxes(title_standoff=14)
     elif chart_type == "مخطط شريطي":
         bar_df = (
             filtered_df.groupby(["tenor_label"])[C.YIELD_COLUMN_NAME]
@@ -228,7 +248,7 @@ def _my_open_bills():
 
 def render_market_insights(df: pd.DataFrame, filtered_df: pd.DataFrame) -> None:
     """منحنى العائد والتحليل الإحصائي بلغة بسيطة، مقفولين لحد ما تفتحهم."""
-    with st.expander("📊 افهم السوق ببساطة (منحنى العائد وإحصائيات)", expanded=False):
+    with st.expander("افهم السوق ببساطة (منحنى العائد وإحصائيات) 📊", expanded=False):
         sessions = mc.prepare_sessions(df)
         f_sessions = mc.prepare_sessions(filtered_df)
         latest = mc.latest_by_tenor(sessions)
@@ -238,11 +258,13 @@ def render_market_insights(df: pd.DataFrame, filtered_df: pd.DataFrame) -> None:
             unsafe_allow_html=True,
         )
         _takeaway(mc.curve_takeaway(latest))
-        st.caption("كل عمود هو آخر عطاء نزل لأجل معين. كل ما العمود أعلى، العائد أعلى.")
+        st.caption(
+            "كل عمود يمثل آخر عطاء سُجّل لأجل معين. وكلما ارتفع العمود، ارتفع العائد."
+        )
         if not latest.empty:
             fig = go.Figure(
                 go.Bar(
-                    x=[f"{int(t)} يوم" for t in latest["tenor"]],
+                    x=[counted(int(t), "day") for t in latest["tenor"]],
                     y=latest["yield"],
                     text=[f"{y:.2f}%" for y in latest["yield"]],
                     textposition="outside",
@@ -256,7 +278,7 @@ def render_market_insights(df: pd.DataFrame, filtered_df: pd.DataFrame) -> None:
                 for r in bills:
                     pts.append(
                         (
-                            f"{int(mc.normalize_tenor(r['tenor_days']))} يوم",
+                            counted(int(mc.normalize_tenor(r["tenor_days"])), "day"),
                             float(r["yield_rate"]),
                             f"أذنك #{ledger.display_no(r)}",
                         )
@@ -272,12 +294,10 @@ def render_market_insights(df: pd.DataFrame, filtered_df: pd.DataFrame) -> None:
                     )
                 )
                 st.caption(
-                    "💎 الماسة الذهبية هي عائد أذونك المفتوحة، تقارنها بالأعمدة."
+                    "الماسة الذهبية تمثل عائد أذونك المفتوحة، وتُقارن بالأعمدة 💎"
                 )
             elif bills is None:
-                st.caption(
-                    "لو دخلت على «محفظتي» بكلمة المرور، هتظهر هنا أذونك على الرسم."
-                )
+                st.caption("إذا دخلت إلى «محفظتي» بكلمة المرور، ستظهر أذونك على الرسم.")
             fig.update_yaxes(title_text="العائد (%)", rangemode="tozero")
             # نفس إطار الكروت زي رسم تطور العائد (من غير تغيير في مقاس الرسم)
             with st.container(key="market_bar_card"):
@@ -289,7 +309,7 @@ def render_market_insights(df: pd.DataFrame, filtered_df: pd.DataFrame) -> None:
 
         st.markdown("<hr class='content-divider-hr'>", unsafe_allow_html=True)
         st.markdown(
-            "<div class='section-title' style='text-align:center'><h3 style='text-align:center'>العائد خلال الفترة اللي اخترتها</h3></div>",
+            "<div class='section-title' style='text-align:center'><h3 style='text-align:center'>العائد خلال الفترة المختارة</h3></div>",
             unsafe_allow_html=True,
         )
         stats = mc.period_stats(f_sessions)
@@ -297,7 +317,7 @@ def render_market_insights(df: pd.DataFrame, filtered_df: pd.DataFrame) -> None:
         if not stats.empty:
             table = pd.DataFrame(
                 {
-                    "الأجل": [f"{t} يوم" for t in stats["tenor"]],
+                    "الأجل": [counted(int(t), "day") for t in stats["tenor"]],
                     "المتوسط %": stats["avg"],
                     "الأقل %": stats["min"],
                     "الأعلى %": stats["max"],
@@ -305,7 +325,12 @@ def render_market_insights(df: pd.DataFrame, filtered_df: pd.DataFrame) -> None:
                 }
             )
             cfg = {
-                c: st.column_config.Column(alignment="center") for c in table.columns
+                c: (
+                    st.column_config.NumberColumn(format="%,.2f", alignment="center")
+                    if pd.api.types.is_float_dtype(table[c])
+                    else st.column_config.Column(alignment="center")
+                )
+                for c in table.columns
             }
             st.dataframe(
                 style_table_text(table),
@@ -314,6 +339,6 @@ def render_market_insights(df: pd.DataFrame, filtered_df: pd.DataFrame) -> None:
                 column_config=cfg,
             )
             st.caption(
-                "المتوسط هو العائد المعتاد في الفترة، والأقل والأعلى هما أضيق وأوسع عائد "
-                "نزل فيها، وآخر عائد هو أحدث عطاء."
+                "المتوسط هو العائد المعتاد في الفترة، والأقل والأعلى هما أدنى وأعلى "
+                "عائد سُجّل فيها، وآخر عائد هو أحدث عطاء."
             )

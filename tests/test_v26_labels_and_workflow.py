@@ -26,7 +26,7 @@ def test_market_line_warns_when_the_issue_week_session_is_missing():
     cmp_ = mc.compare_bill(s, 91, 23.99, date(2026, 8, 25))
     line = mc.bill_line(cmp_)
     assert cmp_["gap_days"] == 9
-    assert "⚠️" in line and "9 يوم" in line and "تقدير" in line
+    assert "⚠️" in line and "9 أيام" in line and "تقدير" in line
 
 
 def test_market_line_has_no_warning_for_a_normal_gap():

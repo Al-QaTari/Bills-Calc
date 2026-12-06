@@ -5,6 +5,7 @@ This module provides the user interface to analyze the secondary market sale
 of treasury bills, calculating potential profits or losses based on various inputs.
 """
 
+import logging
 from datetime import datetime, timedelta
 
 import pytz
@@ -18,11 +19,14 @@ from treasury_core.calculations import analyze_secondary_sale
 from treasury_core.models import SecondarySaleResult
 from ui.portfolio import render_sale_to_ledger
 from utils import (
+    counted,
     format_currency,
     notify,
     prepare_arabic_text,
     validate_face_value,
 )
+
+logger = logging.getLogger(__name__)
 
 # Initialize a repository to persist secondary sale results in the session state
 secondary_results_repo = Repository[SecondarySaleResult]("secondary_sale")
@@ -90,7 +94,7 @@ def display_secondary_results(result: SecondarySaleResult):
         )
 
     st.info(
-        "ملاحظة: صافي الربح/الخسارة هو الفرق النهائي بعد احتساب الضريبة وجميع العوامل."
+        "ملاحظة: صافي الربح/الخسارة هو الفرق بعد احتساب الضريبة فقط، ولا يشمل رسوم البنك."
     )
 
 
@@ -110,14 +114,14 @@ def render_secondary_sale_calculator():
                 min_value=0.0,
                 value=25000.0,
                 step=C.T_BILL_AMOUNT_STEP,
-                format="%.1f",
+                format="%.0f",
                 key="sec_face_value",
             )
         with row1_col3:
             original_tenor = st.selectbox(
                 prepare_arabic_text("أجل الإذن الأصلي"),
                 active_tenors(hist_df, C.TENORS),
-                format_func=lambda x: f"{x} يوم",
+                format_func=lambda x: counted(x, "day"),
                 key="sec_tenor",
             )
 
@@ -194,15 +198,15 @@ def render_secondary_sale_calculator():
         <div class="date-cards-container">
             <div class="date-card">
                 <div class="date-title">تاريخ الشراء</div>
-                <div class="date-value">{purchase_date.strftime('%d-%m-%Y')}</div>
+                <div class="date-value">{purchase_date.strftime('%d/%m/%Y')}</div>
             </div>
             <div class="date-card">
                 <div class="date-title">تاريخ البيع (اليوم)</div>
-                <div class="date-value">{sale_date.strftime('%d-%m-%Y')}</div>
+                <div class="date-value">{sale_date.strftime('%d/%m/%Y')}</div>
             </div>
             <div class="date-card">
                 <div class="date-title">تاريخ الاستحقاق</div>
-                <div class="date-value">{maturity_date.strftime('%d-%m-%Y')}</div>
+                <div class="date-value">{maturity_date.strftime('%d/%m/%Y')}</div>
             </div>
         </div>
         """,
@@ -214,7 +218,7 @@ def render_secondary_sale_calculator():
         notify("error", prepare_arabic_text(face_value_error))
 
     calculate_button = st.button(
-        "💸 تحليل البيع الثانوي",
+        "تحليل البيع الثانوي 💸",
         type="primary",
         width="stretch",
         disabled=bool(face_value_error),
@@ -240,7 +244,11 @@ def render_secondary_sale_calculator():
             result_to_display = result
 
         except Exception as e:
-            notify("error", f"خطأ في التحليل: {e}")
+            logger.error("secondary sale analysis failed: %s", type(e).__name__)
+            notify(
+                "error",
+                "تعذّر إتمام التحليل. تحقّق من المدخلات وحاول مرة أخرى.",
+            )
 
     elif not face_value_error:
         # On first load or rerun, try to get the last saved result
@@ -251,7 +259,7 @@ def render_secondary_sale_calculator():
         render_sale_to_ledger(secondary_results_repo.get("inputs"), result_to_display)
 
     # --- قسم شرح المعادلات (قابل للطي) ---
-    with st.expander("🔍 شرح المعادلات والمصطلحات"):
+    with st.expander("شرح المعادلات والمصطلحات 🔍"):
         st.markdown("<h4>كيف يتم حساب البيع الثانوي؟</h4>", unsafe_allow_html=True)
         st.markdown(
             "🧮 **سعر الشراء الأصلي** = القيمة الاسمية ÷ [1 + (معدل العائد الأصلي × الأجل الأصلي ÷ 365)]"

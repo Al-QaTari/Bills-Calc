@@ -18,6 +18,88 @@ import constants as C
 logger = logging.getLogger(__name__)
 
 
+# =============================================================================
+# تنسيق عربي موحّد: العدد والمعدود، والتاريخ، والأرقام
+# دوال نقيّة: مفيش قراءة من أي مكان ومفيش Streamlit جواها، فاستخدامها في أي شاشة
+# آمن وسريع (حسابات نصية بس، من غير أي I/O).
+# =============================================================================
+_AR_COUNTED = {
+    "day": ("يوم", "يومين", "أيام", "يومًا"),
+    "month": ("شهر", "شهرين", "أشهر", "شهرًا"),
+    "year": ("سنة", "سنتين", "سنوات", "سنة"),
+    "hour": ("ساعة", "ساعتين", "ساعات", "ساعة"),
+    "minute": ("دقيقة", "دقيقتين", "دقائق", "دقيقة"),
+    "bill": ("إذن", "إذنين", "أذون", "إذنًا"),
+    "attempt": ("محاولة", "محاولتين", "محاولات", "محاولة"),
+    "alert": ("تنبيه", "تنبيهين", "تنبيهات", "تنبيهًا"),
+}
+
+
+def counted(
+    number, unit: str, with_number: bool = True, zero: Optional[str] = None
+) -> str:
+    """العدد والمعدود بالفصحى: «3 أيام»، «182 يومًا»، «أذون».
+
+    القاعدة: 1 و2 على صيغتهما، و3–10 جمع، و11 فأكثر مفرد منصوب.
+    عند الصفر: «0» زي ما هو (خانة جدول أو رقم)، إلا لو اتمرر نص بديل في `zero`
+    زي «لم يُسجَّل أي إذن» في جملة كاملة.
+    """
+    n = abs(int(number))
+    one, two, few, many = _AR_COUNTED[unit]
+    if n == 0:
+        return zero if zero is not None else "0"
+    if n == 1:
+        return one if not with_number else f"1 {one}"
+    if n == 2:
+        return two
+    word = few if 3 <= n % 100 <= 10 else many
+    return f"{n:,} {word}" if with_number else word
+
+
+def isolate_ltr(text: str) -> str:
+    """عزل نص لاتيني أو أرقام (LRI…PDI) جوه جملة عربية عشان ترتيبه ما ينعكسش."""
+    return f"\u2066{text}\u2069"
+
+
+def format_date(value) -> str:
+    """تاريخ بصيغة يوم/شهر/سنة (من غير عزل: اللي بيحطه في جملة عربية يعزله بنفسه)."""
+    if value is None:
+        return ""
+    try:
+        return f"{value:%d/%m/%Y}"
+    except (TypeError, ValueError):
+        return str(value)
+
+
+def format_time(value) -> str:
+    """الساعة بصيغة 12 ساعة مع ص/م."""
+    if value is None:
+        return ""
+    hour12 = value.hour % 12 or 12
+    suffix = "ص" if value.hour < 12 else "م"
+    return f"{hour12}:{value:%M} {suffix}"
+
+
+def format_datetime(value) -> str:
+    """تاريخ وساعة: يوم/شهر/سنة ثم الساعة 12 مع ص/م."""
+    if value is None:
+        return ""
+    return f"{format_date(value)} {format_time(value)}"
+
+
+def format_amount(value, decimals: int = 2) -> str:
+    """رقم بفواصل الآلاف وعدد الكسور المطلوب (من غير عملة)."""
+    try:
+        return f"{float(value):,.{decimals}f}"
+    except (TypeError, ValueError):
+        return str(value)
+
+
+def format_percent(value, decimals: int = 2) -> str:
+    """نسبة مئوية بصيغة موحّدة."""
+    return f"{format_amount(value, decimals)}%"
+
+
 def prepare_arabic_text(text: str) -> str:
     """
     Prepare Arabic text for display.
@@ -577,7 +659,12 @@ def validate_face_value(value) -> Optional[str]:
     if amount < minimum:
         return f"أقل قيمة اسمية هي {int(minimum):,} جنيه."
     if amount % step != 0:
-        return f"القيمة الاسمية لازم تكون من مضاعفات {int(step):,} جنيه (مثل 25,000 أو 50,000 أو 75,000)."
+        # الأرقام معزولة LTR: من غير العزل الأقواس بتتقفل في الناحية الغلط في العربي
+        examples = " أو ".join(isolate_ltr(f"{int(step) * k:,}") for k in (1, 2, 3))
+        return (
+            f"يجب أن تكون القيمة الاسمية من مضاعفات {isolate_ltr(f'{int(step):,}')} "
+            f"جنيه (مثل {examples})."
+        )
     return None
 
 
@@ -590,11 +677,11 @@ def _table_cell_text(value):
     if isinstance(value, float):
         if value != value:  # NaN
             return TABLE_EMPTY_TEXT
-        if value.is_integer():
-            return str(int(value))
-        return f"{value:.4f}".rstrip("0").rstrip(".")
+        return f"{value:,.2f}"
     if value is None:
         return TABLE_EMPTY_TEXT
+    if isinstance(value, int) and not isinstance(value, bool):
+        return f"{value:,}"
     return str(value)
 
 

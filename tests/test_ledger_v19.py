@@ -108,7 +108,7 @@ def test_due_alerts_day_before_and_due_day_once_per_bill():
     assert ids(date(2026, 10, 1)) == []
     txt = ledger.alert_text(ledger.due_alerts(rows, date(2026, 11, 27))[0])
     assert "استحق من" in txt and "تقدير" in txt
-    assert "بكرة" in ledger.alert_text(ledger.due_alerts(rows, date(2026, 12, 1))[1])
+    assert "غدًا" in ledger.alert_text(ledger.due_alerts(rows, date(2026, 12, 1))[1])
     assert "حان الآن" in ledger.alert_text(
         ledger.due_alerts(rows, date(2026, 12, 2))[1]
     )

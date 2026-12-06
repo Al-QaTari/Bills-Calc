@@ -14,7 +14,7 @@ from argon2.exceptions import InvalidHashError, VerifyMismatchError
 import update_runner
 from tenors import yield_change_alerts
 from timeutil import cairo_now
-from utils import notify, style_table_text
+from utils import counted, format_datetime, notify, style_table_text
 
 # تهيئة logger
 logging.basicConfig(
@@ -267,7 +267,10 @@ class SecretAdminPanel:
             if submitted:
                 # القفل بيتفحص الأول وبشكل فوري: مفيش sleep ولا انتظار، والرد بيظهر في نفس اللحظة
                 if _admin_login_locked():
-                    notify("error", "🔒 محاولات كتير غلط. استنى شوية وجرب تاني.")
+                    notify(
+                        "error",
+                        "محاولات كثيرة خاطئة. انتظر قليلًا ثم أعد المحاولة.",
+                    )
                 elif self.auth.verify(password):
                     st.session_state.panel_active = True
                     st.session_state.panel_expiry = time.time() + PANEL_TIMEOUT
@@ -284,7 +287,10 @@ class SecretAdminPanel:
                         notify("error", "تم تجاوز الحد الأقصى لمحاولات الدخول")
                         return True
                     remaining = MAX_LOGIN_ATTEMPTS - st.session_state.attempts
-                    notify("error", f"خطأ! {remaining} محاولة متبقية")
+                    notify(
+                        "error",
+                        f"خطأ! تبقّى {counted(remaining, 'attempt')}",
+                    )
         return False
 
     def _panel_still_active(self) -> bool:
@@ -305,7 +311,12 @@ class SecretAdminPanel:
     def _render_tabs(self):
         """عرض تبويبات اللوحة"""
         tab1, tab2, tab3, tab4 = st.tabs(
-            ["⚙️ النظام", "🗃️ قاعدة البيانات", "📱 تليجرام", "⚠️ خطر"]
+            [
+                "النظام ⚙️",
+                "قاعدة البيانات 🗃️",
+                "تليجرام 📱",
+                "منطقة الخطر ⚠️",
+            ]
         )
 
         with tab1:
@@ -333,14 +344,14 @@ class SecretAdminPanel:
         col1, col2 = st.columns(2)
 
         with col1:
-            if st.button("🔍 اختبار قاعدة البيانات", width="stretch"):
+            if st.button("اختبار قاعدة البيانات 🔍", width="stretch"):
                 if self.db_manager.get_latest_data().empty:
                     notify("error", "❌ لا توجد بيانات")
                 else:
                     notify("success", "✅ قاعدة البيانات متاحة")
 
         with col2:
-            if st.button("📱 اختبار تليجرام", width="stretch"):
+            if st.button("اختبار تليجرام 📱", width="stretch"):
                 if not self.telegram_token or not self.telegram_chat_id:
                     notify("error", "❌ إعدادات تليجرام غير مكتملة")
                 else:
@@ -352,28 +363,31 @@ class SecretAdminPanel:
                         if response.ok:
                             notify("success", "✅ اتصال تليجرام نشط")
                         else:
-                            notify("error", f"❌ فشل الاتصال: {response.status_code}")
+                            notify("error", f"فشل الاتصال: {response.status_code}")
                     except requests.exceptions.RequestException as e:
                         logger.error(
                             f"Telegram connection test failed: {type(e).__name__}"
                         )
-                        notify("error", "❌ خطأ في الاتصال")
+                        notify("error", "خطأ في الاتصال")
 
             with st.container(horizontal_alignment="center"):
-                send_clicked = st.button("📨 إرسال", width="content")
+                send_clicked = st.button("إرسال 📨", width="content")
             if send_clicked:
                 ok, detail = self._send_test_message()
                 if ok:
-                    notify("success", "✅ الرسالة اتبعتت. افتح تليجرام وتأكد إنها وصلت")
+                    notify(
+                        "success",
+                        "تم إرسال الرسالة. افتح تليجرام وتأكد من وصولها.",
+                    )
                 else:
-                    notify("error", f"❌ مابعتتش: {detail}")
+                    notify("error", f"لم تُرسل: {detail}")
 
         st.markdown("### 🚀 التحديث الشامل")
 
         state = update_runner.get_state()
         running = state["status"] == "running"
         if st.button(
-            "🚀 تشغيل التحديث",
+            "تشغيل التحديث الشامل 🚀",
             type="primary",
             width="stretch",
             key="admin_update_run",
@@ -387,10 +401,10 @@ class SecretAdminPanel:
         if not running:
             # التحديث السريع مبقاش بيشغّل سكريبت، فمفيش stdout يتعرض — منفتحش سجل فاضي
             if state["status"] == "success" and (state.get("stdout") or "").strip():
-                with st.expander("📄 سجل التحديث"):
+                with st.expander("سجل التحديث 📄"):
                     st.code(state["stdout"], language="log")
             elif state["status"] == "failed":
-                with st.expander("🔍 التفاصيل"):
+                with st.expander("التفاصيل 🔍"):
                     st.code(state["stderr"], language="log")
 
     @st.fragment
@@ -420,12 +434,12 @@ class SecretAdminPanel:
                 st.markdown(f"**الخادم:** {masked}")
 
             if not data.empty:
-                st.markdown("### 📊 البيانات")
+                st.markdown("### البيانات 📊")
                 st.dataframe(style_table_text(data.head(50)), width="stretch")
 
                 csv = data.to_csv(index=False).encode("utf-8")
                 st.download_button(
-                    label="📥 تنزيل CSV",
+                    label="تنزيل CSV 📥",
                     data=csv,
                     file_name="treasury_data.csv",
                     mime="text/csv",
@@ -448,18 +462,18 @@ class SecretAdminPanel:
             st.warning("⚠️ إعدادات تليجرام غير مكتملة")
             with st.expander("دليل الإعداد"):
                 st.markdown(
-                    "1. إنشاء بوت تليجرام من BotFather\n"
-                    "2. أرسل رسالة للبوت الجديد\n"
-                    "3. احصل على chat_id من خلال: "
-                    "`https://api.telegram.org/botYOUR_TOKEN/getUpdates`\n"
-                    "4. أضف المتغيرات في ملف `.env`"
+                    "1. أنشئ بوت تليجرام من BotFather.\n"
+                    "2. أرسل رسالة إلى البوت الجديد.\n"
+                    "3. احصل على معرّف المحادثة (chat_id) من:\n"
+                    "   `https://api.telegram.org/botYOUR_TOKEN/getUpdates`\n"
+                    "4. أضف المتغيرات في ملف `.env`."
                 )
             return
 
         stats = self.alert_manager.get_stats()
         st.markdown(f"**التنبيهات المخزنة:** {stats['total_alerts']}")
 
-        if st.button("🗑️ مسح كاش التنبيهات", width="stretch"):
+        if st.button("مسح ذاكرة التنبيهات المؤقتة 🗑️", width="stretch"):
             if self.alert_manager.clear_cache():
                 # نقرا الكاش من جديد عشان العدّاد تحت يتحدّث من غير rerun للصفحة كلها
                 self.alert_manager = AlertManager()
@@ -470,7 +484,7 @@ class SecretAdminPanel:
         st.info(
             "**الإرسال العادي:** يرسل التنبيهات الجديدة فقط التي لم يتم إرسالها من قبل."
         )
-        if st.button("🔍 فحص وإرسال التنبيهات الجديدة", width="stretch"):
+        if st.button("فحص وإرسال التنبيهات الجديدة 🔍", width="stretch"):
             threshold = float(os.environ.get("ALERTS_THRESHOLD", "0.5"))
             alerts = self.db_manager.check_yield_changes(threshold)
 
@@ -496,7 +510,8 @@ class SecretAdminPanel:
 
             notify(
                 "success",
-                f"تم إرسال {success} من أصل {len(new_alerts)} تنبيه جديد بنجاح.",
+                f"تم إرسال {success} من {len(new_alerts)} "
+                f"{counted(len(new_alerts), 'alert', with_number=False, zero='تنبيهات')} بنجاح.",
             )
 
         st.markdown("---")
@@ -505,7 +520,7 @@ class SecretAdminPanel:
             "⚠️ **إرسال إجباري:** هذا الزر سيتجاهل ذاكرة التخزين المؤقت ويرسل جميع التغييرات المكتشفة حاليًا، حتى لو تم إرسالها من قبل."
         )
         if st.button(
-            "🚀 إرسال إجباري لجميع التنبيهات", type="primary", width="stretch"
+            "إرسال إجباري لجميع التنبيهات 🚀", type="primary", width="stretch"
         ):
             try:
                 # استخدمنا 0.0 كحد أدنى لإرسال كل التغيرات
@@ -521,15 +536,19 @@ class SecretAdminPanel:
                             self.alert_manager.mark_sent(alert)
                             success_count += 1
 
-                    notify("success", f"✅ تم إرسال {success_count} تنبيه بشكل إجباري.")
+                    notify(
+                        "success",
+                        f"تم إرسال {success_count} تنبيهًا إجباريًا.",
+                    )
             except Exception as e:
-                notify("error", f"⚠️ حدث خطأ أثناء الإرسال الإجباري: {e}")
+                logger.error("forced telegram send failed: %s", type(e).__name__)
+                notify("error", "حدث خطأ أثناء الإرسال الإجباري.")
 
     def _generate_alert_message(self, alert: dict) -> str:
         """توليد رسالة تنبيه"""
         emoji = "📈" if alert["direction"] == "زيادة" else "📉"
         return f"""
-        {emoji} *تنبيه تغيير العائد* *الأجل:* {alert['tenor']} يوم
+        {emoji} *تنبيه تغيير العائد* *الأجل:* {counted(alert['tenor'], 'day')}
         *التاريخ الحالي:* {alert['latest_date']}
         *التاريخ السابق:* {alert['previous_date']}
 
@@ -537,7 +556,7 @@ class SecretAdminPanel:
         *العائد السابق:* {alert['previous_yield']:.3f}%
 
         *{alert['direction']}:* {abs(alert['change_percent']):.3f}%
-        🕒 {cairo_now().strftime('%Y-%m-%d %H:%M')}
+        🕒 {format_datetime(cairo_now())}
         """
 
     def _send_telegram(self, message: str) -> bool:
@@ -596,7 +615,7 @@ class SecretAdminPanel:
         st.warning("⚠️ هذا الإجراء لا يمكن التراجع عنه!")
 
         user_input = st.text_input("اكتب 'امسح كل شيء' للتأكيد:", key="confirm").strip()
-        if st.button("🚫 مسح جميع البيانات", disabled=(user_input != "امسح كل شيء")):
+        if st.button("مسح جميع البيانات 🚫", disabled=(user_input != "امسح كل شيء")):
             try:
                 self.db_manager.clear_all_data()
                 notify("success", "تم المسح بنجاح!")

@@ -107,10 +107,10 @@ def test_table_text_is_darkened_only_in_light_mode_and_none_is_a_dash():
     html = light.to_html()
     assert "color: #0f172a" in html
     assert "—" in html and "None" not in html and "nan" not in html
-    assert "1.5" in html and "1.500000" not in html  # نفس عرض الأرقام
+    assert "1.50" in html and "1.500000" not in html  # نفس عرض الأرقام
     dark = _style_in_theme(df, "dark")
     assert isinstance(dark, pd.DataFrame)  # الداكن من غير Styler
-    assert dark.loc[1, "a"] == "—" and dark.loc[0, "a"] == "1.5"
+    assert dark.loc[1, "a"] == "—" and dark.loc[0, "a"] == "1.50"
     assert df.loc[1, "a"] != df.loc[1, "a"]  # الأصل متغيرش (NaN)
 
 

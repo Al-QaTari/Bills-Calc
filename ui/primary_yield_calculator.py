@@ -1,4 +1,6 @@
 # ui/primary_yield_calculator.py
+import logging
+
 import streamlit as st
 
 import constants as C
@@ -18,6 +20,7 @@ from utils import (
 
 # إنشاء خزان للنتائج
 primary_results_repo = Repository[PrimaryYieldResult]("primary_yield")
+logger = logging.getLogger(__name__)
 
 
 def render_primary_yield_calculator():
@@ -39,7 +42,7 @@ def render_primary_yield_calculator():
                 max_value=10000000.0,
                 value=25000.0,
                 step=C.T_BILL_AMOUNT_STEP,
-                format="%.1f",
+                format="%.0f",
             )
         with col2:
             st.markdown(
@@ -115,7 +118,7 @@ def render_primary_yield_calculator():
                 max_value=100.0,
                 value=C.DEFAULT_TAX_RATE_PERCENT,
                 step=0.1,
-                format="%.1f",
+                format="%.0f",
             )
         # بعد صف الأعمدة الأربعة، أضف خيار استخدام أحدث عائد متاح في منتصف الصفحة
         st.markdown(
@@ -134,7 +137,7 @@ def render_primary_yield_calculator():
 
         # زر الحساب وسط الشاشة
         calculate_button = st.button(
-            prepare_arabic_text("💰 احسب العائد"),
+            prepare_arabic_text("احسب العائد 💰"),
             type="primary",
             width="stretch",
             disabled=bool(face_value_error),
@@ -171,7 +174,11 @@ def render_primary_yield_calculator():
                 tax_rate,
             )
         except Exception as e:
-            notify("error", f"خطأ في الحساب: {str(e)}")
+            logger.error("primary yield calculation failed: %s", type(e).__name__)
+            notify(
+                "error",
+                "تعذّر إتمام الحساب. تحقّق من المدخلات وحاول مرة أخرى.",
+            )
     elif not face_value_error and primary_results_repo.exists("latest"):
         # نفس العرض الكامل بعد أي إعادة تشغيل (كان بيختفي كارتين وبيتسحب الصفحة)
         display_primary_results(
@@ -196,7 +203,7 @@ def display_primary_results(
     if face_value is not None:
         total_value = face_value + result.net_return
         st.markdown(
-            f"<div class='metric-card-container-centered'><div class='metric-card gold'><span class='metric-title'>إجمالي القيمة بعد الربح</span><span class='metric-value'>{format_currency(total_value)}</span></div></div>",
+            f"<div class='metric-card-container-centered'><div class='metric-card gold'><span class='metric-title'>القيمة الاسمية + صافي الربح (مرجعي، ليس مبلغًا مستلمًا)</span><span class='metric-value'>{format_currency(total_value)}</span></div></div>",
             unsafe_allow_html=True,
         )
 
@@ -250,7 +257,7 @@ def display_primary_results(
     )
 
     # قسم شرح المعادلات (قابل للطي)
-    with st.expander("🔍 شرح المعادلات والمصطلحات"):
+    with st.expander("شرح المعادلات والمصطلحات 🔍"):
         st.markdown("<h4>كيف يتم حساب العائد الأساسي؟</h4>", unsafe_allow_html=True)
         st.markdown(
             "🧮 **سعر الشراء** = القيمة الاسمية ÷ [1 + (معدل العائد × الأجل ÷ 365)]"
@@ -259,7 +266,7 @@ def display_primary_results(
         st.markdown("💸 **الضريبة المستحقة** = العائد الإجمالي × معدل الضريبة ÷ 100")
         st.markdown("✅ **صافي الربح** = العائد الإجمالي - الضريبة المستحقة")
         st.markdown(
-            "📊 **إجمالي المبلغ عند الاستحقاق** = القيمة الاسمية (الإذن بيدفع قيمته الاسمية عند الاستحقاق، والربح ظاهر في كارت صافي الربح)"
+            "📊 **إجمالي المبلغ عند الاستحقاق** = القيمة الاسمية (يُدفع الإذن بقيمته الاسمية عند الاستحقاق، والربح ظاهر في بطاقة صافي الربح)"
         )
         st.markdown("🎯 **نسبة الربح الحقيقية** = (صافي الربح ÷ سعر الشراء) × 100")
 

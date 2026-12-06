@@ -325,7 +325,7 @@ def test_ledger_day_before_then_due_then_never_again():
         return True
 
     assert m.run(today, st.list_all(), True, snd, st) == 1 and len(sent) == 1
-    assert "بكرة" in sent[0]
+    assert "غدًا" in sent[0]
     assert m.run(today, st.list_all(), True, snd, st) == 0  # same stage deduped
     t2 = today + timedelta(days=1)
     assert m.run(t2, st.list_all(), True, snd, st) == 1 and "حان" in sent[1]
@@ -360,7 +360,7 @@ def test_ledger_missed_days_sent_once_as_late():
     _bill(st, today - timedelta(days=3))
     sent = []
     assert m.run(today, st.list_all(), True, lambda t: sent.append(t) or True, st) == 1
-    assert "استحق من 3 يوم" in sent[0]
+    assert "استحق منذ 3 أيام" in sent[0]
     assert m.run(today, st.list_all(), True, lambda t: True, st) == 0
 
 

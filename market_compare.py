@@ -13,6 +13,7 @@ import pandas as pd
 
 import constants as C
 from tenors import normalize_tenor
+from utils import counted
 
 MAX_GAP_DAYS = 21
 # الإصدار الثلاثاء والجلسة الأحد أو الخميس (ومعها تأجيل الإجازات): فرق أكبر من 6 أيام
@@ -84,7 +85,7 @@ def compare_bill(
 def bill_line(cmp: Dict[str, Any]) -> str:
     s = cmp["status"]
     if s == "none":
-        return "مفيش عطاء مقارن"
+        return "لا يوجد عطاء مقارن"
     d = abs(cmp["diff"])
     base = (
         f"آخر عطاء قبل الإصدار: <bdi dir='ltr'>{cmp['session'].strftime('%d/%m/%Y')}</bdi>"
@@ -92,12 +93,12 @@ def bill_line(cmp: Dict[str, Any]) -> str:
     )
     if cmp["gap_days"] > NORMAL_MAX_GAP_DAYS:
         base += (
-            f"<br>⚠️ العطاء قبل الإصدار بـ {cmp['gap_days']} يوم، "
-            "ممكن عطاء أسبوع الإصدار مش مسجل بعد"
+            f"<br>⚠️ العطاء قبل الإصدار بـ {counted(cmp['gap_days'], 'day')}، "
+            "قد لا يكون عطاء أسبوع الإصدار مسجلًا بعد"
         )
     if s == "same":
-        return f"زي السوق وقتها (تقدير)<br>{base}"
-    word = "أحسن" if s == "better" else "أضعف"
+        return f"مطابق للسوق وقتها (تقدير)<br>{base}"
+    word = "أعلى" if s == "better" else "أدنى"
     return (
         f"{word} من السوق وقتها بـ <bdi dir='ltr'>{d:.2f}</bdi> نقطة (تقدير)<br>{base}"
     )
@@ -116,15 +117,18 @@ def latest_by_tenor(sessions: pd.DataFrame, window_days: int = 120) -> pd.DataFr
 def curve_takeaway(latest: pd.DataFrame) -> str:
     """جملة واحدة بسيطة عن أعلى عائد حاليًا وشكل المنحنى."""
     if latest is None or latest.empty:
-        return "مفيش بيانات كفاية نقول منها حاجة."
+        return "لا توجد بيانات كافية للاستنتاج."
     top = latest.loc[latest["yield"].idxmax()]
-    msg = f"العائد الأعلى حاليًا في أجل {int(top['tenor'])} يوم: {pct(top['yield'])}."
+    msg = (
+        f"العائد الأعلى حاليًا في أجل {counted(int(top['tenor']), 'day')}: "
+        f"{pct(top['yield'])}."
+    )
     if len(latest) >= 2:
         short, long_ = latest.iloc[0], latest.iloc[-1]
         if short["yield"] > long_["yield"] + 0.05:
-            msg += " الآجال القصيرة بتدفع أكتر من الطويلة دلوقتي."
+            msg += " الآجال القصيرة تدفع أكثر من الطويلة حاليًا."
         elif long_["yield"] > short["yield"] + 0.05:
-            msg += " كل ما الأجل بيطول العائد بيزيد."
+            msg += " كلما طال الأجل، ارتفع العائد."
         else:
             msg += " العائد قريب في كل الآجال."
     return msg
@@ -151,20 +155,25 @@ def period_stats(filtered: pd.DataFrame) -> pd.DataFrame:
 
 def stats_takeaway(stats: pd.DataFrame) -> str:
     if stats is None or stats.empty:
-        return "مفيش بيانات في الفترة دي."
+        return "لا توجد بيانات في هذه الفترة."
     best = stats.loc[stats["avg"].idxmax()]
-    msg = f"في الفترة دي، أعلى متوسط عائد كان لأجل {int(best['tenor'])} يوم ({pct(best['avg'])})."
+    msg = (
+        f"في هذه الفترة، كان أعلى متوسط عائد لأجل "
+        f"{counted(int(best['tenor']), 'day')} ({pct(best['avg'])})."
+    )
     diffs = (stats["last"] - stats["avg"]).round(2)
     below = [int(t) for t, d in zip(stats["tenor"], diffs, strict=False) if d <= -0.5]
     above = [int(t) for t, d in zip(stats["tenor"], diffs, strict=False) if d >= 0.5]
     if below:
         msg += (
-            " آخر عائد أقل من المتوسط في: " + "، ".join(f"{t} يوم" for t in below) + "."
+            " آخر عائد أقل من المتوسط في: "
+            + "، ".join(counted(t, "day") for t in below)
+            + "."
         )
     if above:
         msg += (
             " آخر عائد أعلى من المتوسط في: "
-            + "، ".join(f"{t} يوم" for t in above)
+            + "، ".join(counted(t, "day") for t in above)
             + "."
         )
     return msg

@@ -32,6 +32,8 @@ from tenors import active_tenors, auction_day_groups, group_label, months_label
 from treasury_core.ports import HistoricalDataStore
 from ui import strips, tenor_trend
 from utils import (
+    counted,
+    format_date,
     notify,
     prepare_arabic_text,
     render_button_result,
@@ -87,31 +89,32 @@ def _update_result_message(state: dict) -> tuple:
         if status == "success" and result == "db_newer":
             return (
                 "success",
-                f"✅ التحديث السريع خلص - فيه عطاء أحدث في القاعدة ({latest_txt}) وظهر دلوقتي",
+                f"تم التحديث السريع: توجد بيانات أحدث في قاعدة البيانات ({latest_txt}) وظهرت الآن",
             )
         if status == "success" and result == "db_same":
             return (
                 "success",
-                "✅ التحديث السريع خلص - مفيش حاجة أحدث في القاعدة، "
-                f"آخر عطاء محفوظ {latest_txt}",
+                "تم التحديث السريع: لا توجد بيانات أحدث في قاعدة البيانات، "
+                f"وآخر عطاء محفوظ {latest_txt}",
             )
         if status == "success" and result == "db_empty":
             return (
                 "error",
-                "❌ القاعدة مفيهاش أي عطاءات محفوظة - التحديث الشامل هو اللي بيجيب البيانات من الموقع",
+                "لا توجد عطاءات محفوظة في قاعدة البيانات. استخدم التحديث الشامل "
+                "لجلب البيانات من موقع البنك المركزي.",
             )
         if status == "success" and result == "failed":
             return (
                 "error",
-                "❌ التحديث السريع ما اكتملش - جرّب تاني (التفاصيل في سجل التطبيق)",
+                "لم يكتمل التحديث السريع. أعد المحاولة (التفاصيل في سجل التطبيق).",
             )
         if status == "timeout":
             return (
                 "error",
-                "⏰ قاعدة البيانات ماردتش في الوقت المتوقع - جرّب تاني بعد شوية",
+                "قاعدة البيانات لم تستجب في الوقت المتوقع. أعد المحاولة بعد قليل.",
             )
         if status == "success":
-            return ("success", "✅ التحديث السريع خلص")
+            return ("success", "تم التحديث السريع.")
         logger.error(
             "quick refresh failed (stderr=%s): %s",
             state.get("returncode"),
@@ -119,32 +122,33 @@ def _update_result_message(state: dict) -> tuple:
         )
         return (
             "error",
-            "❌ مقدرتش أقرا من قاعدة البيانات - جرّب تاني بعد شوية (التفاصيل في سجل التطبيق)",
+            "تعذّرت القراءة من قاعدة البيانات. أعد المحاولة بعد قليل "
+            "(التفاصيل في سجل التطبيق).",
         )
 
     if status == "success" and result == "failed":
         return (
             "error",
-            "❌ التحديث ما اكتملش - السكريبت خلص بس من غير ما يحفظ بيانات (شوف السجل في لوحة الأدمن)",
+            "لم يكتمل التحديث: انتهى السكربت دون حفظ بيانات (راجع السجل في لوحة الإدارة).",
         )
     if status == "success":
         if result == "new_data":
             return (
                 "success",
-                f"✅ تم التحديث {kind_label} بنجاح - فيه عطاء جديد اتجلب من موقع البنك المركزي",
+                f"تم التحديث {kind_label} بنجاح: تم جلب عطاء جديد من موقع البنك المركزي.",
             )
         if result == "no_new_data":
             return (
                 "success",
-                f"✅ التحديث {kind_label} خلص - مفيش عطاء جديد على موقع البنك المركزي، "
-                "وآخر عطاء في القاعدة هو الأحدث",
+                f"تم التحديث {kind_label}: لا يوجد عطاء جديد على موقع البنك المركزي، "
+                "وآخر عطاء في قاعدة البيانات هو الأحدث.",
             )
         # التشغيل نجح من غير سطر BC_RESULT (خرج مقطوع أو نسخة قديمة من السكريبت): منأكدش حاجة.
-        return ("success", f"✅ التحديث {kind_label} خلص بنجاح")
+        return ("success", f"تم التحديث {kind_label} بنجاح.")
     if status == "timeout":
         return (
             "error",
-            "⏰ انتهت مهلة التحديث (5 دقائق) - قد يكون موقع البنك المركزي بطيئًا، حاول مرة أخرى",
+            "انتهت مهلة التحديث (5 دقائق). قد يكون موقع البنك المركزي بطيئًا، حاول مرة أخرى.",
         )
     # التفاصيل التقنية (traceback) في سجل السيرفر بس، والمستخدم يشوف رسالة قصيرة
     error_msg = (state.get("stderr") or "").strip() or "خطأ غير معروف"
@@ -155,7 +159,8 @@ def _update_result_message(state: dict) -> tuple:
     )
     return (
         "error",
-        "❌ فشل التحديث من موقع البنك المركزي - جرّب تاني بعد شوية (التفاصيل في سجل التطبيق)",
+        "لم يكتمل التحديث من موقع البنك المركزي. أعد المحاولة بعد قليل "
+        "(التفاصيل في سجل التطبيق).",
     )
 
 
@@ -429,11 +434,11 @@ def display_auction_results(
     # البادجات بنفس ترتيب الكروت، فكل بادج بيقعد فوق كارته في نفس الشبكة
     pills_html = "".join(
         "<span class='auction-tenor-pill {}'>"
-        "<span class='auction-tenor-pill-dot'>{}</span> {} · {} يوم</span>".format(
+        "<span class='auction-tenor-pill-dot'>{}</span> {} · {}</span>".format(
             tenor_pill_map.get(t, ("auction-tenor-pill--white", "⚪️"))[0],
             tenor_pill_map.get(t, ("auction-tenor-pill--white", "⚪️"))[1],
             months_label(t),
-            t,
+            counted(t, "day"),
         )
         for t in expected_tenors
     )
@@ -458,7 +463,7 @@ def display_auction_results(
 
     tenor_cards_html = "<div class='tenor-cards-container'>"
     for i, tenor in enumerate(expected_tenors):
-        label = prepare_arabic_text(f"أجل {tenor} يوم")
+        label = prepare_arabic_text("أجل " + counted(tenor, "day"))
         tenor_data = (
             filtered_df[filtered_df[C.TENOR_COLUMN_NAME] == tenor]
             if not filtered_df.empty
@@ -583,7 +588,7 @@ def render_home_page():
     stale_date, stale_days = None, 0
     if last_update_dt:
         stale_days = (now_cairo.date() - last_update_dt.date()).days
-        stale_date = last_update_date
+        stale_date = format_date(last_update_dt)
 
     tg = _cached_telegram_status(db_adapter, type(db_adapter).__name__)
     gate_run = _cached_gate_run(db_adapter, type(db_adapter).__name__)
@@ -594,7 +599,7 @@ def render_home_page():
         telegram_state=tg["state"],
         telegram_sent_at=tg["sent_at"],
         next_auction_day=next_auction_day,
-        next_auction_date=next_auction_dt.strftime("%Y-%m-%d"),
+        next_auction_date=format_date(next_auction_dt),
         days_to_auction=days_to_auction,
         db_state=db_state,
         db_name=db_name,
@@ -618,7 +623,7 @@ def render_home_page():
 
     # زر التحديث السريع (أصغر: 44×150، نفس الحجم في كل الحالات)
     update_btn_clicked = st.button(
-        "⚡ تحديث سريع",
+        "تحديث سريع ⚡",
         key="update_button_real",
         width="content",
     )
@@ -633,7 +638,7 @@ def render_home_page():
         """
         <div class='centered-container'>
             <a href="https://www.cbe.org.eg/ar/auctions/egp-t-bills" target="_blank">
-                <button class="cbe-link-btn">🌐 الانتقال إلى موقع البنك المركزي - عطاءات أذون الخزانة</button>
+                <button class="cbe-link-btn">الانتقال إلى موقع البنك المركزي: عطاءات أذون الخزانة 🌐</button>
             </a>
         </div>
         """,

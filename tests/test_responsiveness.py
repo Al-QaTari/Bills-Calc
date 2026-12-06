@@ -52,7 +52,7 @@ def test_secondary_tenor_shows_days_label():
     src = (
         Path(__file__).resolve().parent.parent / "ui" / "secondary_sale_calculator.py"
     ).read_text(encoding="utf-8")
-    assert 'format_func=lambda x: f"{x} يوم"' in src
+    assert 'format_func=lambda x: counted(x, "day")' in src
 
 
 def test_rerun_here_falls_back_outside_fragment(monkeypatch):
@@ -82,8 +82,9 @@ def test_primary_explainer_matches_code():
     src = (
         Path(__file__).resolve().parent.parent / "ui" / "primary_yield_calculator.py"
     ).read_text(encoding="utf-8")
-    assert "القيمة الاسمية + صافي الربح" not in src
-    assert "الإذن بيدفع قيمته الاسمية عند الاستحقاق" in src
+    # الكارت مرجعي ومكتوب عليه كده صريح: مش مبلغ بيتستلم
+    assert "القيمة الاسمية + صافي الربح (مرجعي، ليس مبلغًا مستلمًا)" in src
+    assert "يُدفع الإذن بقيمته الاسمية عند الاستحقاق" in src
 
 
 # ---------- مؤشر القاعدة (بديل رسالة PostgreSQL والانتظار 3 ثواني) ----------
