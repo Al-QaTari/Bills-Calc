@@ -111,3 +111,39 @@ def test_app_can_start():
             process.wait(timeout=10)
         except subprocess.TimeoutExpired:
             process.kill()
+
+
+@pytest.mark.ui
+@pytest.mark.asyncio
+async def test_hero_offset_survives_a_full_rerun(browser_page):
+    """كارت البطل ما بيتحركش لفوق بعد أي rerun كامل.
+
+    كان بيطلع 16px لفوق لأن خانة شاشة التغطية كانت بتختفي بعد أول تشغيل،
+    فالكارت كان بيدخل تحت شريط Streamlit (فتح اللوحة السرية كان بيوريه مقصوص).
+    فلتر "آخر 30 يوم" في البيانات التاريخية بره أي fragment، فالضغط عليه بيعمل
+    rerun كامل زي تسجيل الدخول للوحة.
+    """
+    await browser_page.goto(STREAMLIT_APP_URL, timeout=30000)
+    hero = browser_page.locator(".light-hero-card")
+    await expect(hero).to_be_visible(timeout=30000)
+    await browser_page.wait_for_timeout(2000)
+    top_abs = (
+        "el => { const m = document.querySelector('section[data-testid=\"stMain\"]');"
+        " return Math.round(el.getBoundingClientRect().top + (m ? m.scrollTop : 0)); }"
+    )
+    before = await hero.evaluate(top_abs)
+    assert before > 0
+
+    await browser_page.get_by_text("خيارات العرض والتصفية").first.click()
+    option = browser_page.locator(
+        'label[data-testid="stRadioOption"]', has_text="آخر 30 يوم"
+    ).first
+    await option.click()
+    await browser_page.wait_for_timeout(8000)
+    await browser_page.evaluate(
+        "() => { const m = document.querySelector('section[data-testid=\"stMain\"]');"
+        " if (m) { m.scrollTop = 0; } }"
+    )
+    await browser_page.wait_for_timeout(800)
+    after = await hero.evaluate(top_abs)
+    assert after == before
