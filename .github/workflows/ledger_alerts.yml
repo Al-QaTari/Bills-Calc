@@ -42,4 +42,4 @@ jobs:
         env:
           T: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           C: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: curl -sS -m 20 --fail "https://api.telegram.org/bot$T/sendMessage" -d chat_id="$C" --data-urlencode text="Ledger maturity alerts workflow failed (DB or Telegram problem). Open the Actions tab and check the error." >/dev/null
+        run: curl -sS -m 20 --fail "https://api.telegram.org/bot$T/sendMessage" -d chat_id="$C" --data-urlencode text="Ledger maturity alerts workflow failed. Open the Actions log for this run and check the error." >/dev/null

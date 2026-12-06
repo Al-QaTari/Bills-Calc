@@ -183,7 +183,7 @@ def main():
     render_section(
         "📒",
         "محفظتي",
-        "سجل أذون الخزانة اللي اشتريتها وأرباحها",
+        "سجل أذون الخزانة التي اشتريتها وأرباحها",
         render_portfolio_fragment,
     )
     render_section_divider()

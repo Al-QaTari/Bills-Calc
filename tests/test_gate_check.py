@@ -115,7 +115,13 @@ def test_decide_ignores_the_clock_beyond_the_window_rule():
 # ---------------------------------------------------------------- fail-open
 
 
-def _run_main(monkeypatch, env, reader, recorded=None):
+# ساعة ثابتة للاختبارات: البوابة بتقرر «آخر يوم عطاء متوقع» من الساعة الحقيقية،
+# فمن غير التثبيت النتيجة بتتغير مع وقت تشغيل الاختبار (بعد 16:00 بتوقيت القاهرة
+# يوم أحد أو خميس، أو أي يوم بعده، عطاء النهارده نفسه بيبقى هو المتوقع).
+FROZEN_NOW = at(2026, 12, 6, 15, 0)
+
+
+def _run_main(monkeypatch, env, reader, recorded=None, now=None):
     monkeypatch.setattr(gate_check, "read_stored_latest", reader)
     recorded = [] if recorded is None else recorded
 
@@ -125,7 +131,7 @@ def _run_main(monkeypatch, env, reader, recorded=None):
 
     monkeypatch.setattr(gate_check, "record_run", fake_record)
     out = io.StringIO()
-    code = gate_check.main(env=env, stream=out, summary_path="")
+    code = gate_check.main(env=env, stream=out, summary_path="", now=now or FROZEN_NOW)
     return code, out.getvalue()
 
 

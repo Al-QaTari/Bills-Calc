@@ -425,7 +425,7 @@ def render_timeline(rows) -> None:
             label = ledger.countdown_html(i["maturity_date"], _now_ms())
         html.append(
             f"<div class='tl-row tl-{i['status']}'>"
-            f"<div class='tl-name'>#{i['no']} • {i['tenor_days']} يوم"
+            f"<div class='tl-name'>#{i['no']} • {counted(i['tenor_days'], 'day')}"
             f"<small>{format_currency(i['face_value'])}</small></div>"
             f"<div><div class='tl-track'><div class='tl-fill' style='width:{i['pct']}%'></div></div>"
             f"<div class='tl-dates'><span>{isolate_ltr(format_date(i['issue_date']))}</span>"
@@ -550,7 +550,11 @@ def _render_statement_confirmation(store, sel, r) -> None:
             if status == "confirmed":
                 st.success("✅ مؤكد من كشف الحساب")
             elif status == "changed":
-                shown = saved.isoformat() if kind == "date" else f"{saved:,.2f}"
+                shown = (
+                    isolate_ltr(format_date(saved))
+                    if kind == "date"
+                    else f"{saved:,.2f}"
+                )
                 st.warning(
                     f"غيّرت الرقم بعد التأكيد. المؤكد المحفوظ لسه {shown}. "
                     "اضغط «تأكيد القيمة» لحفظ القيمة الجديدة."
@@ -719,7 +723,8 @@ def render_portfolio() -> None:
         "اختر الإذن",
         options=list(by_id.keys()),
         format_func=lambda i: (
-            f"#{ledger.display_no(by_id[i])} • {by_id[i]['face_value']:,.0f} • {by_id[i]['tenor_days']} يوم"
+            f"#{ledger.display_no(by_id[i])} • {by_id[i]['face_value']:,.0f} • "
+            f"{counted(by_id[i]['tenor_days'], 'day')}"
         ),
         key="ledger_select",
     )
