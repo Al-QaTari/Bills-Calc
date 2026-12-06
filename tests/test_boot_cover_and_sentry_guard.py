@@ -79,3 +79,18 @@ def test_update_status_lives_in_a_fixed_hidden_slot_and_banner_is_gone():
     assert 'st.container(key="update_status_slot")' in home
     assert ".st-key-update_status_slot" in css
     assert "تشغيل اسكريبت التحديث لجلب أحدث البيانات" not in admin
+
+
+def test_boot_cover_slot_stays_occupied_after_the_first_run():
+    """بعد أول تشغيل الخانة بتفضل محجوزة بعنصر ارتفاعه صفر.
+
+    لو رجعت st.empty() فاضية، قاعدة الإخفاء في polish.css بتشيلها، والفجوة اللي
+    قبل كارت البطل بتختفي، فالكارت بيطلع 16px لفوق ويدخل تحت شريط Streamlit بعد
+    أي rerun كامل (فتح اللوحة السرية، تسجيل الدخول للمحفظة، حفظ أذن...).
+    """
+    src = _src("utils.py")
+    body = src.split("def render_boot_cover", 1)[1].split("def load_auto_dismiss", 1)[0]
+    done_branch = body.split('if st.session_state.get("_boot_cover_done"):', 1)[1]
+    before_return = done_branch.split("return", 1)[0]
+    assert "slot.markdown(" in before_return
+    assert "bc-boot-hold" in before_return

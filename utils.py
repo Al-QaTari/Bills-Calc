@@ -606,6 +606,13 @@ def render_boot_cover(author: str) -> None:
     # بتتزحزح خانة وStreamlit بيرسم نسخة جديدة فوق القديمة لحد ما التشغيل يخلص، فالصفحة بتنط لتحت.
     slot = st.empty()
     if st.session_state.get("_boot_cover_done"):
+        # بعد أول تشغيل الخانة تفضل محجوزة بعنصر ارتفاعه صفر: لو سيبتها st.empty()
+        # الـ CSS بيخفيها (display:none) فالفجوة اللي قبل الكارت بتختفي وكل حاجة
+        # فوق بتطلع 16px لفوق — الكارت كان بيروح تحت شريط Streamlit بعد أي rerun كامل.
+        slot.markdown(
+            '<div class="bc-boot-hold" aria-hidden="true"></div>',
+            unsafe_allow_html=True,
+        )
         return
     st.session_state["_boot_cover_done"] = True
     slot.markdown(
