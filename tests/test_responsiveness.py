@@ -109,3 +109,35 @@ display_primary_results(r, face_value=25000, yield_rate=25.13, tenor=91, tax_rat
     assert "26,179.18" in body
     assert "إجمالي المبلغ عند الاستحقاق" in body
     assert "25,000.00" in body
+
+
+def test_top_padding_follows_the_measured_header_height():
+    """المسافة العلوية بتتحسب من ارتفاع شريط Streamlit المقاس، مش رقم ثابت."""
+    css = _css()
+    assert "calc(var(--bc-hdr, 3.75rem) + 12px - 2rem)" in css
+    assert "padding-top: 2.5rem" not in css
+
+
+def test_header_height_script_feeds_the_css_variable():
+    import utils
+
+    js = utils._HEADER_OFFSET_JS
+    assert "--bc-hdr" in js
+    assert 'data-testid="stHeader"' in js
+    assert "ResizeObserver" in js
+    src = (Path(__file__).resolve().parent.parent / "app.py").read_text(
+        encoding="utf-8"
+    )
+    assert "load_header_offset_script()" in src
+
+
+def test_secret_lock_button_keeps_a_44px_tap_target():
+    """القفل مش أصغر من 8f9c534: هدف لمس 44px وحجم الرمز 19.2px."""
+    css = (Path(__file__).resolve().parent.parent / "css" / "styles.css").read_text(
+        encoding="utf-8"
+    )
+    block = css.split(".st-key-secret_button button {", 1)[1].split("}", 1)[0]
+    assert "min-height: 44px" in block
+    assert "min-width: 44px" in block
+    assert "font-size: 1.2rem" in block
+    assert "width: 46px" not in block

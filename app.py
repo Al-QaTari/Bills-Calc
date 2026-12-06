@@ -27,6 +27,7 @@ from ui.secondary_sale_calculator import render_secondary_sale_calculator_fragme
 from utils import (
     load_auto_dismiss_script,
     load_css,
+    load_header_offset_script,
     load_light_theme_css,
     load_polish_css,
     prepare_arabic_text,
@@ -143,6 +144,7 @@ def main():
         if os.path.exists(css_path):
             load_css(css_path)
             load_polish_css(os.path.dirname(css_path))
+            load_header_offset_script()
             load_light_theme_css(os.path.dirname(css_path))
             load_auto_dismiss_script()
         else:
