@@ -305,11 +305,15 @@ div[data-testid="stExpander"] summary svg { color: var(--accent-text) !important
     display: none !important;
 }
 [data-testid="stMainBlockContainer"], .block-container{
-    padding-top: 2.5rem !important;
+    /* المسافة العلوية = ارتفاع شريط Streamlit المقاس في المتصفح + 12px.
+       2rem بيتخصم لأنهم بيتحسبوا فوق البادينج: فجوة stVerticalBlock + هامش
+       البطل العلوي (اتقاسوا 32px). لو السكربت ما اشتغلش، 3.75rem هي ارتفاع
+       الشريط الافتراضي، فالنتيجة تفضل زي الحالي بدل ما الصفحة تبقى بدون حشوة. */
+    padding-top: calc(var(--bc-hdr, 3.75rem) + 12px - 2rem) !important;
 }
 @media (max-width: 640px){
     [data-testid="stMainBlockContainer"], .block-container{
-        padding-top: 2.5rem !important;
+        padding-top: calc(var(--bc-hdr, 3.75rem) + 12px - 2rem) !important;
         padding-left: 1rem !important;
         padding-right: 1rem !important;
     }

@@ -328,6 +328,38 @@ def load_polish_css(css_dir: str) -> None:
         st.markdown(f"<style>{f.read()}</style>", unsafe_allow_html=True)
 
 
+# ارتفاع شريط Streamlit العلوي مش ثابت: بيختلف بين سطح المكتب والموبايل، وبيقصر
+# ويطول مع شريط عنوان المتصفح. بنقيسه في المتصفح ونحطه في متغير CSS، والبادينج
+# العلوي في polish.css بيتحسب منه، فكارت البطل يفضل تحت الشريط بمسافة واحدة
+# مهما كان ارتفاعه. لو السكربت ما اشتغلش، polish.css بيرجع لـ 3.75rem.
+_HEADER_OFFSET_JS = """
+(function () {
+  var root = document.documentElement;
+  function apply() {
+    var hdr = document.querySelector('[data-testid="stHeader"]');
+    if (!hdr) { return; }
+    var h = hdr.getBoundingClientRect().height;
+    if (h > 0) { root.style.setProperty('--bc-hdr', Math.round(h) + 'px'); }
+  }
+  apply();
+  if (window.__bcHdrWatch) { return; }
+  window.__bcHdrWatch = true;
+  window.addEventListener('resize', apply);
+  window.addEventListener('orientationchange', apply);
+  var hdr = document.querySelector('[data-testid="stHeader"]');
+  if (hdr && window.ResizeObserver) { new ResizeObserver(apply).observe(hdr); }
+  // شريط عنوان الموبايل بيختفي ويظهر بعد التحميل، فبنعيد القياس مرتين
+  setTimeout(apply, 300);
+  setTimeout(apply, 1200);
+})();
+"""
+
+
+def load_header_offset_script() -> None:
+    """Set --bc-hdr from the real Streamlit header height so the top padding follows it."""
+    st.html(f"<script>{_HEADER_OFFSET_JS}</script>", unsafe_allow_javascript=True)
+
+
 # مدة عرض رسالة الحالة قبل ما تختفي لوحدها (بالثواني)
 AUTO_DISMISS_SECONDS = 15
 
