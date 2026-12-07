@@ -168,3 +168,19 @@ def test_latest_by_tenor_does_not_emit_numpy_generic_timedelta_deprecation():
     # نفس النتيجة بالظبط في الحالتين: آخر عطاء لكل أجل داخل النافذة
     assert sorted(normal["tenor"]) == [91, 182, 357, 364]
     assert normal.equals(numpy_typed)
+
+
+def test_prepare_uses_strict_day_first_format_and_nat_for_others():
+    """التاريخ بيتقري %d/%m/%Y بالتنسيق الصريح: مفيش قلب يوم/شهر، وأي تنسيق تاني بيبقى NaT."""
+    df = pd.DataFrame(
+        {
+            "tenor": [91, 91, 91, 91],
+            "yield": [27.0, 27.1, 27.2, 27.3],
+            "session_date": ["07/12/2026", "7/12/2026", "2026-12-07", "07-12-2026"],
+        }
+    )
+    s = mc.prepare_sessions(df)
+    # الصفين اللي بتنسيقنا بس (بيوم مبطّن أو مش مبطّن)، والاتنين 7 ديسمبر مش 12 يوليو
+    assert len(s) == 2
+    assert set(s["session"]) == {pd.Timestamp(2026, 12, 7)}
+    assert s["session"].iloc[0].day == 7 and s["session"].iloc[0].month == 12

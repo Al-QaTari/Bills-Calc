@@ -720,7 +720,11 @@ def _initialize_services() -> List[Any]:
     if sentry_dsn and SENTRY_AVAILABLE:
         try:
             sentry_sdk.init(
-                dsn=sentry_dsn, traces_sample_rate=1.0, environment=sentry_env
+                dsn=sentry_dsn,
+                traces_sample_rate=1.0,
+                environment=sentry_env,
+                # نفس سبب app.py: المسح التلقائي بيسقط init بأي ImportError جوه تكامله
+                auto_enabling_integrations=False,
             )
             logger.info("✅ تم تهيئة Sentry بنجاح")
         except Exception as e:

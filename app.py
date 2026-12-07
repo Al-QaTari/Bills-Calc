@@ -53,23 +53,28 @@ sentry_env = os.environ.get("SENTRY_ENVIRONMENT", "production")  # 👈 قيمة
 def _init_sentry(dsn: str, env: str) -> None:
     """تشغيل Sentry من غير ما أي عطل فيه يوقّع التطبيق (تتبع الأخطاء خدمة جانبية).
 
-    لو فشل الاستيراد جوه أحد تكاملاته التلقائية (حصل ImportError في تكامل langgraph على Cloud)
-    بنعيد المحاولة من غير التكاملات التلقائية، ولو فشلت كمان التطبيق يكمّل من غير Sentry.
+    التكاملات التلقائية مقفولة عن قصد: sentry_sdk.init بيستورد ويشغّل 39 تكامل، وأي
+    ImportError جواهم بيطلع من init نفسه (الـ SDK بيمسك DidNotEnable وSyntaxError بس)،
+    وده اللي كان بيطّلع "Sentry init failed (auto integrations=True): ImportError" على Cloud.
+    بنطلب التكاملين اللي التطبيق محتاجهم (Postgres وRedis) صريحين، ولو أي حاجة فشلت
+    التطبيق يكمّل من غير Sentry.
     """
     log = logging.getLogger(__name__)
-    for auto in (True, False):
-        try:
-            sentry_sdk.init(
-                dsn=dsn,
-                traces_sample_rate=1.0,
-                environment=env,
-                auto_enabling_integrations=auto,
-            )
-            return
-        except Exception as e:  # noqa: BLE001
-            log.warning(
-                "Sentry init failed (auto integrations=%s): %s", auto, type(e).__name__
-            )
+    try:
+        # التكاملين اللي التطبيق بيستخدمهم فعلاً بدل المسح التلقائي (39 تكامل).
+        from sentry_sdk.integrations.redis import RedisIntegration
+        from sentry_sdk.integrations.sqlalchemy import SqlalchemyIntegration
+
+        sentry_sdk.init(
+            dsn=dsn,
+            traces_sample_rate=1.0,
+            environment=env,
+            auto_enabling_integrations=False,
+            integrations=[SqlalchemyIntegration(), RedisIntegration()],
+        )
+    except Exception as e:  # noqa: BLE001
+        # النص مش النوع بس: هو اللي بيقول أنهي تكامل/موديول فشل لو رجع تاني
+        log.warning("Sentry init failed: %s: %s", type(e).__name__, e)
 
 
 if sentry_dsn:

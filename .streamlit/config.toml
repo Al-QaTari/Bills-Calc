@@ -1,5 +1,11 @@
 [theme.light]
 textColor = "#0f172a"
 
+# الوضع الغامق مثبّت على ألوان 1.65 بالضبط: Streamlit 1.68 غيّر الافتراضي
+# من #0E1117/#262730 لـ #171614/#2D2B27، فالخلفية كانت بتتغير من غير ما حد يطلب.
+[theme.dark]
+backgroundColor = "#0E1117"
+secondaryBackgroundColor = "#262730"
+
 [server]
 enableStaticServing = true

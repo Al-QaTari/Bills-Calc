@@ -128,7 +128,9 @@ async def test_hero_offset_survives_a_full_rerun(browser_page):
     await expect(hero).to_be_visible(timeout=30000)
     await browser_page.wait_for_timeout(2000)
     top_abs = (
-        "el => { const m = document.querySelector('section[data-testid=\"stMain\"]');"
+        # من غير اسم التاج: Streamlit 1.68 غيّر الحاوية من section لـ main، والمحدد
+        # بالتاج بقى null فالبطاقة كانت تتقاس وهي متزحزحة بعد الـrerun
+        "el => { const m = document.querySelector('[data-testid=\"stMain\"]');"
         " return Math.round(el.getBoundingClientRect().top + (m ? m.scrollTop : 0)); }"
     )
     before = await hero.evaluate(top_abs)
@@ -141,8 +143,8 @@ async def test_hero_offset_survives_a_full_rerun(browser_page):
     await option.click()
     await browser_page.wait_for_timeout(8000)
     await browser_page.evaluate(
-        "() => { const m = document.querySelector('section[data-testid=\"stMain\"]');"
-        " if (m) { m.scrollTop = 0; } }"
+        "() => { const m = document.querySelector('[data-testid=\"stMain\"]');"
+        " if (m) { m.scrollTop = 0; } window.scrollTo(0, 0); }"
     )
     await browser_page.wait_for_timeout(800)
     after = await hero.evaluate(top_abs)
