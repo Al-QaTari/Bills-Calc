@@ -179,10 +179,10 @@ class DatabaseManager:
 
 
 class AuthSystem:
-    def __init__(self):
+    def __init__(self, master_pass: str = ""):
         self.ph = PasswordHasher()
         # لا توجد كلمة مرور افتراضية: المستودع عام، فأي افتراضي يصبح معروفًا للجميع
-        self.master_pass = os.environ.get("ADMIN_PANEL_PASSWORD")
+        self.master_pass = master_pass or os.environ.get("ADMIN_PANEL_PASSWORD")
         if not self.master_pass:
             logger.critical(
                 "FATAL: ADMIN_PANEL_PASSWORD environment variable is not set!"
@@ -226,9 +226,15 @@ class UIManager:
 
 
 @st.cache_resource(show_spinner=False)
-def _get_auth_system(_password: str) -> AuthSystem:
-    """يتبني مرة واحدة لكل بروسيس بدل كل rerun (argon2 hash غالي)."""
-    return AuthSystem()
+def _get_auth_system(password: str) -> AuthSystem:
+    """يتبني مرة واحدة لكل كلمة مرور بدل كل rerun (argon2 hash غالي).
+
+    الاسم مش بيبدأ بشرطة سفلية عمدًا: Streamlit بيستثني أي باراميتر بيبدأ بـ _
+    من مفتاح الكاش، فلما كان الاسم _password كان تغيير ADMIN_PANEL_PASSWORD
+    مش بيسري غير بعد إعادة تشغيل البروسيس، وكلمة المرور القديمة تفضل شغالة.
+    دلوقتي الكلمة جزء من مفتاح الكاش، فأي تغيير بيبني نظام مصادقة جديد فورًا.
+    """
+    return AuthSystem(password)
 
 
 class SecretAdminPanel:

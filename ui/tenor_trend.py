@@ -29,8 +29,8 @@ _EPSILON = 0.0005
 
 
 def _session_dates(series: pd.Series) -> pd.Series:
-    """تواريخ الجلسات نص يوم/شهر/سنة، فبتتقري dayfirst."""
-    return pd.to_datetime(series, dayfirst=True, errors="coerce")
+    """تواريخ الجلسات نص يوم/شهر/سنة، فبتتقري بتنسيق صريح مش باستنتاج pandas."""
+    return pd.to_datetime(series, format="%d/%m/%Y", errors="coerce")
 
 
 def change_vs_previous(

@@ -17,7 +17,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Run ClamAV scan (Alternative)
-        uses: djdefi/gitavscan@v23
+        uses: djdefi/gitavscan@66a83ba98eca422f37322bc9851fa56195b252f3 # v23
