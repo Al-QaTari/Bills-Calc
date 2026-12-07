@@ -150,3 +150,47 @@ class TestArgon2Security:
         # Test with None hash
         panel.auth.encrypted_pass = None
         assert panel.auth.verify("any_password") is False
+
+
+class TestPasswordChangeTakesEffectWithoutRestart:
+    """تغيير ADMIN_PANEL_PASSWORD لازم يسري من غير إعادة تشغيل البروسيس.
+
+    السبب الأصلي: بارامتر الدالة كان اسمه _password، وStreamlit بيستثني أي باراميتر
+    بيبدأ بشرطة سفلية من مفتاح الكاش، فالنظام القديم كان بيفضل متخزّن بكلمة المرور القديمة
+    والقديمة تفضل شغالة لحد ما البروسيس يعيد التشغيل.
+    """
+
+    def test_changed_password_replaces_the_cached_auth_system(self, monkeypatch):
+        import os
+
+        import streamlit as st
+
+        import secret_admin_panel as sap
+
+        st.cache_resource.clear()
+        monkeypatch.setenv("ADMIN_PANEL_PASSWORD", "old-panel-pass")
+        first = sap._get_auth_system(os.environ.get("ADMIN_PANEL_PASSWORD", ""))
+        assert first.verify("old-panel-pass") is True
+
+        # نفس الاستدعاء اللي الكود الحقيقي بيعمله بعد تغيير المتغير
+        monkeypatch.setenv("ADMIN_PANEL_PASSWORD", "new-panel-pass")
+        second = sap._get_auth_system(os.environ.get("ADMIN_PANEL_PASSWORD", ""))
+
+        assert second is not first
+        assert second.verify("new-panel-pass") is True
+        assert second.verify("old-panel-pass") is False
+
+    def test_panel_object_picks_up_a_changed_password(self, monkeypatch):
+        import streamlit as st
+
+        import secret_admin_panel as sap
+
+        st.cache_resource.clear()
+        monkeypatch.setenv("ADMIN_PANEL_PASSWORD", "first-pass")
+        p1 = sap.SecretAdminPanel(data_store=None)
+        assert p1.auth.verify("first-pass") is True
+
+        monkeypatch.setenv("ADMIN_PANEL_PASSWORD", "second-pass")
+        p2 = sap.SecretAdminPanel(data_store=None)
+        assert p2.auth.verify("second-pass") is True
+        assert p2.auth.verify("first-pass") is False

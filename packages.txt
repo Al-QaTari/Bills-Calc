@@ -19,6 +19,3 @@ libatspi2.0-0
 libxshmfence1
 libcups2
 libpq-dev
-libxml2-dev
-libxslt1-dev
-zlib1g-dev

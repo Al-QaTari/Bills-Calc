@@ -202,11 +202,21 @@ def display_primary_results(
 
     # Row 1: الكارت العلوي في عمود واحد من تلاتة، بنفس عرض كروت الصف اللي تحته
     if face_value is not None:
-        total_value = face_value + result.net_return
+        # صافي المسترد = اللي دفعته فعلًا + صافي ربحك بعد الضريبة. الضريبة بتتحسب من
+        # العائد فبتفضل في الحساب، فلما البنك يرد القيمة الاسمية بيرجع رأس المال كامل.
+        # (قبل كده كان بيجمع القيمة الاسمية + صافي الربح، فالعائد الإجمالي بيتحسب مرتين.)
+        net_recovered = result.purchase_price + result.net_return
+        # أرقام سطر الشرح من الحساب الحالي نفسه (الضريبة والقيمة الاسمية)، مش مثال ثابت
+        tax_txt = f"{float(result.tax_amount):,.2f}"
+        face_txt = f"{float(face_value):,.2f}"
         _pad_right, _top_col, _pad_left = st.columns(3)
         with _top_col:
             st.markdown(
-                f"<div class='metric-card gold'><span class='metric-title'>أصل المبلغ + صافي الربح</span><span class='metric-value'>{format_currency(total_value)}</span></div>",
+                f"<div class='metric-card gold'><span class='metric-title'>صافي المسترد بعد الضريبة</span><span class='metric-value'>{format_currency(net_recovered)}</span></div>",
+                unsafe_allow_html=True,
+            )
+            st.markdown(
+                f"<div class='metric-caption'>لو سيبت الضريبة ({tax_txt}) في الحساب، المبلغ بيرجع لأصله ({face_txt})</div>",
                 unsafe_allow_html=True,
             )
 

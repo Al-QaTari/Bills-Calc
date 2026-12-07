@@ -82,13 +82,15 @@ def test_primary_explainer_matches_code():
     src = (
         Path(__file__).resolve().parent.parent / "ui" / "primary_yield_calculator.py"
     ).read_text(encoding="utf-8")
-    # لوحة النتائج زي 8f9c534 بالظبط، والكارت العلوي اسمه «أصل المبلغ + صافي الربح»
-    assert "أصل المبلغ + صافي الربح" in src
+    # الكارت العلوي بيعرض صافي المسترد بعد الضريبة (سعر الشراء + صافي الربح)،
+    # مش القيمة الاسمية + صافي الربح (كان بيحسب العائد الإجمالي مرتين).
+    assert "صافي المسترد بعد الضريبة" in src
+    assert "أصل المبلغ + صافي الربح" not in src
     assert "يُدفع الإذن بقيمته الاسمية عند الاستحقاق" in src
 
 
-def test_results_panel_matches_the_original_two_cards():
-    """اللوحة زي 8f9c534: كارت مرجعي 26,179.18 وكارت 25,000.00 باسم إجمالي المبلغ عند الاستحقاق."""
+def test_results_panel_shows_net_recovered_not_face_plus_net():
+    """الكارت العلوي = سعر الشراء + صافي الربح، ومش القيمة الاسمية + صافي الربح."""
     from streamlit.testing.v1 import AppTest
 
     src = """
@@ -105,10 +107,37 @@ display_primary_results(r, face_value=25000, yield_rate=25.13, tenor=91, tax_rat
     assert not at.exception
     body = "".join(m.value for m in at.markdown)
 
-    assert "أصل المبلغ + صافي الربح" in body
-    assert "26,179.18" in body
+    assert "صافي المسترد بعد الضريبة" in body
+    # 23,526.03 سعر الشراء + 1,179.18 صافي الربح = 24,705.21
+    assert "24,705.21" in body
+    # القيمة الاسمية + صافي الربح = 26,179.18 كانت بتضاعف العائد الإجمالي
+    assert "26,179.18" not in body
+    # الكارت التحتاني لسه بيعرض القيمة الاسمية عند الاستحقاق
     assert "إجمالي المبلغ عند الاستحقاق" in body
     assert "25,000.00" in body
+    # سطر الشرح: الضريبة اللي بتفضل في الحساب والقيمة الاسمية اللي بترجع
+    assert "لو سيبت الضريبة" in body
+    assert "294.79" in body
+    # الأرقام في السطر بأرقام مجردة، من غير كلمة "جنيه"
+    caption = [m.value for m in at.markdown if "لو سيبت الضريبة" in m.value][0]
+    assert "جنيه" not in caption
+    assert "(294.79)" in caption
+    assert "(25,000.00)" in caption
+
+
+def test_net_recovered_equals_purchase_plus_net_for_a_round_amount():
+    """مثال المستخدم: 25,000 / 25% / 91 يوم / 20% -> صافي المسترد 24,706.64."""
+    from treasury_core.calculations import calculate_primary_yield
+    from treasury_core.models import PrimaryYieldInput
+
+    r = calculate_primary_yield(
+        PrimaryYieldInput(face_value=25000, yield_rate=25.0, tenor=91, tax_rate=20)
+    )
+    net_recovered = float(r.purchase_price) + float(r.net_return)
+    assert round(net_recovered, 2) == 24706.64
+    assert round(net_recovered, 2) != round(25000 + float(r.net_return), 2)
+    # والضريبة اللي بتفضل في الحساب + صافي المسترد = القيمة الاسمية
+    assert round(net_recovered + float(r.tax_amount), 2) == 25000.00
 
 
 def test_top_padding_follows_the_measured_header_height():
@@ -139,3 +168,41 @@ def test_secret_lock_button_keeps_the_standard_full_width_pill():
     polish = _css()
     assert ".st-key-secret_button{" in polish.replace(" ", "")
     assert "justify-content: center" in polish
+
+
+def test_caption_numbers_follow_the_current_input():
+    """سطر الشرح بياخد الضريبة والقيمة الاسمية من الحساب الحالي، مش من مثال ثابت."""
+    from streamlit.testing.v1 import AppTest
+
+    src = """
+from treasury_core.calculations import calculate_primary_yield
+from treasury_core.models import PrimaryYieldInput
+from ui.primary_yield_calculator import display_primary_results
+
+r = calculate_primary_yield(
+    PrimaryYieldInput(face_value=100000, yield_rate=22.5, tenor=182, tax_rate=15)
+)
+display_primary_results(r, face_value=100000, yield_rate=22.5, tenor=182, tax_rate=15)
+"""
+    at = AppTest.from_string(src).run(timeout=30)
+    assert not at.exception
+    body = "".join(m.value for m in at.markdown)
+
+    from treasury_core.calculations import calculate_primary_yield
+    from treasury_core.models import PrimaryYieldInput
+
+    r = calculate_primary_yield(
+        PrimaryYieldInput(face_value=100000, yield_rate=22.5, tenor=182, tax_rate=15)
+    )
+    expected_tax = f"{float(r.tax_amount):,.2f}"
+
+    caption = [m.value for m in at.markdown if "لو سيبت الضريبة" in m.value][0]
+    assert f"({expected_tax})" in caption
+    assert "(100,000.00)" in caption
+    # أرقام المثال التاني مش ثابتة في السطر
+    assert "(294.79)" not in caption
+    assert "(25,000.00)" not in caption
+    # والكارت نفسه = سعر الشراء + صافي الربح، مش القيمة الاسمية + صافي الربح
+    net_recovered = float(r.purchase_price) + float(r.net_return)
+    assert f"{net_recovered:,.2f}" in body
+    assert f"{100000 + float(r.net_return):,.2f}" not in body

@@ -21,6 +21,7 @@ from ui.portfolio import render_sale_to_ledger
 from utils import (
     counted,
     format_currency,
+    isolate_ltr,
     notify,
     prepare_arabic_text,
     validate_face_value,
@@ -30,6 +31,33 @@ logger = logging.getLogger(__name__)
 
 # Initialize a repository to persist secondary sale results in the session state
 secondary_results_repo = Repository[SecondarySaleResult]("secondary_sale")
+
+
+def _value_class(amount) -> str:
+    """كلاس لون الرقم نفسه حسب إشارته: أحمر للخسارة، أخضر للربح، من غير لون عند الصفر.
+
+    اللون على نص الرقم مش على الكارت: الكارت بيفضل زي ما هو، فالخسارة بتتقري من
+    الرقم نفسه بدل ما تبان زي كارت ربح.
+    """
+    try:
+        value = float(amount)
+    except (TypeError, ValueError):
+        return ""
+    if value < 0:
+        return " value-loss"
+    if value > 0:
+        return " value-profit"
+    return ""
+
+
+def maturity_date_for(sale_date, remaining_days):
+    """تاريخ الاستحقاق = تاريخ البيع + الأيام المتبقية، تقويم زي ما البنك المركزي بينشر.
+
+    مفيش إزاحة لأول يوم عمل: البنك المركزي بينشر استحقاقات بتقع في عطلات، والآجال
+    من مضاعفات 7 فالإصدار بيستقر في يوم عمل. لو وقع في عطلة، التحصيل بيبقى أول يوم
+    عمل - وده بيظهر كسطر تحت الكروت مش تعديل للتاريخ نفسه.
+    """
+    return sale_date + timedelta(days=remaining_days)
 
 
 def display_secondary_results(result: SecondarySaleResult):
@@ -64,8 +92,8 @@ def display_secondary_results(result: SecondarySaleResult):
     with col3:
         st.markdown(
             f"<div class='metric-card green-dark'><span class='metric-title'>"
-            f"الربح/الخسارة الإجمالية</span><span class='metric-value'>"
-            f"{format_currency(result.gross_profit)}</span></div>",
+            f"الربح/الخسارة الإجمالية</span><span class='metric-value{_value_class(result.gross_profit)}'>"
+            f"{isolate_ltr(format_currency(result.gross_profit))}</span></div>",
             unsafe_allow_html=True,
         )
 
@@ -81,15 +109,15 @@ def display_secondary_results(result: SecondarySaleResult):
     with col5:
         st.markdown(
             f"<div class='metric-card green-light'><span class='metric-title'>"
-            f"صافي الربح/الخسارة</span><span class='metric-value'>"
-            f"{format_currency(result.net_profit)}</span></div>",
+            f"صافي الربح/الخسارة</span><span class='metric-value{_value_class(result.net_profit)}'>"
+            f"{isolate_ltr(format_currency(result.net_profit))}</span></div>",
             unsafe_allow_html=True,
         )
     with col6:
         st.markdown(
             f"<div class='metric-card cyan'><span class='metric-title'>"
-            f"نسبة العائد للفترة</span><span class='metric-value'>"
-            f"{result.period_yield:.2f}%</span></div>",
+            f"نسبة العائد للفترة</span><span class='metric-value{_value_class(result.period_yield)}'>"
+            f"{isolate_ltr(f'{result.period_yield:.2f}%')}</span></div>",
             unsafe_allow_html=True,
         )
 
@@ -191,7 +219,7 @@ def render_secondary_sale_calculator():
     sale_date = datetime.now(pytz.timezone(C.TIMEZONE))
     purchase_date = sale_date - timedelta(days=holding_days)
     remaining_days = tenor_days - holding_days
-    maturity_date = sale_date + timedelta(days=remaining_days)
+    maturity_date = maturity_date_for(sale_date, remaining_days)
 
     st.markdown(
         f"""
@@ -210,6 +238,10 @@ def render_secondary_sale_calculator():
             </div>
         </div>
         """,
+        unsafe_allow_html=True,
+    )
+    st.markdown(
+        "<div class='metric-caption'>لو وقع في عطلة، التحصيل أول يوم عمل</div>",
         unsafe_allow_html=True,
     )
 

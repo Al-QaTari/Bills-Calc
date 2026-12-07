@@ -39,8 +39,9 @@ def prepare_sessions(df: Optional[pd.DataFrame]) -> pd.DataFrame:
         {
             "tenor": pd.to_numeric(df[C.TENOR_COLUMN_NAME], errors="coerce"),
             "yield": pd.to_numeric(df[C.YIELD_COLUMN_NAME], errors="coerce"),
+            # تنسيق صريح زي باقي الكود: استنتاج pandas بيقبل يقلب اليوم والشهر في صمت
             "session": pd.to_datetime(
-                df[C.SESSION_DATE_COLUMN_NAME], dayfirst=True, errors="coerce"
+                df[C.SESSION_DATE_COLUMN_NAME], format="%d/%m/%Y", errors="coerce"
             ),
         }
     ).dropna()

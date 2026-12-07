@@ -25,8 +25,13 @@ def test_boot_cover_has_css_and_js_hard_cap():
 def test_sentry_init_cannot_take_the_app_down():
     src = _src("app.py")
     assert "def _init_sentry" in src
-    assert "auto_enabling_integrations=auto" in src
-    assert "except Exception" in src.split("def _init_sentry", 1)[1].split("def ", 1)[0]
+    body = src.split("def _init_sentry", 1)[1].split("\ndef ", 1)[0]
+    # المسح التلقائي مقفول: هو اللي كان بيرمي ImportError من جوه init على Cloud
+    assert "auto_enabling_integrations=False" in body
+    assert "SqlalchemyIntegration" in body and "RedisIntegration" in body
+    assert "except Exception" in body
+    # اللوج لازم يطبع نص الخطأ مش نوعه بس، عشان أي فشل جاي يتقال سببه
+    assert "type(e).__name__, e" in body
 
 
 def test_auction_heading_icon_is_colored_inline_svg():

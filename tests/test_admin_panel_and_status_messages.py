@@ -126,10 +126,14 @@ def test_every_dataframe_uses_the_shared_style_helper():
     assert "table.stats-grid" in _css("css/styles.css")
 
 
-def test_light_theme_text_color_is_set_and_dark_is_not_touched():
+def test_light_theme_text_color_is_set_and_dark_is_pinned_to_1_65_colors():
     cfg = _read(".streamlit/config.toml")
     assert "[theme.light]" in cfg
     assert 'textColor = "#0f172a"' in cfg
-    # الوضع الداكن ما يتغيرش: مفيش قسم داكن ولا [theme] عام يفرض ألوان
-    assert "[theme.dark]" not in cfg
-    assert "\n[theme]" not in "\n" + cfg
+    # الوضع الداكن متمسوك على ألوان 1.65 بالضبط: Streamlit 1.68 غيّر افتراضياته
+    # (#0E1117 -> #171614 و#262730 -> #2D2B27) فالخلفية كانت هتتغير من غير طلب
+    assert "[theme.dark]" in cfg
+    assert 'backgroundColor = "#0E1117"' in cfg
+    assert 'secondaryBackgroundColor = "#262730"' in cfg
+    # مفيش [theme] عام يفرض لون على الوضعين (ده هيلغي وضع الفاتح)
+    assert "\n[theme]\n" not in "\n" + cfg
