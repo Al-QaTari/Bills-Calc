@@ -1,5 +1,7 @@
+import warnings
 from datetime import date
 
+import numpy as np
 import pandas as pd
 
 import market_compare as mc
@@ -142,3 +144,27 @@ def test_range_takeaway_handles_one_tenor_and_empty_input():
     assert "متوسط" not in msg
     assert "آخر عطاء لكل الآجال كان" in msg
     assert mc.range_takeaway(None) == "لا توجد بيانات في هذه الفترة."
+
+
+def test_latest_by_tenor_does_not_emit_numpy_generic_timedelta_deprecation():
+    """نافذة الأيام تتحسب من غير أي DeprecationWarning من numpy.
+
+    السطر القديم (pd.Timedelta(days=window_days)) كان بيطلّع
+    "The 'generic' unit for NumPy timedelta is deprecated" على numpy الجديد.
+    """
+    s = mc.prepare_sessions(_df())
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        normal = mc.latest_by_tenor(s, window_days=120)
+        numpy_typed = mc.latest_by_tenor(s, window_days=np.int64(120))
+
+    deprecations = [
+        f"{w.category.__name__}: {w.message}"
+        for w in caught
+        if issubclass(w.category, DeprecationWarning)
+    ]
+    assert deprecations == [], deprecations
+
+    # نفس النتيجة بالظبط في الحالتين: آخر عطاء لكل أجل داخل النافذة
+    assert sorted(normal["tenor"]) == [91, 182, 357, 364]
+    assert normal.equals(numpy_typed)
