@@ -6,7 +6,7 @@
 دي مقارنة تقديرية: السعر الفعلي ممكن يختلف حسب طريقة الشراء.
 """
 
-from datetime import date
+from datetime import date, timedelta
 from typing import Any, Dict, Optional
 
 import pandas as pd
@@ -109,7 +109,11 @@ def latest_by_tenor(sessions: pd.DataFrame, window_days: int = 120) -> pd.DataFr
     if sessions is None or sessions.empty:
         return pd.DataFrame(columns=["tenor", "yield", "session"])
     newest = sessions["session"].max()
-    recent = sessions[sessions["session"] >= newest - pd.Timedelta(days=window_days)]
+    # بنخصم النافذة بـ timedelta من مكتبة بايثون القياسية بدل pd.Timedelta:
+    # numpy الجديد بيعتبر بناء timedelta بوحدة "generic" مهجور، وبيطلع
+    # DeprecationWarning من السطر ده. النتيجة واحدة بالظبط (Timestamp - timedelta).
+    # int() كمان بيمنع تمرير نوع numpy (np.int64) لأيام النافذة.
+    recent = sessions[sessions["session"] >= newest - timedelta(days=int(window_days))]
     last = recent.sort_values("session").groupby("tenor", as_index=False).tail(1)
     return last.sort_values("tenor").reset_index(drop=True)
 
