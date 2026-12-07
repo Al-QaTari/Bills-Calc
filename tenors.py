@@ -73,7 +73,9 @@ def normalize_tenor_column(
 
 
 def _session_dt(series: pd.Series) -> pd.Series:
-    return pd.to_datetime(series, dayfirst=True, errors="coerce")
+    # تنسيق صريح (يوم/شهر/سنة) بدل استنتاج pandas: الاستنتاج ممكن يقلب اليوم والشهر
+    # في صمت، والنتيجة هنا بتحدد أنهي جلسة "الأحدث" فبتغيّر رقم معروض على الشاشة.
+    return pd.to_datetime(series, format="%d/%m/%Y", errors="coerce")
 
 
 def latest_active_rows(

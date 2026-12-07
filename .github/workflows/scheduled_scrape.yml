@@ -25,6 +25,10 @@ on:
     - cron: '7 8,10,12 * * *'
       timezone: 'Africa/Cairo'
 
+# قراءة فقط افتراضيًا: الوظائف اللي بتحتاج كتابة بتعلن contents: write عند نفسها.
+permissions:
+  contents: read
+
 jobs:
   gate:
     runs-on: ubuntu-latest
@@ -33,7 +37,7 @@ jobs:
       run: ${{ steps.check.outputs.run }}
     steps:
       - name: Check out the gate scripts only
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           sparse-checkout: |
             scripts/gate_check.py
@@ -44,7 +48,7 @@ jobs:
       # بايثون من setup-python مش بايثون النظام: pip على بايثون النظام في ubuntu-latest
       # ممكن يرفض التثبيت (externally-managed-environment) فالبوابة كانت هتفشل-مفتوحة دايمًا.
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.11'
 
@@ -104,16 +108,16 @@ jobs:
       contents: read
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Cache pip
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/pip
           key: pip-${{ hashFiles('requirements.txt') }}
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.11'
 
@@ -156,23 +160,23 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       # كاش للحزم والمتصفح: السحب الحقيقي كان 92 ثانية، معظمها تثبيت الحزم والمتصفح
       - name: Cache pip
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/pip
           key: pip-${{ hashFiles('requirements.txt') }}
 
       - name: Cache Playwright browsers
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/ms-playwright
           key: pw-${{ hashFiles('requirements.txt') }}
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.11'
 
@@ -260,7 +264,7 @@ jobs:
         run: echo "date=$(python scripts/latest_session.py 2>/dev/null || echo unknown)" >> "$GITHUB_OUTPUT"
 
       - name: Commit and push if data changed
-        uses: stefanzweifel/git-auto-commit-action@v5
+        uses: stefanzweifel/git-auto-commit-action@b863ae1933cb653a53c021fe36dbb774e1fb9403 # v5.2.0
         with:
           commit_message: "Update CBE historical data [BOT] - session ${{ steps.session.outputs.date }}"
           # هذا النمط يضمن أن الـ commit يحدث فقط إذا تغير ملف قاعدة البيانات

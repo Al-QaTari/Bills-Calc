@@ -91,6 +91,8 @@ def test_validate_rejects_implausible_yield(bad_yield):
 
 def test_validate_rejects_non_numeric_yield():
     df = _valid_df()
+    # العمود نصي مؤقتًا: الكتابة في عمود float بقيمة نصية deprecated في pandas
+    df["yield"] = df["yield"].astype(object)
     df.loc[0, "yield"] = "غير متاح"
     with pytest.raises(ValueError, match="غير رقمية"):
         validate_scraped_data(df)

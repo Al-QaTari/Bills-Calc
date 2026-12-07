@@ -790,7 +790,10 @@ def validate_scraped_data(
             f"{bad_tenor[tenor_col].tolist()}"
         )
 
-    session_dt = pd.to_datetime(out[session_col], dayfirst=True, errors="coerce")
+    # تنسيق صريح (يوم/شهر/سنة) بدل ما pandas تستنتج التنسيق بنفسها: الاستنتاج بيقبل
+    # يقرا 05/11 على إنه 11 مايو لو أول قيمة في العمود كانت بتنسيق شهر/يوم، والغلط
+    # بيعدّي في صمت. نفس التنسيق اللي السكرابر بيقرا بيه الصفحة فوق.
+    session_dt = pd.to_datetime(out[session_col], format="%d/%m/%Y", errors="coerce")
     if session_dt.isna().any():
         raise ValueError(
             f"تواريخ جلسة غير مقروءة: {out.loc[session_dt.isna(), session_col].tolist()}"
