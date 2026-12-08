@@ -3,6 +3,7 @@
 import csv
 import os
 import re
+import shutil
 import subprocess
 import sys
 from datetime import datetime
@@ -174,6 +175,32 @@ LOCAL_PG = (
 )
 
 
+def _require_backup_toolchain():
+    """gpg وpg_dump 17+ وpsql لازم يكونوا موجودين فعلاً.
+
+    قبل كده كان الاختبار بيتخطى (skip) لو pg_dump أقدم من 17، فالـ CI كان يفضل
+    أخضر وهو مش مجرب النسخ الاحتياطي ولا مرة. دلوقتي بيفشل برسالة تقول بالظبط
+    إيه الناقص وإزاي يتثبت (الـ CI بيثبت postgresql-client-17).
+    """
+    missing = [b for b in ("gpg", "pg_dump", "psql") if not shutil.which(b)]
+    if missing:
+        pytest.fail(
+            "backup toolchain missing: %s. Install gpg and PostgreSQL client 17 "
+            "(postgresql-client-17) and put its bin directory on PATH."
+            % ", ".join(missing)
+        )
+    ver = subprocess.run(
+        ["pg_dump", "--version"], capture_output=True, text=True
+    ).stdout
+    found = re.search(r"(\d+)", ver)
+    if not found or int(found.group(1)) < 17:
+        pytest.fail(
+            "pg_dump 17+ is required, found: %s. Install postgresql-client-17 "
+            "(see .github/workflows/quality_check.yml) and put "
+            "/usr/lib/postgresql/17/bin on PATH." % (ver.strip() or "unknown")
+        )
+
+
 def test_ledger_row_cap_blocks_new_rows_and_never_touches_old_ones(monkeypatch):
     import datetime as dt
 
@@ -304,15 +331,7 @@ def test_archive_without_shrink_frees_nothing_and_with_shrink_gives_space_back(
 
 @pytest.mark.skipif(not LOCAL_PG, reason="needs a LOCAL PostgreSQL test database")
 def test_backup_script_raises_storage_alert_on_a_really_filled_database(tmp_path):
-    import shutil
-
-    if not (shutil.which("gpg") and shutil.which("pg_dump") and shutil.which("psql")):
-        pytest.skip("needs gpg, pg_dump, psql")
-    ver = subprocess.run(
-        ["pg_dump", "--version"], capture_output=True, text=True
-    ).stdout
-    if int(re.findall(r"\d+", ver)[0]) < 17:
-        pytest.skip("pg_dump 17+ needed")
+    _require_backup_toolchain()
     e = dm.make_engine()
     with e.begin() as c:
         c.execute(text("DROP TABLE IF EXISTS fill_test"))
@@ -408,15 +427,7 @@ def test_backup_script_measures_all_databases_with_a_safe_fallback():
 
 @pytest.mark.skipif(not LOCAL_PG, reason="needs a LOCAL PostgreSQL test database")
 def test_storage_size_counts_all_databases_and_falls_back_to_current(tmp_path):
-    import shutil
-
-    if not (shutil.which("gpg") and shutil.which("pg_dump") and shutil.which("psql")):
-        pytest.skip("needs gpg, pg_dump, psql")
-    ver = subprocess.run(
-        ["pg_dump", "--version"], capture_output=True, text=True
-    ).stdout
-    if int(re.findall(r"\d+", ver)[0]) < 17:
-        pytest.skip("pg_dump 17+ needed")
+    _require_backup_toolchain()
     e = dm.make_engine()
     with e.connect() as c:
         total = c.execute(
@@ -519,3 +530,71 @@ def test_two_writers_of_the_same_new_session_both_succeed(tmp_path, monkeypatch)
     assert errors == []
     assert len(rows) == 4
     assert len({r[0] for r in rows}) == 1
+
+
+# ---------------- F1: السحب الناقص مش بيمسح آجال متخزنة ----------------
+def _frame(tenors, session="20/11/2026"):
+    import pandas as pd
+
+    return pd.DataFrame(
+        {
+            C.TENOR_COLUMN_NAME: tenors,
+            C.YIELD_COLUMN_NAME: [25.0] * len(tenors),
+            C.SESSION_DATE_COLUMN_NAME: [session] * len(tenors),
+            C.DATE_COLUMN_NAME: ["2026-11-20 10:00:00"] * len(tenors),
+        }
+    )
+
+
+def _sqlite(tmp_path):
+    import db_manager as dbm
+
+    return dbm.SQLiteDBManager(str(tmp_path / "partial.db"))
+
+
+def test_partial_scrape_does_not_delete_the_missing_tenors(tmp_path):
+    from scrape_guards import PartialScrapeError
+
+    store = _sqlite(tmp_path)
+    store.save_data(_frame([91, 182, 273, 364]))
+    with pytest.raises(PartialScrapeError) as caught:
+        store.save_data(_frame([91, 182]))
+    assert "273" in str(caught.value) and "364" in str(caught.value)
+
+    kept = store.load_all_historical_data()
+    assert sorted(kept[C.TENOR_COLUMN_NAME].tolist()) == [91, 182, 273, 364]
+
+
+def test_a_complete_scrape_still_saves(tmp_path):
+    store = _sqlite(tmp_path)
+    store.save_data(_frame([91, 182]))
+    store.save_data(_frame([91, 182, 273, 364]))
+    saved = store.load_all_historical_data()
+    assert sorted(saved[C.TENOR_COLUMN_NAME].tolist()) == [91, 182, 273, 364]
+
+
+def test_a_new_tenor_is_not_a_partial_scrape(tmp_path):
+    store = _sqlite(tmp_path)
+    store.save_data(_frame([91, 182]))
+    store.save_data(_frame([91, 182, 364]))  # أجل جديد: بيتحفظ عادي
+    saved = store.load_all_historical_data()
+    assert sorted(saved[C.TENOR_COLUMN_NAME].tolist()) == [91, 182, 364]
+
+
+def test_a_partial_scrape_sends_one_alarm(tmp_path, monkeypatch):
+    import update_data
+
+    sent = []
+    monkeypatch.setattr(
+        update_data,
+        "_telegram_alarm",
+        lambda kind, text, severity="critical": sent.append((kind, text, severity)),
+    )
+    store = _sqlite(tmp_path)
+    store.save_data(_frame([91, 182, 273, 364]))
+    from scrape_guards import PartialScrapeError
+
+    with pytest.raises(PartialScrapeError):
+        store.save_data(_frame([91, 182]))
+    assert [k for k, _, _ in sent] == ["partial_scrape"]
+    assert "273" in sent[0][1]

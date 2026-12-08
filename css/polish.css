@@ -1,5 +1,3 @@
-@import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700;800&display=swap');
-
 /* خط Cairo من جوه المشروع (static/fonts). لو الملف ما اتحملش، المتصفح يكمل على Cairo من جوجل ثم الخطوط البديلة. */
 @font-face {
     font-family: "CairoLocal";
@@ -282,6 +280,27 @@ div[data-testid="stExpander"] summary:hover *, div[data-testid="stExpander"] det
     -webkit-text-fill-color: #ffffff;
 }
 .stApp .stButton > button[kind="primary"]:hover:not(:disabled) { filter: brightness(1.12); }
+/* الزر المعطّل: لازم يبان مقفول في البكسلات مش بس في الـ DOM.
+   قبل كده كان بياخد نفس التدرج اللامع + opacity .55، فيفضل شكله زرار شغّال. */
+.stApp .stButton > button:disabled,
+.stApp .stButton > button[kind="primary"]:disabled,
+.stApp .stButton > button[kind="primary"]:disabled:hover,
+.stApp .stButton > button:disabled:active {
+    background: linear-gradient(135deg, #1f2937 0%, #374151 100%) !important;
+    border: 1.5px solid rgba(255, 255, 255, .10) !important;
+    color: rgba(255, 255, 255, .40) !important;
+    -webkit-text-fill-color: rgba(255, 255, 255, .40) !important;
+    opacity: 1 !important;
+    filter: grayscale(1) brightness(.85) !important;
+    box-shadow: none !important;
+    animation: none !important;
+    cursor: not-allowed !important;
+}
+.stApp .stButton > button:disabled p,
+.stApp .stButton > button[kind="primary"]:disabled p {
+    color: rgba(255, 255, 255, .40) !important;
+    -webkit-text-fill-color: rgba(255, 255, 255, .40) !important;
+}
 div[data-testid="stExpander"] summary svg { color: var(--accent-text) !important; fill: var(--accent-text) !important; }
 
 /* شريط Streamlit العلوي (Deploy والقائمة): اتجاه LTR وتثبيت على الحافة اليمنى حتى لا يخرج من الإطار */
@@ -547,3 +566,123 @@ html[data-app-theme="light"] .bc-toast-x { background: rgba(15, 23, 42, 0.08); c
 /* مربعات آجال الأيام في البيانات التاريخية (الـ multiselect الوحيد في التطبيق): في الوضع الفاتح أحمر أغمق عشان الأبيض يبان (تباين 5.6 بدل 3.3) */
 html[data-app-theme="light"] .stApp.stApp [data-testid="stMultiSelectTagsContainer"]>span>span{background-color:#c62828 !important}
 .st-key-update_status_slot,[data-testid="stLayoutWrapper"]:has(>.st-key-update_status_slot){display:none !important}
+
+/* حقول القيمة الاسمية: زرارين ± حوالين الحقل بخطوة 25,000.
+   مقاس اللمس 46px (كانت أزرار التطبيق 32px، وهو من العناصر المفتوحة في المراجعة). */
+/* أرقام القيمة الاسمية تتقري من الشمال لليمين: من غير كده السالب بيتعرض
+   "5000-" لأن الحقل RTL، والمستخدم يقراه 5000 بشَرطة. */
+.stApp.stApp .st-key-face_value_text input {
+    direction: ltr !important;
+    text-align: right !important;
+}
+/* صف حقل القيمة الاسمية يفضل أفقي على كل المقاسات (أعمدة Streamlit بتتكدس
+   عمودي على الموبايل فكانت الزرارين بيتحطوا فوق وتحت الحقل). */
+.stApp.stApp .st-key-face_value_row {
+    display: flex !important;
+    flex-direction: row !important;
+    align-items: flex-end !important;
+    gap: 0.4rem !important;
+    flex-wrap: nowrap !important;
+}
+.stApp.stApp .st-key-face_value_row > [data-testid="stElementContainer"] {
+    flex: 0 0 auto !important;
+    width: auto !important;
+}
+/* الحقل بيلين لحد ما الصف كله يدخل جوه عموده: من غير min-width:0 الحقل
+   بياخد عرضه الطبيعي والصف بيزقط ناحية عمود معدل العائد جنبه.
+   (كلاس st-key-face_value_text على حاوية العنصر نفسها، مش جواها.) */
+.stApp.stApp .st-key-face_value_row > .st-key-face_value_text {
+    flex: 1 1 0 !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+}
+.stApp.stApp .st-key-face_value_row [data-testid="stTextInput"],
+.stApp.stApp .st-key-face_value_row [data-testid="stTextInput"] > div,
+.stApp.stApp .st-key-face_value_row [data-baseweb="input"],
+.stApp.stApp .st-key-face_value_row input {
+    min-width: 0 !important;
+    width: 100% !important;
+    max-width: 100% !important;
+}
+/* الزرار بيتلف في أكتر من حاوية (stButton ثم stTooltipHoverTarget)، وعلى
+   الموبايل الحاوية الداخلية بتتصفّر فيختفي الزرار. بنثبّت العرض على السلسلة
+   كلها، مش على الزرار لوحده. */
+.stApp.stApp .st-key-face_value_dec [data-testid="stButton"],
+.stApp.stApp .st-key-face_value_inc [data-testid="stButton"],
+.stApp.stApp .st-key-face_value_dec [data-testid="stTooltipHoverTarget"],
+.stApp.stApp .st-key-face_value_inc [data-testid="stTooltipHoverTarget"] {
+    width: 42px !important;
+    min-width: 42px !important;
+    flex: 0 0 auto !important;
+}
+.stApp.stApp .st-key-face_value_dec button,
+.stApp.stApp .st-key-face_value_inc button {
+    min-width: 42px !important;
+    width: 42px !important;
+    min-height: 46px !important;
+    height: 46px !important;
+    padding: 0 !important;
+    font-size: 20px !important;
+    font-weight: 800 !important;
+    line-height: 1 !important;
+}
+.stApp.stApp .st-key-face_value_dec button p,
+.stApp.stApp .st-key-face_value_inc button p {
+    font-size: 20px !important;
+    line-height: 1 !important;
+}
+
+/* =============================================================================
+   أهداف اللمس على الموبايل
+   أزرار Streamlit الداخلية (زيادة/نقصان حقل الأرقام، سهم القائمة المنسدلة،
+   إزالة وسم الاختيار المتعدد) كانت 32x36 و14x6، صغيرة على اللمس. بنكبّرها
+   على الشاشات الضيقة بس، عشان شكل الديسكتوب ما يتغيّرش.
+   ============================================================================= */
+@media (max-width: 640px) {
+    .stApp.stApp [data-testid="stNumberInputStepDown"],
+    .stApp.stApp [data-testid="stNumberInputStepUp"] {
+        min-width: 44px !important;
+        min-height: 44px !important;
+    }
+    .stApp.stApp [data-testid="stSelectbox"] [data-baseweb="select"] button,
+    .stApp.stApp [data-testid="stMultiSelect"] [data-baseweb="select"] button {
+        min-width: 44px !important;
+        min-height: 44px !important;
+    }
+    .stApp.stApp [data-testid="stMultiSelect"] [data-baseweb="tag"] button {
+        min-width: 32px !important;
+        min-height: 32px !important;
+    }
+    .stApp.stApp [data-testid="stMultiSelect"] button {
+        min-height: 40px !important;
+    }
+    /* أزرار Streamlit الداخلية اللي مالهاش data-testid: سهم فتح القائمة،
+       وإزالة وسم الأجل، و"مسح الكل". */
+    .stApp.stApp button[aria-label="Open"] {
+        min-width: 44px !important;
+        min-height: 44px !important;
+    }
+    .stApp.stApp button[aria-label^="Remove"] {
+        min-width: 32px !important;
+        min-height: 32px !important;
+    }
+    .stApp.stApp button[aria-label="Clear all"] {
+        min-width: 44px !important;
+        min-height: 44px !important;
+    }
+}
+
+/* نقطة لون الأجل: نفس لون الإطار والخط في الرسم (اللون جاي من tenors.py inline).
+   بدّلت الإيموجي القديم (دائرة بيضاء/زرقاء) عشان ما يبقاش فيه لونين للأجل الواحد. */
+.tenor-dot {
+    display: inline-block;
+    width: 0.72em;
+    height: 0.72em;
+    border-radius: 50%;
+    vertical-align: middle;
+    flex: none;
+}
+.tenor-dot--lg {
+    width: 0.85em;
+    height: 0.85em;
+}

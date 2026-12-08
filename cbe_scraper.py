@@ -3,12 +3,13 @@ import asyncio
 import logging
 import os
 import platform
+import re
 import subprocess
 import sys
 import threading
 from contextlib import contextmanager
 from io import StringIO
-from typing import Callable, List, Optional
+from typing import Callable, List, Optional, Tuple
 
 import pandas as pd
 import redis
@@ -108,6 +109,74 @@ def suppress_output():
         devnull.close()
 
 
+SCRAPE_READABLE = "READABLE"
+SCRAPE_NOT_PUBLISHED = "NOT_PUBLISHED"
+SCRAPE_LAYOUT_CHANGED = "LAYOUT_CHANGED"
+
+
+def _build_soup(page_source: str):
+    """تحليل واحد للصفحة: نفس الـ soup بيتستخدم في التصنيف والتحليل."""
+    try:
+        return BeautifulSoup(page_source, "lxml")
+    except Exception:  # noqa: BLE001
+        return BeautifulSoup(page_source, "html.parser")
+
+
+def _header_cells(table):
+    """(خلايا رأس الجدول، صف الرأس لو كان td) — th لو موجودة، وإلا أول صف.
+
+    صفحة البنك المركزي بستخدم th، لكن مش مضمون في أي تعديل جاي، والفرق بين
+    «رؤوس مش أرقام» و«مفيش رؤوس خالص» هو الفرق بين تنبيه عطل وسكوت.
+    """
+    th_cells = table.find_all("th")
+    if th_cells:
+        return [c.get_text(strip=True) for c in th_cells], None
+    first_row = table.find("tr")
+    if first_row is None:
+        return [], None
+    return [c.get_text(strip=True) for c in first_row.find_all("td")], first_row
+
+
+def classify_results_page(page_source: str, soup=None) -> Tuple[str, str]:
+    """تصنيف صفحة النتائج من شكل جدولها، مش من عدد الصفوف لوحده.
+
+    «العلامات موجودة وصفر صفوف» بتوصف حالتين مختلفتين تمامًا: صفحة لسه ما نزلتش
+    نتائج (عادي، تسكت) وصفحة اتغير شكلها (عطل، تنبه مرة). الفرق هنا في الشكل:
+    رؤوس أعمدة أرقام آجال + صفوف موجودة = مقروءة، رؤوس مش أرقام = اتغيرت.
+    """
+    if not BS4_AVAILABLE:
+        return SCRAPE_LAYOUT_CHANGED, "BeautifulSoup غير متوفر، فمش ممكن نقرأ الصفحة."
+
+    if soup is None:
+        soup = _build_soup(page_source)
+
+    headers = soup.find_all(
+        lambda tag: tag.name == "h2" and "النتائج" in tag.get_text()
+    )
+    if not headers:
+        return (
+            SCRAPE_LAYOUT_CHANGED,
+            "رأس «النتائج» مش موجود في الصفحة، مع إن العلامات الأساسية موجودة.",
+        )
+    table = headers[0].find_next("table")
+    if table is None:
+        return SCRAPE_NOT_PUBLISHED, "مفيش جدول نتائج تحت العنوان لسه."
+    header_cells, header_row = _header_cells(table)
+    tenor_columns = [c for c in header_cells if re.fullmatch(r"\d+", c or "")]
+    body_rows = [
+        tr for tr in table.find_all("tr") if tr is not header_row and tr.find_all("td")
+    ]
+    if not tenor_columns:
+        return (
+            SCRAPE_LAYOUT_CHANGED,
+            "رؤوس الجدول مش أعمدة آجال رقمية. المتوقع أرقام آجال مثل 91/182/273/364، "
+            f"والموجود: {' | '.join(header_cells) or 'مفيش رؤوس'}.",
+        )
+    if not body_rows:
+        return SCRAPE_NOT_PUBLISHED, "الجدول موجود بأعمدة صح لكن من غير صفوف نتائج بعد."
+    return SCRAPE_READABLE, ""
+
+
 class CbeScraper(YieldDataSource):
     def __init__(self):
         self.redis_client = None
@@ -150,6 +219,9 @@ class CbeScraper(YieldDataSource):
             logger.error(f"❌ فشل إنشاء نظام التخزين المؤقت: {e}")
             self.cache = None
 
+    last_page_state: str = ""
+    last_page_reason: str = ""
+
     def _verify_page_structure(self, page_source: str) -> None:
         """التحقق من هيكل الصفحة: علامة أساسية ناقصة = RuntimeError (مفيش ابتلاع للخطأ)."""
         essential_markers = getattr(
@@ -162,18 +234,16 @@ class CbeScraper(YieldDataSource):
                     f"Page structure verification failed! Marker '{marker}' not found."
                 )
 
-    def _parse_cbe_html(self, page_source: str) -> Optional[pd.DataFrame]:
+    def _parse_cbe_html(self, page_source: str, soup=None) -> Optional[pd.DataFrame]:
         """تحليل HTML وإستخراج البيانات"""
         if not BS4_AVAILABLE:
             logger.error("❌ BeautifulSoup غير متوفر للتحليل")
             return None
 
-        try:
-            soup = BeautifulSoup(page_source, "lxml")
-        except Exception:
+        if soup is None:
             try:
-                soup = BeautifulSoup(page_source, "html.parser")
-            except Exception as e:
+                soup = _build_soup(page_source)
+            except Exception as e:  # noqa: BLE001
                 logger.error(f"❌ فشل تحليل HTML: {e}")
                 return None
 
@@ -193,6 +263,9 @@ class CbeScraper(YieldDataSource):
                 try:
                     dates_table = header.find_next("table")
                     if not dates_table:
+                        logger.warning(
+                            "⚠️ قسم نتائج من غير جدول تواريخ — القسم ده مش هيتحلل"
+                        )
                         continue
 
                     dates_df = pd.read_html(StringIO(str(dates_table)))[0]
@@ -205,6 +278,10 @@ class CbeScraper(YieldDataSource):
 
                     session_dates_row = dates_df[dates_df.iloc[:, 0] == "تاريخ الجلسة"]
                     if session_dates_row.empty or not tenors:
+                        logger.warning(
+                            "⚠️ قسم من غير صف «تاريخ الجلسة» أو من غير أعمدة آجال — "
+                            "القسم ده مش هيتحلل"
+                        )
                         continue
 
                     session_dates = session_dates_row.iloc[
@@ -235,10 +312,17 @@ class CbeScraper(YieldDataSource):
                     )
 
                     if not accepted_bids_header:
+                        logger.warning(
+                            "⚠️ قسم من غير عنوان «العروض المقبولة» — القسم ده مش هيتحلل"
+                        )
                         continue
 
                     yields_table = accepted_bids_header.find_next("table")
                     if not yields_table:
+                        logger.warning(
+                            "⚠️ عنوان «العروض المقبولة» من غير جدول عوائد — "
+                            "القسم ده مش هيتحلل"
+                        )
                         continue
 
                     yields_df_raw = pd.read_html(StringIO(str(yields_table)))[0]
@@ -252,6 +336,10 @@ class CbeScraper(YieldDataSource):
                     ]
 
                     if yield_row.empty:
+                        logger.warning(
+                            "⚠️ جدول العوائد من غير صف «متوسط العائد المرجح» — "
+                            "القسم ده مش هيتحلل"
+                        )
                         continue
 
                     yield_series = yield_row.iloc[0, 1:].astype(float)
@@ -541,7 +629,13 @@ class CbeScraper(YieldDataSource):
 
                         # التحقق من هيكل الصفحة وتحليلها
                         self._verify_page_structure(page_source)
-                        result = self._parse_cbe_html(page_source)
+                        # شكل الصفحة بيتسجل قبل التحليل: صفر صفوف مش دليل عطل،
+                        # والحكم على الشكل هو اللي بيفرق بين «لسه مانزلتش» و«اتغيرت».
+                        page_soup = _build_soup(page_source)
+                        self.last_page_state, self.last_page_reason = (
+                            classify_results_page(page_source, soup=page_soup)
+                        )
+                        result = self._parse_cbe_html(page_source, soup=page_soup)
 
                         if result is None or result.empty:
                             logger.warning("⚠️ تم الحصول على بيانات فارغة من الصفحة")
@@ -860,9 +954,16 @@ async def fetch_and_update_data_async(
         )
 
         if latest_data is None or latest_data.empty:
+            state = getattr(data_source, "last_page_state", "") or SCRAPE_NOT_PUBLISHED
+            reason = getattr(data_source, "last_page_reason", "")
             if status_callback:
-                status_callback("لم يتم العثور على بيانات جديدة على الموقع")
-            return False
+                status_callback(
+                    "شكل صفحة النتائج اتغير"
+                    if state == SCRAPE_LAYOUT_CHANGED
+                    else "لا توجد نتائج جديدة على الموقع بعد"
+                )
+            # الحالة بترجع للفوق عشان تتفرق: لسه مانزلتش (تسكت) مقابل اتغيرت (تنبه مرة)
+            return {"state": state, "reason": reason}
 
         # الخطوة 1.5: فحص المعقولية قبل أي حفظ — لو القيم مستحيلة يُرفع ValueError
         # فلا يُحفظ شيء ويتعامل معه update_data كفشل (تنبيه + عداد الفشل المستمر)
