@@ -47,7 +47,7 @@ _state: dict = {
     "stderr": "",
     "run_id": 0,
     # نتيجة التشغيل للواجهة:
-    #   new_data | no_new_data | failed  (التحديث الشامل، من سطر BC_RESULT)
+    #   new_data | no_new_data | layout_changed | failed  (التحديث الشامل، من سطر BC_RESULT)
     #   db_newer | db_same | db_empty   (التحديث السريع، من قراءة القاعدة)
     "result": None,
     # تفاصيل التحديث السريع (أحدث جلسة، وقت آخر حفظ، هل فيه أحدث) — الشامل مبيستخدمهاش
@@ -62,7 +62,12 @@ def parse_result(stdout: Optional[str]) -> Optional[str]:
         line = line.strip()
         if line.startswith("BC_RESULT:"):
             found = line.split(":", 1)[1].strip()
-    return found if found in ("new_data", "no_new_data", "failed") else None
+    # layout_changed: الصفحة اتغير شكلها (التشغيلة نجحت والتنبيه اتبعت) — لازم توصل للواجهة
+    return (
+        found
+        if found in ("new_data", "no_new_data", "layout_changed", "failed")
+        else None
+    )
 
 
 def _tail(text: Optional[str]) -> str:

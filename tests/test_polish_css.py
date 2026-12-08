@@ -62,7 +62,7 @@ def test_english_enter_hint_is_hidden():
 
 def test_headline_card_and_filter_chip_rules_exist():
     css = _read("styles.css")
-    for color in ("#fbbf24", "#60a5fa", "#a78bfa", "#cbd5e1"):
+    for color in ("#fbbf24", "#22d3ee", "#a78bfa", "#f472b6"):
         assert color in css
 
 
@@ -77,3 +77,10 @@ def test_mobile_tap_targets_are_at_least_44px():
 def test_marquee_edge_fade_mask():
     css = _read("styles.css")
     assert "mask-image" in css and ".bc-mq" in css
+
+
+def test_disabled_button_is_visibly_muted():
+    css = _read("polish.css")
+    assert "linear-gradient(135deg, #1f2937 0%, #374151 100%)" in css
+    assert "grayscale(1) brightness(.85)" in css
+    assert "cursor: not-allowed" in css

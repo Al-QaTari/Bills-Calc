@@ -864,3 +864,115 @@ def test_admin_alert_cache_path_matches_update_data():
     assert os.path.abspath(sap.ALERT_CACHE_FILE) == os.path.abspath(
         str(ud.ALERT_CACHE_FILE)
     )
+
+
+# ---------------- نتيجة الصفحة (dict) من main() ----------------
+def _run_main_with_page_state(monkeypatch, state):
+    """main() بالكامل، والجلب بس متستبدل: النتيجة dict بحالة الصفحة."""
+    import update_data as ud
+
+    alerts = []
+    posts = []
+
+    class FakeAdapter:
+        engine = None
+
+        def get_latest_session_date(self):
+            return "03/12/2026"
+
+        def detect_data_gaps(self):
+            return []
+
+    async def fake_fetch(*a, **k):
+        return {"state": state, "reason": "رؤوس الأعمدة بقت نصوص"}
+
+    monkeypatch.setattr(ud, "safe_fetch_and_update", fake_fetch)
+    monkeypatch.setattr(ud, "_initialize_services", lambda: [FakeAdapter()])
+    monkeypatch.setattr(ud, "_init_failure_tracker", lambda **k: None)
+    monkeypatch.setattr(
+        ud, "_send_alert", lambda *a, **k: alerts.append(k.get("kind") or "send_alert")
+    )
+    monkeypatch.setattr(ud, "_post_alarm_text", lambda text: posts.append(text) or True)
+    monkeypatch.setattr(ud, "_telegram_alarm", lambda *a, **k: alerts.append("alarm"))
+    monkeypatch.setattr(
+        ud, "_check_and_send_telegram_alerts_blocking", lambda *a, **k: None
+    )
+    monkeypatch.setattr(
+        ud, "_check_missed_auction", lambda *a, **k: alerts.append("missed")
+    )
+    monkeypatch.setattr(ud, "LAST_RESULT", "unset", raising=False)
+    asyncio.run(ud.main(True))
+    return ud.LAST_RESULT, alerts, posts
+
+
+def test_not_published_page_ends_green_without_an_update_failed_alert(monkeypatch):
+    last, alerts, posts = _run_main_with_page_state(monkeypatch, "NOT_PUBLISHED")
+    assert last == "no_new_data"  # مش "failed"
+    assert "update_failed" not in alerts
+    assert "alarm" not in alerts
+    assert posts == []  # سكوت
+    assert "missed" in alerts  # مسار «مفيش بيانات» بيفحص العطاء الفايت
+
+
+def test_layout_changed_page_ends_green_with_exactly_one_alert(monkeypatch):
+    last, alerts, posts = _run_main_with_page_state(monkeypatch, "LAYOUT_CHANGED")
+    assert last == "layout_changed"
+    assert "update_failed" not in alerts
+    assert len(posts) == 1
+    assert "رؤوس الأعمدة بقت نصوص" in posts[0]
+    assert "missed" not in alerts  # الشكل اتغير = مش وقته نحكم على العطاء
+
+
+# ---------------- layout_changed في الواجهة والرنر ----------------
+def test_parse_result_keeps_layout_changed():
+    assert update_runner.parse_result("BC_RESULT: layout_changed\n") == "layout_changed"
+    assert update_runner.parse_result("BC_RESULT: nonsense\n") is None
+
+
+def test_layout_changed_result_shows_a_clear_warning_line():
+    import ui.home_page as home_page
+
+    level, text = home_page._update_result_message(
+        {"kind": "full", "status": "success", "result": "layout_changed"}
+    )
+    assert level == "warning"  # مش «تم التحديث بنجاح» العام ولا أحمر
+    assert "شكل صفحة نتائج" in text
+    assert "لم تُقرأ النتائج" in text
+
+
+# ---------------- سحب ناقص = تنبيه واحد ----------------
+def test_partial_scrape_sends_one_alert_and_keeps_the_run_red(monkeypatch):
+    import update_data as ud
+    from scrape_guards import PartialScrapeError
+
+    alerts = []
+
+    class FakeAdapter:
+        engine = None
+
+        def get_latest_session_date(self):
+            return "03/12/2026"
+
+        def detect_data_gaps(self):
+            return []
+
+    async def failing_fetch(*a, **k):
+        raise PartialScrapeError("03/12/2026", [273])
+
+    monkeypatch.setattr(ud, "safe_fetch_and_update", failing_fetch)
+    monkeypatch.setattr(ud, "_initialize_services", lambda: [FakeAdapter()])
+    monkeypatch.setattr(ud, "_init_failure_tracker", lambda **k: None)
+    monkeypatch.setattr(
+        ud, "_send_alert", lambda *a, **k: alerts.append(k.get("kind") or "send_alert")
+    )
+    monkeypatch.setattr(ud, "_post_alarm_text", lambda text: True)
+    monkeypatch.setattr(ud, "_telegram_alarm", lambda *a, **k: alerts.append("alarm"))
+    monkeypatch.setattr(
+        ud, "_check_and_send_telegram_alerts_blocking", lambda *a, **k: None
+    )
+
+    with pytest.raises(PartialScrapeError):
+        asyncio.run(ud.main(True))  # التشغيلة تفضل حمرا
+
+    assert "update_failed" not in alerts  # مفيش رسالة تانية لنفس العطل
+    assert "alarm" not in alerts  # وتنبيه الحارس مش متكرر من هنا

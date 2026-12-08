@@ -81,7 +81,7 @@ def test_bar_chart_gives_each_tenor_its_own_colour():
     from tenors import TENOR_COLORS
 
     assert colours == [TENOR_COLORS[t] for t in (91, 182, 273, 364)]
-    assert colours[-1] == "#cbd5e1"  # 364 رمادي فاتح مش ذهبي، عشان ما يتلخبطش مع 91
+    assert colours[-1] == "#f472b6"  # 364 وردي فاتح مش ذهبي، عشان ما يتلخبطش مع 91
 
 
 def test_bar_chart_keeps_bill_markers_inside_the_axis():
@@ -115,32 +115,67 @@ def test_stats_grid_html_keeps_every_value_and_the_last_column():
     assert "dir='rtl'" in html
 
 
-def test_ledger_caption_only_when_the_ledger_has_open_bills(monkeypatch):
-    import ui.historical_data_view as hv
+def _counting_store(monkeypatch, hv, rows, strip_rows=None, authed=False):
+    """مخزن بيعدّ القراءات: مين اتقرا وكام مرة."""
+    import ledger_auth
+
+    calls = {"list_all": 0, "list_strip_rows": 0}
 
     class _Store:
-        def __init__(self, rows):
-            self._rows = rows
-
         def list_all(self):
-            return self._rows
+            calls["list_all"] += 1
+            return rows
 
-    monkeypatch.setattr(hv.ledger, "LedgerStore", lambda: _Store([]))
+        def list_strip_rows(self, include_amounts=False):
+            calls["list_strip_rows"] += 1
+            assert include_amounts is False  # زائر: مفيش مبالغ
+            return rows if strip_rows is None else strip_rows
+
+    monkeypatch.setattr(hv.ledger, "LedgerStore", lambda: _Store())
+    monkeypatch.setattr(ledger_auth, "is_authenticated", lambda: authed)
+    return calls
+
+
+def test_anonymous_page_never_reads_the_whole_ledger(monkeypatch):
+    """زائر مش داخل: قراءة ضيقة مرة واحدة، ومفيش list_all خالص."""
+    import ui.historical_data_view as hv
+
+    calls = _counting_store(monkeypatch, hv, rows=[{"id": 1}, {"id": 2}])
+    bills, has_open = hv._ledger_open_bills()
+    assert bills is None
+    assert has_open is True
+    assert calls == {"list_all": 0, "list_strip_rows": 1}
+
+
+def test_anonymous_page_says_nothing_when_nothing_is_open(monkeypatch):
+    import ui.historical_data_view as hv
+
+    calls = _counting_store(monkeypatch, hv, rows=[{"id": 1, "sold_on": "01/12/2026"}])
+    assert hv._ledger_open_bills() == (None, False)  # مباعش
+    assert calls["list_all"] == 0
     assert hv._ledger_has_open_bills() is False
-    monkeypatch.setattr(
-        hv.ledger,
-        "LedgerStore",
-        lambda: _Store([{"id": 1, "sold_on": "01/12/2026"}]),
-    )
-    assert hv._ledger_has_open_bills() is False  # مباعش
-    monkeypatch.setattr(hv.ledger, "LedgerStore", lambda: _Store([{"id": 2}]))
-    assert hv._ledger_has_open_bills() is True  # لسه مفتوح
+
+
+def test_signed_in_render_reads_the_ledger_once(monkeypatch):
+    """داخل بكلمة المرور: قراءة واحدة بس للرسمة، مش اتنين."""
+    import ui.historical_data_view as hv
+
+    rows = [{"id": 1}, {"id": 2, "sold_on": "01/12/2026"}]
+    calls = _counting_store(monkeypatch, hv, rows=rows, authed=True)
+    bills, has_open = hv._ledger_open_bills()
+    assert [r["id"] for r in bills] == [1]
+    assert has_open is True
+    assert calls == {"list_all": 1, "list_strip_rows": 0}
+
+
+def test_ledger_read_failure_stays_quiet(monkeypatch):
+    import ui.historical_data_view as hv
 
     def _boom():
         raise RuntimeError("db down")
 
     monkeypatch.setattr(hv.ledger, "LedgerStore", _boom)
-    assert hv._ledger_has_open_bills() is False  # القاعدة مش متاحة: منعرضش الجملة
+    assert hv._ledger_open_bills() == (None, False)  # القاعدة مش متاحة: منعرضش الجملة
 
 
 def test_market_section_renders_the_stats_grid_as_html():
@@ -173,11 +208,11 @@ def test_tenor_palette_is_one_constant_without_red_or_green():
 
     assert TENOR_COLORS == {
         91: "#fbbf24",
-        182: "#60a5fa",
+        182: "#22d3ee",
         273: "#a78bfa",
-        364: "#cbd5e1",
+        364: "#f472b6",
     }
-    assert tenor_color(357) == "#cbd5e1"  # أجل قريب من 364 بياخد لونه
+    assert tenor_color(357) == "#f472b6"  # أجل قريب من 364 بياخد لونه
     assert tenor_color(500) == DEFAULT_TENOR_COLOR
 
 
@@ -199,3 +234,31 @@ def test_line_chart_uses_the_shared_palette():
 
     assert hv.tenor_color is __import__("tenors").tenor_color
     assert not hasattr(hv, "TENOR_BAR_COLORS")
+
+
+# ---------------- F7: نص جاي من القاعدة بيتعمله escape عند الحقن ----------------
+def test_session_date_from_the_database_is_escaped_in_the_header_html():
+    from ui.home_page import _auction_header_html
+
+    html = _auction_header_html(
+        "عطاء الخميس", "<b>x</b>\" onload='alert(1)", "<span></span>"
+    )
+    assert "<b>x</b>" not in html
+    assert "&lt;b&gt;x&lt;/b&gt;" in html
+    assert "onload='alert(1)" not in html  # علامة التنصيص اتشفرت
+    assert "&#x27;" in html or "&quot;" in html
+    assert "<span></span>" in html  # البادجات جاية من الكود ومش بتتشفر
+
+
+def test_stats_table_escapes_cells():
+    import pandas as pd
+
+    from ui.historical_data_view import _stats_table_html
+
+    table = pd.DataFrame(
+        {"<i>عمود</i>": ["<script>alert(1)</script>"], "آخر عائد": [25.5]}
+    )
+    html = _stats_table_html(table)
+    assert "<script>" not in html and "&lt;script&gt;" in html
+    assert "<i>عمود</i>" not in html
+    assert "25.50%" in html  # الأرقام زي ما هي

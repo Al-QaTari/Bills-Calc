@@ -12,9 +12,12 @@ from treasury_core.calculations import calculate_primary_yield
 from treasury_core.models import PrimaryYieldResult
 from ui.portfolio import remember_calculation, render_save_to_ledger
 from utils import (
+    clear_notice,
     counted,
     format_currency,
+    format_face_value,
     notify,
+    parse_face_value,
     prepare_arabic_text,
     validate_face_value,
 )
@@ -22,6 +25,70 @@ from utils import (
 # إنشاء خزان للنتائج
 primary_results_repo = Repository[PrimaryYieldResult]("primary_yield")
 logger = logging.getLogger(__name__)
+
+
+# مفتاح حقل القيمة الاسمية في session_state (الحقل نصّي، والقيمة اللي جواه
+# بتتخزن زي ما هي منسّقة بفواصل الآلاف).
+FACE_VALUE_KEY = "face_value_text"
+FACE_VALUE_DEC_KEY = "face_value_dec"
+FACE_VALUE_INC_KEY = "face_value_inc"
+FACE_VALUE_ROW_KEY = "face_value_row"
+
+
+def step_face_value(direction: float) -> None:
+    """زرار ±: بيحرّك القيمة الاسمية خطوة 25,000 جوه الحدود المسموحة."""
+    current = parse_face_value(st.session_state.get(FACE_VALUE_KEY))
+    if current is None:
+        current = float(C.MIN_T_BILL_AMOUNT)
+    stepped = current + direction * float(C.T_BILL_AMOUNT_STEP)
+    stepped = min(max(stepped, float(C.MIN_T_BILL_AMOUNT)), float(C.MAX_T_BILL_AMOUNT))
+    st.session_state[FACE_VALUE_KEY] = format_face_value(stepped)
+
+
+def render_face_value_input() -> float:
+    """حقل القيمة الاسمية: نص بيقبل "25,000" زي ما هو، وزرارين ± بخطوة 25,000.
+
+    الحقل نصّي مش حقل أرقام: حقل الأرقام بيعرض 250000 من غير فواصل آلاف، فمش
+    بيبان لو المستخدم زوّد صفر أو نقصه. هنا بنعيد تنسيق القيمة بفواصل الآلاف
+    بعد كل إدخال صحيح، فشكل الرقم نفسه بيأكد مقداره. بيرجّع NaN لو النص مش
+    رقم مفهوم، عشان validate_face_value يقول "غير صحيحة" بدل رسالة الحد الأدنى.
+    """
+    if FACE_VALUE_KEY not in st.session_state:
+        st.session_state[FACE_VALUE_KEY] = format_face_value(C.MIN_T_BILL_AMOUNT)
+    else:
+        # إعادة التنسيق لازم تكون قبل رسم الحقل: Streamlit بيرفض تعديل مفتاح
+        # ويدجت بعد رسمه في نفس التشغيل.
+        _parsed = parse_face_value(st.session_state.get(FACE_VALUE_KEY))
+        if _parsed is not None and validate_face_value(_parsed) is None:
+            _canonical = format_face_value(_parsed)
+            if st.session_state[FACE_VALUE_KEY] != _canonical:
+                st.session_state[FACE_VALUE_KEY] = _canonical
+    # صف أفقي واحد: "−" يمين و"+" شمال زي حقل الأرقام القديم. الحاوية بـ key
+    # عشان CSS يخليها صف واحد على الموبايل كمان: أعمدة Streamlit بتتكدس عمودي
+    # على الشاشات الضيقة، وكانت بتخلي الزرارين فوق وتحت الحقل.
+    with st.container(key=FACE_VALUE_ROW_KEY):
+        st.button(
+            "\u2212",
+            key=FACE_VALUE_DEC_KEY,
+            on_click=step_face_value,
+            args=(-1,),
+            width="stretch",
+        )
+        raw_text = st.text_input(
+            label="القيمة الاسمية",
+            label_visibility="collapsed",
+            key=FACE_VALUE_KEY,
+            placeholder=format_face_value(C.MIN_T_BILL_AMOUNT),
+        )
+        st.button(
+            "+",
+            key=FACE_VALUE_INC_KEY,
+            on_click=step_face_value,
+            args=(1,),
+            width="stretch",
+        )
+    parsed = parse_face_value(raw_text)
+    return float("nan") if parsed is None else parsed
 
 
 def render_primary_yield_calculator():
@@ -36,15 +103,7 @@ def render_primary_yield_calculator():
                 """<div class='input-label'>القيمة الاسمية (جنيه)</div>""",
                 unsafe_allow_html=True,
             )
-            face_value = st.number_input(
-                label="القيمة الاسمية",
-                label_visibility="collapsed",
-                min_value=0.0,
-                max_value=10000000.0,
-                value=25000.0,
-                step=C.T_BILL_AMOUNT_STEP,
-                format="%.0f",
-            )
+            face_value = render_face_value_input()
         with col2:
             st.markdown(
                 """<div class='input-label'>معدل العائد (%)</div>""",
@@ -135,6 +194,9 @@ def render_primary_yield_calculator():
         face_value_error = validate_face_value(face_value)
         if face_value_error:
             notify("error", prepare_arabic_text(face_value_error))
+        else:
+            # القيمة بقت سليمة: كارت الخطأ القديم بيتقفل، ما يفضلش جنب نتيجة صحيحة
+            clear_notice("error")
 
         # زر الحساب وسط الشاشة
         calculate_button = st.button(
@@ -187,7 +249,10 @@ def render_primary_yield_calculator():
             **(primary_results_repo.get("inputs") or {}),
         )
 
-    if primary_results_repo.exists("latest"):
+    # زرار الحفظ في المحفظة بيظهر بس لما المدخلات الحالية سليمة: النتيجة
+    # المعروضة ممكن تكون لمدخلات قديمة، والزرار بيسجّل بيه إذن بقيمة مش اللي
+    # قدامه على الشاشة.
+    if not face_value_error and primary_results_repo.exists("latest"):
         render_save_to_ledger()
 
 

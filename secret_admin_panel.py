@@ -73,8 +73,64 @@ def _rerun_here() -> None:
 
 
 class AlertManager:
-    def __init__(self):
+    def __init__(self, engine=None):
+        # القاعدة هي المصدر الدائم للتنبيهات اللي اتبعتت. الملف المحلي (الكاش)
+        # بيضيع مع كل تشغيل على Streamlit Cloud، فكان التنبيه الواحد ممكن يوصل
+        # مرتين: مرة من التشغيل المجدول (اللي بيستخدم القاعدة) ومرة من اللوحة.
+        self.engine = engine
+        self._init_db_table()
         self.cache = self._load_cache()
+
+    def _init_db_table(self):
+        if self.engine is None:
+            return
+        from sqlalchemy import text
+
+        try:
+            with self.engine.begin() as conn:
+                conn.execute(
+                    text(
+                        "CREATE TABLE IF NOT EXISTS sent_alerts "
+                        "(alert_hash VARCHAR(64) PRIMARY KEY, sent_at VARCHAR(40))"
+                    )
+                )
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"تعذر تجهيز جدول التنبيهات في القاعدة ({e})")
+            self.engine = None
+
+    def _db_has(self, alert_hash: str) -> bool:
+        if self.engine is None:
+            return False
+        from sqlalchemy import text
+
+        with self.engine.connect() as conn:
+            row = conn.execute(
+                text("SELECT 1 FROM sent_alerts WHERE alert_hash = :h"),
+                {"h": alert_hash},
+            ).first()
+        return row is not None
+
+    def _db_mark(self, alert_hash: str) -> bool:
+        """بترجع True لو احنا اللي سجلناه، وFalse لو حد سبقنا (ومنبعتش تاني)."""
+        if self.engine is None:
+            return False
+        from sqlalchemy import text
+        from sqlalchemy.exc import IntegrityError
+
+        try:
+            with self.engine.begin() as conn:
+                conn.execute(
+                    text(
+                        "INSERT INTO sent_alerts (alert_hash, sent_at) VALUES (:h, :t)"
+                    ),
+                    {"h": alert_hash, "t": datetime.now().isoformat()},
+                )
+            return True
+        except IntegrityError:
+            return False
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"تعذر تسجيل التنبيه في القاعدة ({e})")
+            return False
 
     def _load_cache(self) -> dict:
         """تحميل كاش التنبيهات مع إنشاء ملف جديد إذا لم يكن موجود"""
@@ -108,13 +164,18 @@ class AlertManager:
         return hashlib.md5(key.encode("utf-8")).hexdigest()
 
     def is_duplicate(self, alert: dict) -> bool:
-        """التحقق إذا التنبيه تم إرساله من قبل"""
+        """التحقق إذا التنبيه تم إرساله من قبل (القاعدة أولًا، والملف بديل)"""
+        alert_hash = self._generate_hash(alert)
+        if self.engine is not None:
+            return self._db_has(alert_hash)
         self.cache = self._cleanup_old_entries()
-        return self._generate_hash(alert) in self.cache.get("alerts", {})
+        return alert_hash in self.cache.get("alerts", {})
 
     def mark_sent(self, alert: dict) -> bool:
         """تسجيل التنبيه كمرسل"""
         alert_hash = self._generate_hash(alert)
+        if self.engine is not None:
+            return self._db_mark(alert_hash)
         self.cache["alerts"][alert_hash] = {
             "timestamp": datetime.now().isoformat(),
             "tenor": alert["tenor"],
@@ -240,7 +301,7 @@ def _get_auth_system(password: str) -> AuthSystem:
 class SecretAdminPanel:
     def __init__(self, data_store):
         self.data_store = data_store
-        self.alert_manager = AlertManager()
+        self.alert_manager = AlertManager(engine=getattr(data_store, "engine", None))
         self.db_manager = DatabaseManager(data_store)
         self.auth = _get_auth_system(os.environ.get("ADMIN_PANEL_PASSWORD", ""))
         self.ui = UIManager()
@@ -482,7 +543,9 @@ class SecretAdminPanel:
         if st.button("مسح ذاكرة التنبيهات المؤقتة 🗑️", width="stretch"):
             if self.alert_manager.clear_cache():
                 # نقرا الكاش من جديد عشان العدّاد تحت يتحدّث من غير rerun للصفحة كلها
-                self.alert_manager = AlertManager()
+                self.alert_manager = AlertManager(
+                    engine=getattr(self.data_store, "engine", None)
+                )
                 notify("success", "تم المسح بنجاح")
 
         st.markdown("---")

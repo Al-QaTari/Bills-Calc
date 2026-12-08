@@ -9,6 +9,7 @@ This module contains the home page functionality including:
 - Auction results display
 """
 
+import html
 import logging
 import os
 import time
@@ -28,7 +29,13 @@ import update_runner
 from db_manager import get_db_manager
 from dependency_container import container
 from state_manager import StateManager
-from tenors import active_tenors, auction_day_groups, group_label, months_label
+from tenors import (
+    active_tenors,
+    auction_day_groups,
+    group_label,
+    months_label,
+    tenor_color,
+)
 from treasury_core.ports import HistoricalDataStore
 from ui import strips, tenor_trend
 from utils import (
@@ -142,6 +149,14 @@ def _update_result_message(state: dict) -> tuple:
                 "success",
                 f"تم التحديث {kind_label}: لا يوجد عطاء جديد على موقع البنك المركزي، "
                 "وآخر عطاء في قاعدة البيانات هو الأحدث.",
+            )
+        if result == "layout_changed":
+            # التشغيلة نفسها نجحت (مش فشل حفظ) لكن الصفحة مش مقروءة: نقولها صريحة
+            # بدل «تم التحديث بنجاح» اللي كان بيوهم إن في بيانات اتقرت.
+            return (
+                "warning",
+                f"تم التحديث {kind_label} لكن لم تُقرأ النتائج: شكل صفحة نتائج البنك "
+                "المركزي تغيّر. أُرسل تنبيه، والبيانات المحفوظة لم تتغيّر.",
             )
         # التشغيل نجح من غير سطر BC_RESULT (خرج مقطوع أو نسخة قديمة من السكريبت): منأكدش حاجة.
         return ("success", f"تم التحديث {kind_label} بنجاح.")
@@ -392,6 +407,20 @@ def get_next_auction_date(today: datetime) -> tuple:
     )
 
 
+def _auction_header_html(day_title: str, session_date_str: str, pills_html: str) -> str:
+    """رأس يوم العطاء كـHTML.
+
+    أي نص جاي من القاعدة (تاريخ الجلسة) بيتعمله escape عند نقطة الحقن، مش عند
+    القراءة: صف واحد فيه وسوم مكتوبة ماينفعش يتحول لسكربت في الصفحة.
+    """
+    return f"""
+        <div class="auction-title-container">
+            <div class="auction-day-heading auction-day-heading--framed"><span class="auction-day-emoji" aria-hidden="true"><svg viewBox="0 0 24 24" width="1em" height="1em"><rect x="2.5" y="4" width="19" height="17.5" rx="3.5" fill="#ffffff" stroke="#cbd5e1"></rect><path d="M2.5 10V7.5A3.5 3.5 0 0 1 6 4h12a3.5 3.5 0 0 1 3.5 3.5V10z" fill="#ef4444"></path><rect x="7" y="2" width="2.4" height="4.8" rx="1.2" fill="#1e3a8a"></rect><rect x="14.6" y="2" width="2.4" height="4.8" rx="1.2" fill="#1e3a8a"></rect><g fill="#2563eb"><rect x="6.2" y="12.4" width="3" height="2.6" rx=".8"></rect><rect x="10.5" y="12.4" width="3" height="2.6" rx=".8"></rect><rect x="14.8" y="12.4" width="3" height="2.6" rx=".8"></rect><rect x="6.2" y="16.6" width="3" height="2.6" rx=".8"></rect><rect x="10.5" y="16.6" width="3" height="2.6" rx=".8"></rect></g><rect x="14.8" y="16.6" width="3" height="2.6" rx=".8" fill="#f59e0b"></rect></svg></span> <span class="auction-day-text">{html.escape(str(day_title))}</span><span class="auction-day-text auction-day-date">{html.escape(str(session_date_str))}</span></div>
+            <div class="auction-tenor-pills">{pills_html}</div>
+        </div>
+    """
+
+
 def display_auction_results(
     title: str,
     info: str,
@@ -418,45 +447,42 @@ def display_auction_results(
             session_date_str = str(filtered_df[C.SESSION_DATE_COLUMN_NAME].iloc[0])
 
     # رأس يوم العطاء: اسم اليوم والتاريخ، وتحته بادج لكل أجل بلون بطاقته
+    # النقطة بتاخد لون الأجل من نفس مصدر ألوان البطاقة والرسم (tenors.py)،
+    # فمفيش نقطة بيضاء جوه إطار وردي.
     tenor_style_map = {
-        91: ("yellow", "🟡"),
-        182: ("blue", "🔵"),
-        273: ("purple", "🟣"),
-        364: ("white", "⚪️"),
+        91: ("yellow", tenor_color(91)),
+        182: ("blue", tenor_color(182)),
+        273: ("purple", tenor_color(273)),
+        364: ("white", tenor_color(364)),
     }
     tenor_pill_map = {
-        91: ("auction-tenor-pill--yellow", "🟡"),
-        182: ("auction-tenor-pill--blue", "🔵"),
-        273: ("auction-tenor-pill--purple", "🟣"),
-        364: ("auction-tenor-pill--white", "⚪️"),
+        91: ("auction-tenor-pill--yellow", tenor_color(91)),
+        182: ("auction-tenor-pill--blue", tenor_color(182)),
+        273: ("auction-tenor-pill--purple", tenor_color(273)),
+        364: ("auction-tenor-pill--white", tenor_color(364)),
     }
     day_title = prepare_arabic_text(title)
     # البادجات بنفس ترتيب الكروت، فكل بادج بيقعد فوق كارته في نفس الشبكة
     pills_html = "".join(
         "<span class='auction-tenor-pill {}'>"
-        "<span class='auction-tenor-pill-dot'>{}</span> {} · {}</span>".format(
-            tenor_pill_map.get(t, ("auction-tenor-pill--white", "⚪️"))[0],
-            tenor_pill_map.get(t, ("auction-tenor-pill--white", "⚪️"))[1],
+        "<span class='auction-tenor-pill-dot'><i class='tenor-dot' style='background:{}'></i></span> {} · {}</span>".format(
+            tenor_pill_map.get(t, ("auction-tenor-pill--white", tenor_color(364)))[0],
+            tenor_pill_map.get(t, ("auction-tenor-pill--white", tenor_color(364)))[1],
             months_label(t),
             counted(t, "day"),
         )
         for t in expected_tenors
     )
     st.markdown(
-        f"""
-        <div class="auction-title-container">
-            <div class="auction-day-heading auction-day-heading--framed"><span class="auction-day-emoji" aria-hidden="true"><svg viewBox="0 0 24 24" width="1em" height="1em"><rect x="2.5" y="4" width="19" height="17.5" rx="3.5" fill="#ffffff" stroke="#cbd5e1"></rect><path d="M2.5 10V7.5A3.5 3.5 0 0 1 6 4h12a3.5 3.5 0 0 1 3.5 3.5V10z" fill="#ef4444"></path><rect x="7" y="2" width="2.4" height="4.8" rx="1.2" fill="#1e3a8a"></rect><rect x="14.6" y="2" width="2.4" height="4.8" rx="1.2" fill="#1e3a8a"></rect><g fill="#2563eb"><rect x="6.2" y="12.4" width="3" height="2.6" rx=".8"></rect><rect x="10.5" y="12.4" width="3" height="2.6" rx=".8"></rect><rect x="14.8" y="12.4" width="3" height="2.6" rx=".8"></rect><rect x="6.2" y="16.6" width="3" height="2.6" rx=".8"></rect><rect x="10.5" y="16.6" width="3" height="2.6" rx=".8"></rect></g><rect x="14.8" y="16.6" width="3" height="2.6" rx=".8" fill="#f59e0b"></rect></svg></span> <span class="auction-day-text">{day_title}</span><span class="auction-day-text auction-day-date">{session_date_str}</span></div>
-            <div class="auction-tenor-pills">{pills_html}</div>
-        </div>
-        """,
+        _auction_header_html(day_title, session_date_str, pills_html),
         unsafe_allow_html=True,
     )
     # A default map for any other tenors that might be added
     default_color_map = {
-        0: ("default", "🟢"),
-        1: ("blue", "🔵"),
-        2: ("green", "🟡"),
-        3: ("purple", "🟣"),
+        0: ("default", tenor_color(0)),
+        1: ("blue", tenor_color(1)),
+        2: ("green", tenor_color(2)),
+        3: ("purple", tenor_color(3)),
     }
 
     changes = tenor_trend.change_vs_previous(filtered_df, hist_df)
@@ -484,7 +510,8 @@ def display_auction_results(
 
         tenor_cards_html += (
             f"<div class='tenor-card tenor-card--{color_name}'>"
-            f"<div class='tenor-card-icon'>{icon}</div>"
+            f"<div class='tenor-card-icon'><i class='tenor-dot tenor-dot--lg' "
+            f"style='background:{icon}'></i></div>"
             f"<div class='tenor-card-label'>{label}</div>"
             f"<div class='tenor-card-value'>{value}</div>"
             f"{tenor_trend.change_line_html(changes.get(tenor))}"

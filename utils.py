@@ -3,11 +3,11 @@ Utility functions for the Treasury Bills Calculator application.
 وظائف مساعدة لتطبيق حاسبة أذون الخزانة.
 """
 
+import hashlib
 import html
 import logging
 import os
 import time
-import uuid
 from typing import Optional
 
 import pandas as pd
@@ -154,10 +154,20 @@ def notify(level: str, text, *, seconds=None) -> None:
         lines[0] = f"{icon} {lines[0]}"
     body = "".join(f"<p>{html.escape(ln)}</p>" for ln in lines)
     kind = level if level in ("success", "error", "warning") else "info"
+    # المعرّف ثابت لكل (مستوى + نص): إعادة رسم الصفحة بتعمل نفس الرسالة تاني،
+    # ولو المعرّف اتغيّر كل مرة الكارت بيتكرر على الشاشة (اتشاف 4 كروت مرة واحدة،
+    # اتنين منهم لمدخلات قديمة). بنفس المعرّف، السكربت بيعرض الكارت مرة واحدة بس.
+    notice_id = hashlib.md5(f"{kind}|{text}".encode()).hexdigest()[:16]
     st.html(
-        f'<div class="bc-toast-src" data-id="{uuid.uuid4().hex}" data-level="{kind}" '
+        f'<div class="bc-toast-src" data-id="{notice_id}" data-level="{kind}" '
         f'data-ms="{int(seconds) * 1000}">{body}</div>'
     )
+
+
+def clear_notice(level: str) -> None:
+    """اقفل كارت الرسائل الحالي لمستوى معيّن (بيتنادى لما الحالة اللي أنتجته تتحل)."""
+    kind = level if level in ("success", "error", "warning") else "info"
+    st.html(f'<div class="bc-toast-src" data-clear="{kind}"></div>')
 
 
 LIGHT_THEME_ATTR = "data-app-theme"
@@ -245,7 +255,6 @@ _TOAST_JS = """
 (function () {
   if (window.__bcToastMgr) { return; }
   window.__bcToastMgr = true;
-  var seen = {};
   function root() {
     var r = document.getElementById('bc-toast-root');
     if (!r) {
@@ -257,15 +266,31 @@ _TOAST_JS = """
     }
     return r;
   }
+  function cards() {
+    return [].slice.call(root().querySelectorAll('.bc-toast'));
+  }
+  function closeCard(card) {
+    if (!card.parentNode) { return; }
+    card.classList.add('bc-out');
+    setTimeout(function () { if (card.parentNode) { card.parentNode.removeChild(card); } }, 220);
+  }
+  function closeLevel(lvl) {
+    cards().forEach(function (c) {
+      if (c.getAttribute('data-level') === lvl) { closeCard(c); }
+    });
+  }
   function show(src) {
-    var id = src.getAttribute('data-id');
-    if (!id || seen[id]) { return; }
-    seen[id] = 1;
+    if (src.__bcShown) { return; }
+    src.__bcShown = true;
     var lvl = src.getAttribute('data-level') || 'info';
+    // كارت واحد لكل مستوى: الرسالة السابقة بتتقفل قبل ما الجديدة تظهر،
+    // فمش بيتجمع على الشاشة أربع كروت لمدخلات قديمة.
+    closeLevel(lvl);
     var ms = parseInt(src.getAttribute('data-ms') || '0', 10);
     var card = document.createElement('div');
     var cls = {success: 'bc-success', error: 'bc-error', warning: 'bc-warning'};
     card.className = 'bc-toast ' + (cls[lvl] || 'bc-info');
+    card.setAttribute('data-level', lvl);
     card.setAttribute('role', lvl === 'error' ? 'alert' : 'status');
     var body = document.createElement('div');
     body.className = 'bc-toast-body';
@@ -275,20 +300,23 @@ _TOAST_JS = """
     x.className = 'bc-toast-x';
     x.setAttribute('aria-label', 'إغلاق');
     x.textContent = '\\u00D7';
-    function close() {
-      if (!card.parentNode) { return; }
-      card.classList.add('bc-out');
-      setTimeout(function () { if (card.parentNode) { card.parentNode.removeChild(card); } }, 220);
-    }
-    x.addEventListener('click', close);
+    x.addEventListener('click', function () { closeCard(card); });
     card.appendChild(body);
     card.appendChild(x);
     root().appendChild(card);
-    if (ms > 0) { setTimeout(close, ms); }
+    if (ms > 0) { setTimeout(function () { closeCard(card); }, ms); }
   }
   function scan() {
     var list = document.querySelectorAll('.bc-toast-src');
-    for (var i = 0; i < list.length; i++) { show(list[i]); }
+    for (var i = 0; i < list.length; i++) {
+      var el = list[i];
+      var lvl = el.getAttribute('data-clear');
+      if (lvl) {
+        if (!el.__bcDone) { el.__bcDone = true; closeLevel(lvl); }
+        continue;
+      }
+      show(el);
+    }
   }
   new MutationObserver(scan).observe(document.body, {childList: true, subtree: true});
   scan();
@@ -679,6 +707,45 @@ def format_currency(value: Optional[float], currency_symbol: str = "جنيه") -
         return str(value)
 
 
+# =============================================================================
+# حقل القيمة الاسمية: قراءة النص وتنسيقه
+# الحقل نصّي مش حقل أرقام، لأن حقل الأرقام بيعرض 250000 من غير فواصل آلاف،
+# فصفر زايد أو ناقص مش بيبان في الحقل نفسه.
+# =============================================================================
+_ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
+_AMOUNT_NOISE = str.maketrans(
+    {",": None, "٬": None, "\u00a0": None, "_": None, " ": None}
+)
+
+
+def parse_face_value(raw) -> Optional[float]:
+    """حوّل نص القيمة الاسمية لرقم، أو None لو مش رقم مفهوم.
+
+    بيقبل "25,000" و"٢٥٬٠٠٠" و"25000" والمسافات، وكمان العلامة العشرية العربية.
+    """
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, (int, float)):
+        value = float(raw)
+    else:
+        text = str(raw).translate(_ARABIC_DIGITS).translate(_AMOUNT_NOISE)
+        text = text.replace("٫", ".").strip()
+        if not text:
+            return None
+        try:
+            value = float(text)
+        except ValueError:
+            return None
+    if value != value or value in (float("inf"), float("-inf")):
+        return None
+    return value
+
+
+def format_face_value(value) -> str:
+    """القيمة الاسمية بفواصل الآلاف: 25000 → "25,000"."""
+    return f"{int(round(float(value))):,}"
+
+
 def validate_face_value(value) -> Optional[str]:
     """Return an Arabic error message if value is not a valid T-bill amount.
 
@@ -691,12 +758,15 @@ def validate_face_value(value) -> Optional[str]:
         amount = Decimal(str(value))
         step = Decimal(str(C.T_BILL_AMOUNT_STEP))
         minimum = Decimal(str(C.MIN_T_BILL_AMOUNT))
+        maximum = Decimal(str(C.MAX_T_BILL_AMOUNT))
     except (InvalidOperation, TypeError, ValueError):
         return "القيمة الاسمية غير صحيحة."
     if not amount.is_finite():
         return "القيمة الاسمية غير صحيحة."
     if amount < minimum:
         return f"أقل قيمة اسمية هي {int(minimum):,} جنيه."
+    if amount > maximum:
+        return f"أعلى قيمة اسمية هي {isolate_ltr(f'{int(maximum):,}')} جنيه."
     if amount % step != 0:
         # الأرقام معزولة LTR: من غير العزل الأقواس بتتقفل في الناحية الغلط في العربي
         examples = " أو ".join(isolate_ltr(f"{int(step) * k:,}") for k in (1, 2, 3))

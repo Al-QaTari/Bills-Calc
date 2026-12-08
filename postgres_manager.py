@@ -12,6 +12,11 @@ from sqlalchemy.exc import IntegrityError
 
 import constants as C
 from gaps import ISSUE_DATE_COLUMN, find_session_gaps
+from scrape_guards import (
+    PartialScrapeError,
+    alarm_partial_scrape,
+    guard_partial_write,
+)
 from tenors import (
     latest_active_rows,
     normalize_tenor_column,
@@ -149,6 +154,16 @@ class PostgresDBManager(HistoricalDataStore):
         session_dates = df_to_save[C.SESSION_DATE_COLUMN_NAME].unique().tolist()
         records = df_to_save.to_dict("records")
 
+        # سحب ناقص مش بيمسح المخزون: نقارن آجال كل جلسة باللي متخزن قبل أي حذف
+        incoming = {
+            str(sd): set(
+                int(t)
+                for t in df_to_save[df_to_save[C.SESSION_DATE_COLUMN_NAME] == sd][
+                    C.TENOR_COLUMN_NAME
+                ]
+            )
+            for sd in session_dates
+        }
         # محاولتين: لو كاتبين اتنين لنفس الجلسة الجديدة في نفس اللحظة (مثلًا زر التحديث السريع في
         # التطبيق مع تشغيلة الـ workflow)، التاني بيخبط في المفتاح الأساسي. بنعيد مرة واحدة: المرة دي
         # الحذف بيشوف الصفوف اللي اتحفظت فعلًا وبيستبدلها. نفس معنى الاستبدال، بدون فشل.
@@ -156,7 +171,20 @@ class PostgresDBManager(HistoricalDataStore):
             try:
                 with self._get_connection() as conn:
                     with conn.begin():
-                        # حذف الصفوف القديمة لكل session_date
+                        # سحب ناقص مش بيمسح المخزون: القراءة والحماية والحذف في نفس
+                        # الـ transaction، فمفيش نافذة بين الفحص والمسح.
+                        rows = conn.execute(
+                            text(
+                                f'SELECT "{C.SESSION_DATE_COLUMN_NAME}", "{C.TENOR_COLUMN_NAME}" '
+                                f'FROM "{C.TABLE_NAME}"'
+                            )
+                        )
+                        stored: dict = {}
+                        for session_value, tenor_value in rows:
+                            stored.setdefault(str(session_value), set()).add(
+                                int(tenor_value)
+                            )
+                        guard_partial_write(stored, incoming)
                         conn.execute(
                             text(
                                 f'DELETE FROM "{C.TABLE_NAME}" WHERE "{C.SESSION_DATE_COLUMN_NAME}" IN :session_dates'
@@ -182,6 +210,11 @@ class PostgresDBManager(HistoricalDataStore):
                             ],
                         )
                 break
+            except PartialScrapeError as e:
+                alarm_partial_scrape(
+                    e
+                )  # تنبيه واحد في اليوم، والكتابة اتلغت (rollback)
+                raise
             except IntegrityError:
                 if attempt == 2:
                     logger.error(
@@ -418,7 +451,7 @@ class PostgresDBManager(HistoricalDataStore):
             today_str = cairo_now().strftime("%Y-%m-%d")
             with self._get_connection() as conn:
                 query = text(f"""
-                    SELECT COUNT(DISTINCT "{C.SESSION_DATE_COLUMN_NAME}")
+                    SELECT COUNT(DISTINCT "{C.DATE_COLUMN_NAME}")
                     FROM "{C.TABLE_NAME}"
                     WHERE DATE("{C.DATE_COLUMN_NAME}" AT TIME ZONE 'UTC' AT TIME ZONE 'Africa/Cairo') = :today
                 """)
