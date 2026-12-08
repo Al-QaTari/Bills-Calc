@@ -102,3 +102,48 @@ def test_store_roundtrip_and_old_table_gets_column():
     store.update_row(i, ledger.confirm_field_update(row, "tax", 600.0))
     row = store.list_all()[0]
     assert ledger.confirmed_fields(row) == {"tax"} and row["actual_tax_debit"] == 600.0
+
+
+# ---------------- F3: بيع مسجل على إذن تاني ----------------
+def test_sale_matches_the_same_bill():
+    import ledger
+
+    row = {"face_value": 250000, "tenor_days": 364}
+    inputs = type("I", (), {"face_value": 250000, "original_tenor": 364})()
+    assert ledger.sale_matches_bill(inputs, row) is None
+
+
+def test_sale_with_a_different_face_value_names_both_amounts():
+    import ledger
+
+    row = {"face_value": 250000, "tenor_days": 364}
+    inputs = type("I", (), {"face_value": 500000, "original_tenor": 364})()
+    reason = ledger.sale_matches_bill(inputs, row)
+    assert reason and "250,000" in reason and "500,000" in reason
+
+
+def test_sale_with_a_different_tenor_names_both_tenors():
+    import ledger
+
+    row = {"face_value": 250000, "tenor_days": 91}
+    inputs = type("I", (), {"face_value": 250000, "original_tenor": 364})()
+    reason = ledger.sale_matches_bill(inputs, row)
+    assert reason and "91" in reason and "364" in reason
+
+
+def test_the_sale_form_checks_the_bill_before_it_writes():
+    """الفحص بيحصل قبل update_row، والزرار بيتقفل عند عدم التطابق."""
+    import pathlib
+    import re
+
+    src = (
+        pathlib.Path(__file__)
+        .resolve()
+        .parent.parent.joinpath("ui", "portfolio.py")
+        .read_text(encoding="utf-8")
+    )
+    assert "sale_matches_bill(inputs, by_id[sel])" in src
+    assert src.index("sale_matches_bill(inputs, by_id[sel])") < src.index(
+        "store.update_row("
+    )
+    assert re.search(r"disabled=bool\(mismatch\)", src)

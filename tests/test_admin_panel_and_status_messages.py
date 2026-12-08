@@ -37,8 +37,8 @@ def test_every_admin_tab_is_a_fragment():
 
 def test_admin_actions_do_not_force_full_rerun():
     src = _read("secret_admin_panel.py")
-    # مسح الكاش مابيعملش rerun كامل؛ بيعيد تحميل الكاش في مكانه
-    assert "self.alert_manager = AlertManager()" in src
+    # مسح الكاش مابيعملش rerun كامل؛ بيعيد تحميل الكاش في مكانه، وعلى القاعدة
+    assert "AlertManager(engine=" in src
     # مسح كل البيانات بيعيد رسم التبويب بس
     assert 'st.rerun(scope="fragment")' in src
     # فحص انتهاء الجلسة موجود جوه التبويبات
@@ -137,3 +137,26 @@ def test_light_theme_text_color_is_set_and_dark_is_pinned_to_1_65_colors():
     assert 'secondaryBackgroundColor = "#262730"' in cfg
     # مفيش [theme] عام يفرض لون على الوضعين (ده هيلغي وضع الفاتح)
     assert "\n[theme]\n" not in "\n" + cfg
+
+
+def test_panel_alert_manager_shares_the_database_dedupe(tmp_path):
+    """F4: اللوحة والتشغيل المجدول بيتشاركوا نفس جدول sent_alerts، فمفيش تنبيه مرتين."""
+    from sqlalchemy import create_engine
+
+    import secret_admin_panel as sap
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'alerts.db'}")
+    alert = {
+        "tenor": 91,
+        "latest_date": "01/12/2026",
+        "previous_date": "24/11/2026",
+        "change_percent": 0.5,
+    }
+    first = sap.AlertManager(engine=engine)
+    assert first.is_duplicate(alert) is False
+    assert first.mark_sent(alert) is True
+
+    # مدير تاني بنفس الطريقة (التشغيل المجدول أو إعادة فتح اللوحة): مش هيبعت تاني
+    second = sap.AlertManager(engine=engine)
+    assert second.is_duplicate(alert) is True
+    assert second.mark_sent(alert) is False

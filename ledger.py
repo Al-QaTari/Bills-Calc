@@ -690,6 +690,30 @@ def is_open(row: Dict[str, Any]) -> bool:
     return not is_settled(row) and not is_sold(row)
 
 
+def sale_matches_bill(inputs: Any, row: Dict[str, Any]) -> Optional[str]:
+    """سبب عدم تطابق أرقام البيع مع الإذن المختار، أو None لو مطابق.
+
+    أرقام البيع بتيجي من حاسبة البيع الثانوي (مكتوبة هناك)، والكتابة بتحصل على
+    الإذن المختار من القائمة. من غير الفحص ده ممكن بيع إذن 364 يوم يتسجل على إذن
+    91 يوم، والربح المحقق في المحفظة يبقى غلط من غير أي خطأ ظاهر.
+    """
+    face = getattr(inputs, "face_value", None)
+    tenor = getattr(inputs, "original_tenor", None)
+    row_face = row.get("face_value")
+    row_tenor = row.get("tenor_days")
+    if face is not None and row_face is not None and float(face) != float(row_face):
+        return (
+            f"الإذن المختار قيمته الاسمية {float(row_face):,.0f} جنيه، "
+            f"والحاسبة اتحسبت على {float(face):,.0f} جنيه."
+        )
+    if tenor is not None and row_tenor is not None and int(tenor) != int(row_tenor):
+        return (
+            f"الإذن المختار أجله {int(row_tenor)} يوم، "
+            f"والحاسبة اتحسبت على {int(tenor)} يوم."
+        )
+    return None
+
+
 def top_summary(rows: List[Dict[str, Any]], today: date) -> Dict[str, Any]:
     """3 أرقام الصفحة: المستثمر، الصافي المتوقع، أقرب استحقاق (كلها للأذون المفتوحة)."""
     open_rows = [r for r in rows if is_open(r)]

@@ -1,4 +1,5 @@
 # ui/historical_data_view.py
+import html
 import math
 from datetime import timedelta
 
@@ -71,6 +72,9 @@ def render_historical_data_view():
                 options=all_tenors,
                 default=all_tenors,
                 format_func=lambda x: counted(x, "day"),
+                # Streamlit بيحط "Choose an option" بالإنجليزي لو الحقل فاضي،
+                # والواجهة عربية بالكامل.
+                placeholder=prepare_arabic_text("اختر الآجال"),
             )
 
             date_filter_type = st.radio(
@@ -236,30 +240,34 @@ def _plain_layout(fig, title: str | None = None):
     return fig
 
 
-def _my_open_bills():
-    """أذونك المفتوحة، بس لو الدفتر مفتوح بكلمة المرور. غير كده بيرجع None."""
+def _ledger_open_bills():
+    """قراءة واحدة لكل رسم: (أذونك المفتوحة أو None لو مش داخل، وفيه أذون مفتوحة أصلًا؟).
+
+    قبل كده الرسم كان بيقرا الدفتر كله مرتين في الرسمة الواحدة، ومرة منهم لزائر
+    مش داخل بكلمة المرور: قراءة كاملة بكل المبالغ عشان سؤال «فيه أذون مفتوحة؟» بس.
+    دلوقتي الزائر بياخد القراءة الضيقة (list_strip_rows) اللي مفيهاش أي مبلغ.
+    """
     try:
         import ledger_auth
 
-        if not ledger_auth.is_authenticated():
-            return None
-        # الترقيم على كل الأذون (زي صفحة المحفظة)، وبعدين نفلتر المفتوح بس
-        numbered = ledger.number_rows(ledger.LedgerStore().list_all())
-        return [r for r in numbered if ledger.is_open(r)]
-    except Exception:  # noqa: BLE001  (القاعدة مش متاحة: نكمل من غير أذونك)
-        return None
+        if ledger_auth.is_authenticated():
+            numbered = ledger.number_rows(ledger.LedgerStore().list_all())
+            bills = [r for r in numbered if ledger.is_open(r)]
+            return bills, bool(bills)
+        rows = ledger.LedgerStore().list_strip_rows()
+        return None, any(ledger.is_open(r) for r in rows)
+    except Exception:  # noqa: BLE001  (القاعدة مش متاحة: نكمل من غير المحفظة)
+        return None, False
+
+
+def _my_open_bills():
+    """أذونك المفتوحة، بس لو الدفتر مفتوح بكلمة المرور. غير كده بيرجع None."""
+    return _ledger_open_bills()[0]
 
 
 def _ledger_has_open_bills() -> bool:
-    """هل في المحفظة أذون مفتوحة؟ العدد بس، من غير كلمة المرور.
-
-    جملة «إذا دخلت إلى محفظتي...» تظهر بس لو فعلًا فيه أذون تظهر على الرسم.
-    لو القاعدة مش متاحة، منعرضهاش.
-    """
-    try:
-        return any(ledger.is_open(r) for r in ledger.LedgerStore().list_all())
-    except Exception:  # noqa: BLE001  (القاعدة مش متاحة: منعرضش الجملة)
-        return False
+    """هل في المحفظة أذون مفتوحة؟ العدد بس، من غير كلمة المرور."""
+    return _ledger_open_bills()[1]
 
 
 def _latest_bar_figure(latest: pd.DataFrame, bills) -> go.Figure:
@@ -316,14 +324,15 @@ def _latest_bar_figure(latest: pd.DataFrame, bills) -> go.Figure:
 def _stats_table_html(table: pd.DataFrame) -> str:
     """جدول الإحصاءات كـ HTML بدل dataframe: بيوصل عرضه كله على الموبايل."""
     float_cols = {c for c in table.columns if pd.api.types.is_float_dtype(table[c])}
-    head = "".join(f"<th scope='col'>{c}</th>" for c in table.columns)
+    # أي نص بيتحط في HTML بيتعمله escape هنا عند نقطة الحقن
+    head = "".join(f"<th scope='col'>{html.escape(str(c))}</th>" for c in table.columns)
     rows = []
     for _, row in table.iterrows():
         cells = []
         for c in table.columns:
             text = f"{float(row[c]):,.2f}%" if c in float_cols else str(row[c])
             cls = " class='stats-last'" if c == _LAST_COL else ""
-            cells.append(f"<td{cls}>{text}</td>")
+            cells.append(f"<td{cls}>{html.escape(text)}</td>")
         rows.append("<tr>" + "".join(cells) + "</tr>")
     return (
         "<div class='stats-grid-wrap'><table class='stats-grid' dir='rtl'>"
@@ -349,13 +358,13 @@ def render_market_insights(df: pd.DataFrame, filtered_df: pd.DataFrame) -> None:
             "الصغيرة بين الآجال."
         )
         if not latest.empty:
-            bills = _my_open_bills()
+            bills, has_open_bills = _ledger_open_bills()
             fig = _latest_bar_figure(latest, bills)
             if bills:
                 st.caption(
                     "الماسة الذهبية تمثل عائد أذونك المفتوحة، وتُقارن بالأعمدة 💎"
                 )
-            elif bills is None and _ledger_has_open_bills():
+            elif bills is None and has_open_bills:
                 st.caption("إذا دخلت إلى «محفظتي» بكلمة المرور، ستظهر أذونك على الرسم.")
             # نفس إطار الكروت زي رسم تطور العائد (من غير تغيير في مقاس الرسم)
             with st.container(key="market_bar_card"):

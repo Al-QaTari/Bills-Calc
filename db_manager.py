@@ -11,6 +11,11 @@ from sqlalchemy import create_engine, text
 
 import constants as C
 from gaps import ISSUE_DATE_COLUMN, find_session_gaps
+from scrape_guards import (
+    PartialScrapeError,
+    alarm_partial_scrape,
+    guard_partial_write,
+)
 from tenors import (
     latest_active_rows,
     normalize_tenor_column,
@@ -151,8 +156,29 @@ class SQLiteDBManager(HistoricalDataStore):
 
         # حذف جميع الصفوف الخاصة بكل session_date في الدفعة الجديدة قبل الحفظ
         session_dates = df_to_save[C.SESSION_DATE_COLUMN_NAME].unique().tolist()
+        incoming = {
+            str(sd): set(
+                int(t)
+                for t in df_to_save[df_to_save[C.SESSION_DATE_COLUMN_NAME] == sd][
+                    C.TENOR_COLUMN_NAME
+                ]
+            )
+            for sd in session_dates
+        }
         try:
             with self.engine.begin() as conn:
+                # القراءة والحماية والحذف في نفس الـ transaction: مفيش نافذة بين
+                # الفحص والمسح يكتب فيها كاتب تاني، والاستثناء بيرجع كل حاجة.
+                stored: dict = {}
+                rows = conn.execute(
+                    text(
+                        f'SELECT "{C.SESSION_DATE_COLUMN_NAME}", "{C.TENOR_COLUMN_NAME}" '
+                        f'FROM "{C.TABLE_NAME}"'
+                    )
+                )
+                for session_value, tenor_value in rows:
+                    stored.setdefault(str(session_value), set()).add(int(tenor_value))
+                guard_partial_write(stored, incoming)
                 # حذف الصفوف القديمة لكل session_date (باستخدام placeholders مسماة)
                 placeholders = ",".join(
                     [f":session_date_{i}" for i in range(len(session_dates))]
@@ -175,6 +201,9 @@ class SQLiteDBManager(HistoricalDataStore):
                 )
 
             logger.info(f"💾 {len(df_to_save)} سجل تم حفظه في SQLite.")
+        except PartialScrapeError as e:
+            alarm_partial_scrape(e)  # تنبيه واحد في اليوم، والكتابة اتلغت (rollback)
+            raise
         except Exception as e:
             logger.error(f"Failed to save data to database: {e}", exc_info=True)
             # مهم: لازم الفشل يوصل للمتصل (زي PostgreSQL). لو اتبلع، التحديث كان هيبان نجح وعداد الفشل يتصفّر.
@@ -381,17 +410,17 @@ class SQLiteDBManager(HistoricalDataStore):
 
     def get_daily_update_count(self) -> int:
         try:
-            today_ddmmyyyy = cairo_now().strftime("%d/%m/%Y")
+            today_iso = cairo_now().strftime("%Y-%m-%d")
 
             with self.engine.connect() as conn:
+                # العدّ بوقت الكتابة (scrape_date) مش بتاريخ الجلسة: تاريخ الجلسة
+                # يوم عطاء، فكان العدّ بيرجع صفر دايمًا حتى بعد تحديث ناجح.
                 query = text(f"""
-                    SELECT COUNT(DISTINCT "{C.SESSION_DATE_COLUMN_NAME}")
+                    SELECT COUNT(DISTINCT "{C.DATE_COLUMN_NAME}")
                     FROM "{C.TABLE_NAME}"
-                    WHERE "{C.SESSION_DATE_COLUMN_NAME}" = :today_ddmmyyyy
+                    WHERE date("{C.DATE_COLUMN_NAME}") = :today
                     """)
-                result = conn.execute(
-                    query, {"today_ddmmyyyy": today_ddmmyyyy}
-                ).fetchone()
+                result = conn.execute(query, {"today": today_iso}).fetchone()
                 return result[0] if result else 0
         except Exception as e:
             logger.error(f"فشل في حساب عدد التحديثات اليومية: {str(e)}", exc_info=True)
@@ -408,30 +437,52 @@ class SQLiteDBManager(HistoricalDataStore):
 
 
 @st.cache_resource(show_spinner=False)
+def _postgres_manager_cached() -> Tuple[HistoricalDataStore, str]:
+    """PostgreSQL بس لما ينجح. الفشل مابيتخزنش، فالطلب اللي بعده بيجرب تاني."""
+    return PostgresDBManager(), "PostgreSQL"
+
+
+@st.cache_resource(show_spinner=False)
+def _sqlite_manager_cached(db_filename: str) -> Tuple[HistoricalDataStore, str]:
+    return SQLiteDBManager(db_filename), "SQLite"
+
+
 def get_db_manager(
     db_filename: str = C.DB_FILENAME,
 ) -> Tuple[HistoricalDataStore, str]:
     """
     اختيار مدير قاعدة البيانات وإرجاع اسمه.
+
+    الكاش على النجاح بس: قبل كده أول فشل اتصال بـNeon كان بيتخزن كـSQLite لآخر
+    عمر العملية، فالتطبيق يفضل يقرا النسخة القديمة في صمت لحد ما حد يعيد التشغيل.
+    دلوقتي كل طلب بيجرب PostgreSQL تاني، والفشل بيرجع SQLite للطلب ده بس.
     """
     # 1. محاولة تهيئة PostgreSQL
     if PostgresDBManager and os.environ.get("POSTGRES_URI"):
         try:
-            manager = PostgresDBManager()
-            message = "PostgreSQL"
+            manager, message = _postgres_manager_cached()
             logger.info(f"📊 استخدام قاعدة البيانات {message} (رئيسي)")
             return manager, message
         except Exception as e:
             logger.warning(
-                f"⚠️ فشل الاتصال بقاعدة بيانات PostgreSQL: {e}. سيتم استخدام SQLite كبديل."
+                f"⚠️ فشل الاتصال بقاعدة بيانات PostgreSQL: {e}. "
+                "سيتم استخدام SQLite للطلب ده فقط، والطلب التالي سيعيد المحاولة."
             )
 
     # 2. في حالة عدم وجود POSTGRES_URI أو فشل الاتصال، يتم استخدام SQLite
     try:
-        manager = SQLiteDBManager(db_filename)
-        message = "SQLite"
+        manager, message = _sqlite_manager_cached(db_filename)
         logger.info(f"📊 استخدام قاعدة البيانات {message} المحلية (احتياطي)")
         return manager, message
     except Exception as e:
         logger.error(f"❌ فشل تهيئة SQLiteDBManager: {e}", exc_info=True)
         raise RuntimeError("لا يمكن العثور على مدير قاعدة بيانات مناسب") from e
+
+
+def _clear_db_manager_cache() -> None:
+    """تفريغ كاش اختيار القاعدة (بيستخدمه الاختبار وإعادة التحميل)."""
+    _postgres_manager_cached.clear()
+    _sqlite_manager_cached.clear()
+
+
+get_db_manager.clear = _clear_db_manager_cache

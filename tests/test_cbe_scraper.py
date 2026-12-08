@@ -100,3 +100,66 @@ def test_structure_verification_fails_on_missing_keyword(scraper: CbeScraper):
         scraper._verify_page_structure(bad_html)
 
     assert "متوسط العائد المرجح" in str(exc_info.value)
+
+
+# ---------------- F2: صفحة لسه نازلة مقابل صفحة اتغير شكلها ----------------
+def _fixture(name: str) -> str:
+    import os
+
+    path = os.path.join(os.path.dirname(__file__), "fixtures", name)
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
+def test_a_page_with_no_results_yet_is_not_published():
+    """الجدول بأعمدة صح ومن غير صفوف = لسه مفيش نتائج: حالة عادية، مش عطل."""
+    import cbe_scraper as cs
+
+    state, reason = cs.classify_results_page(_fixture("cbe_not_published.html"))
+    assert state == cs.SCRAPE_NOT_PUBLISHED
+    assert reason  # سبب مقروء
+
+
+def test_a_changed_layout_is_flagged_with_what_was_expected_and_found():
+    import cbe_scraper as cs
+
+    state, reason = cs.classify_results_page(_fixture("cbe_layout_changed.html"))
+    assert state == cs.SCRAPE_LAYOUT_CHANGED
+    assert "الأجل القصير" in reason  # اللي اتلاقى فعلًا، مش تخمين
+    assert "91" in reason  # واللي كان متوقع
+
+
+def test_the_two_fixtures_are_genuinely_different_pages():
+    """الاختباران مش نسختين من نفس الصفحة: ده اللي بيخلي التمييز له معنى."""
+    loading = _fixture("cbe_not_published.html")
+    broken = _fixture("cbe_layout_changed.html")
+    assert loading != broken
+    assert "<td>" not in loading  # مفيش صفوف بيانات
+    assert "<td>" in broken  # فيه صفوف بيانات ورؤوس مش أرقام
+
+
+def test_a_missing_results_heading_is_a_layout_change():
+    import cbe_scraper as cs
+
+    page = "<html><body><p>متوسط العائد المرجح</p></body></html>"
+    state, _ = cs.classify_results_page(page)
+    assert state == cs.SCRAPE_LAYOUT_CHANGED
+
+
+def test_a_skipped_section_is_logged_not_silent(caplog):
+    """قسم بيتخطى لازم يتسجل: «الأجل مش في العطاء» حاجة و«القسم مش مفهوم» حاجة تانية."""
+    import logging
+
+    import cbe_scraper as cs
+
+    scraper = cs.CbeScraper.__new__(cs.CbeScraper)
+    page = (
+        "<html><body><h2>النتائج</h2>"
+        "<table><thead><tr><th>البيان</th><th>91</th></tr></thead>"
+        "<tbody><tr><td>تاريخ الجلسة</td><td>20/11/2026</td></tr></tbody></table>"
+        "</body></html>"
+    )
+    with caplog.at_level(logging.WARNING):
+        scraper._parse_cbe_html(page)
+    text = "\n".join(r.getMessage() for r in caplog.records)
+    assert "مش هيتحلل" in text  # القسم اللي اتخطى اتسمّى في اللوج
