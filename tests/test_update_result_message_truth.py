@@ -154,3 +154,34 @@ def test_the_old_claim_is_gone_from_the_toast_texts():
             {"status": "success", "kind": "full", "result": result}
         )
         assert "تم جلب أحدث البيانات" not in text
+
+
+# ---------------- تاريخ مش مقروء: يتقال إنه مش مقروء، مش «None يوم» ----------------
+def test_unreadable_session_date_is_reported_as_unreadable(caplog, monkeypatch):
+    import logging as _logging
+
+    import update_data as ud
+
+    sent = []
+    monkeypatch.setattr(ud, "_send_alert", lambda *a, **k: sent.append((a, k)))
+    monkeypatch.setattr(
+        ud, "_check_and_send_telegram_alerts_blocking", lambda *a, **k: None
+    )
+
+    class _Adapter:
+        def get_latest_session_date(self):
+            return "غير معروف"
+
+        def detect_data_gaps(self):
+            return []
+
+    with caplog.at_level(_logging.DEBUG):
+        ud._process_update_result_blocking(False, _Adapter())
+
+    text = "\n".join(r.getMessage() for r in caplog.records)
+    assert "تعذر قراءة تاريخ آخر جلسة" in text
+    assert "None" not in text  # مفيش عدد أيام متحسب من تاريخ مش موجود
+    assert "يوم)" not in text  # ومفيش «تحديث متأخر (N يوم)»
+    assert "غير معروف" in text  # القيمة الخام اتسجلت مرة واحدة
+    # ومفيش تنبيه «بيانات قديمة»: ده عطل قراءة مش سوق قديم
+    assert [k for _, k in sent if k.get("kind") == "stale_data"] == []

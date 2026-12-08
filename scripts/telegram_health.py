@@ -19,6 +19,7 @@ import json
 import os
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 
 API = "https://api.telegram.org"
@@ -51,7 +52,7 @@ def parse_threshold(env):
 def _call(method: str, token: str, params: dict, opener=None):
     opener = opener or urllib.request.urlopen
     url = f"{API}/bot{token}/{method}"
-    data = "&".join(f"{k}={v}" for k, v in params.items()).encode()
+    data = urllib.parse.urlencode(params).encode()
     request = urllib.request.Request(
         url, data=data, headers={"User-Agent": "BillsCalcHealth/1.0"}
     )

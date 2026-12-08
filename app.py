@@ -8,6 +8,7 @@ treasury bills yields and secondary market values.
 
 import logging
 import os
+import time
 
 import sentry_sdk
 import streamlit as st
@@ -81,20 +82,52 @@ if sentry_dsn:
     _init_sentry(sentry_dsn, sentry_env)
 
 
-def load_historical_data():
-    """Load historical data into session state."""
-    if "historical_df" not in st.session_state:
-        db_manager, _ = get_db_manager()
-        historical_data = db_manager.load_all_historical_data()
-        StateManager.set("historical_df", historical_data)
-        logging.info(f"تم تحميل {len(historical_data)} سجل تاريخي في ذاكرة التطبيق.")
+# فحص «هل في جلسة جديدة؟» بيشتغل في كل rerun. قراءة مباشرة كل مرة معناها رحلة
+# لـ Neon مع كل ضغطة زرار، فبنسجل النتيجة دقيقة واحدة بس.
+_LATEST_SESSION_TTL_SECONDS = 60.0
+_latest_session_cache = {"at": 0.0, "value": None}
 
-        # إضافة معلومات تشخيصية
-        if not historical_data.empty:
-            logging.info(
-                f"نطاق التواريخ: من {historical_data['scrape_date'].min()} إلى {historical_data['scrape_date'].max()}"
-            )
-            logging.info(f"الآجال المتاحة: {sorted(historical_data['tenor'].unique())}")
+
+def _latest_session_date_cached(db_manager):
+    """أحدث جلسة مخزنة، بحد أقصى قراءة واحدة كل دقيقة (ولو القراءة فشلت مش بنسجلها)."""
+    now = time.monotonic()
+    last = _latest_session_cache["at"]
+    if last and now - last < _LATEST_SESSION_TTL_SECONDS:
+        return _latest_session_cache["value"]
+    try:
+        value = db_manager.get_latest_session_date()
+    except Exception as e:  # noqa: BLE001
+        logging.warning("could not read the latest session date: %s", e)
+        return None
+    _latest_session_cache["at"] = now
+    _latest_session_cache["value"] = value
+    return value
+
+
+def load_historical_data():
+    """Load historical data into session state, and re-read it when a new session lands.
+
+    المفتاح هو أحدث جلسة مخزنة: قبل كده الإطار كان بيتقرا مرة واحدة في عمر التاب،
+    فتاب مفتوح قبل التحديث كان يفضل يعرض البيانات القديمة لحد ما حد يعمل reload.
+    """
+    db_manager, _ = get_db_manager()
+    latest_session = _latest_session_date_cached(db_manager)
+    if (
+        "historical_df" in st.session_state
+        and st.session_state.get("historical_df_key") == latest_session
+    ):
+        return
+    historical_data = db_manager.load_all_historical_data()
+    StateManager.set("historical_df", historical_data)
+    st.session_state["historical_df_key"] = latest_session
+    logging.info(f"تم تحميل {len(historical_data)} سجل تاريخي في ذاكرة التطبيق.")
+
+    # إضافة معلومات تشخيصية
+    if not historical_data.empty:
+        logging.info(
+            f"نطاق التواريخ: من {historical_data['scrape_date'].min()} إلى {historical_data['scrape_date'].max()}"
+        )
+        logging.info(f"الآجال المتاحة: {sorted(historical_data['tenor'].unique())}")
 
 
 def render_section_header(icon: str, title: str, subtitle: str):

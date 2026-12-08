@@ -3,7 +3,14 @@ Data models for the Treasury Bills Calculator application.
 نماذج البيانات لتطبيق حاسبة أذون الخزانة.
 """
 
-from pydantic import BaseModel, Field, NonNegativeFloat, PositiveFloat, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    NonNegativeFloat,
+    PositiveFloat,
+    field_validator,
+)
 
 
 class PrimaryYieldInput(BaseModel):
@@ -12,6 +19,9 @@ class PrimaryYieldInput(BaseModel):
     نموذج يمثل المدخلات اللازمة لحاسبة العائد الأساسية.
     Pydantic will automatically validate these conditions.
     """
+
+    # inf وnan مرفوضين عند التحقق: قبل كده كانوا بيعدوا ويكسروا الحساب
+    model_config = ConfigDict(allow_inf_nan=False)
 
     face_value: PositiveFloat  # Must be a positive decimal number
     yield_rate: PositiveFloat
@@ -38,6 +48,8 @@ class SecondarySaleInput(BaseModel):
     Model representing inputs for the secondary sale calculator.
     نموذج يمثل المدخلات اللازمة لحاسبة البيع الثانوي.
     """
+
+    model_config = ConfigDict(allow_inf_nan=False)
 
     face_value: PositiveFloat
     original_yield: PositiveFloat

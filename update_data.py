@@ -20,7 +20,9 @@ from typing import Any, Dict, List, Optional
 import requests
 from sqlalchemy import text
 
+from scrape_guards import PartialScrapeError
 from timeutil import cairo_now
+from ui.strips import last_passed_auction_day
 
 # ---------------------------
 # إعداد مسار المشروع بأمان
@@ -353,6 +355,73 @@ def _alarm_mark_day(engine, key: str, day: str) -> None:
             )
     except Exception as e:  # noqa: BLE001
         logger.warning(f"تعذر حفظ علامة التنبيه ({type(e).__name__})")
+
+
+def claim_alert_key(key: str) -> bool:
+    """مطالبة واحدة لكل مفتاح: True لو احنا اللي سجلناه، False لو حد سبقنا.
+
+    INSERT ... ON CONFLICT DO NOTHING على مفتاح أساسي: لو تشغيلتين اشتغلوا في نفس
+    اللحظة (كرون جيت هب والجدولة الخارجية)، واحد بس بيرجع صف والباقي بيطلع فاضي.
+    """
+    engine = _ALARM_ENGINE
+    if engine is None:
+        return True  # من غير قاعدة مفيش مطالبة ممكنة
+    try:
+        with engine.begin() as conn:
+            result = conn.execute(
+                text(
+                    "INSERT INTO sent_alerts (alert_hash, sent_at) VALUES (:h, :t) "
+                    "ON CONFLICT (alert_hash) DO NOTHING"
+                ),
+                {"h": "claim|" + key, "t": cairo_now().isoformat()},
+            )
+            return bool(result.rowcount)
+    except Exception as e:  # noqa: BLE001
+        # fail-open: تنبيه مرة زيادة أهون من تنبيه ضايع
+        logger.warning(f"تعذر المطالبة بمفتاح التنبيه ({type(e).__name__})")
+        return True
+
+
+def _stored_session_dates(stored_sessions) -> List[date]:
+    """تواريخ الجلسات المخزنة كـ date. اللي مش مقروء بيتجاهل (مش بيرمي)."""
+    dates = []
+    for value in stored_sessions or []:
+        try:
+            dates.append(datetime.strptime(str(value).strip(), "%d/%m/%Y").date())
+        except Exception:  # noqa: BLE001
+            continue
+    return dates
+
+
+def missed_auction_deadline_passed(now=None) -> bool:
+    """هل عدّينا 06:00 القاهرة من يوم العطاء اللي فات؟
+
+    الموعد بيتحسب من الساعة في الكود، مش من خانة cron: جدول جيت هب بيتأخر أو
+    بيسقط، فأي تشغيلة بعد الموعد بتاخد الفحص، واللي يشتغل الأول بياخد التنبيه.
+    """
+    now = now or cairo_now()
+    auction_day = last_passed_auction_day(now.date())
+    deadline = datetime.combine(
+        auction_day + timedelta(days=1), time(6, 0), tzinfo=now.tzinfo
+    )
+    return now >= deadline
+
+
+def missed_auction_alert(stored_sessions, now=None) -> Optional[str]:
+    """تاريخ العطاء الفايت من غير نتيجة، أو None لو مفيش تنبيه.
+
+    نفس قاعدة الشريط في ui/strips.py: التنبيه لما أحدث جلسة مخزنة أقدم من آخر
+    يوم عطاء عدّى، مش لما التاريخين متطابقين. المفتاح لكل يوم عطاء (مش لكل يوم)
+    فموقع واقف أسبوع بيبعت رسالة لكل عطاء فايت، مش رسالة كل يوم.
+    """
+    now = now or cairo_now()
+    if not missed_auction_deadline_passed(now):
+        return None
+    auction_day = last_passed_auction_day(now.date())
+    stored = _stored_session_dates(stored_sessions)
+    if stored and max(stored) >= auction_day:
+        return None
+    return auction_day.strftime("%d/%m/%Y")
 
 
 def _telegram_alarm(kind: str, text: str, severity: str = "critical") -> bool:
@@ -779,23 +848,84 @@ LAST_RESULT = "failed"
 ALERT_SUMMARY = "لم يتم فحص التنبيهات"
 
 
+def _post_alarm_text(text: str) -> bool:
+    """إرسال نص تنبيه واحد. مبيرميش استثناء ومابيطبعش أي سر."""
+    token = os.environ.get("TELEGRAM_BOT_TOKEN")
+    chat_id = os.environ.get("TELEGRAM_CHAT_ID")
+    if not token or not chat_id:
+        return False
+    try:
+        return bool(_telegram_post(token, chat_id, f"⚠️ {escape(text)}"))
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"تعذر إرسال التنبيه ({type(e).__name__})")
+        return False
+
+
+def _handle_layout_changed(reason: str) -> None:
+    """شكل صفحة النتائج اتغير: تنبيه واحد في اليوم، والتشغيلة تفضل خضرا.
+
+    حمرا كانت هتضرب dead-man switch كفشل وتضاعف الضوضاء لنفس العطل الواحد.
+    """
+    logger.error(f"شكل صفحة النتائج اتغير: {reason}")
+    key = f"layout_changed:{cairo_now().date().isoformat()}"
+    if not claim_alert_key(key):
+        return
+    _post_alarm_text(
+        "صفحة نتائج البنك المركزي فيها محتوى مكان النتائج لكن مش مقروء. "
+        f"السبب: {reason}"
+    )
+
+
+def _check_missed_auction(db_adapter) -> None:
+    """عطاء فات من غير نتيجة: تنبيه واحد لكل يوم عطاء، مش لكل يوم."""
+    try:
+        latest = db_adapter.get_latest_session_date()
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"تعذر قراءة آخر جلسة لفحص العطاء الفايت ({type(e).__name__})")
+        return
+    if not latest:
+        # قاعدة فاضية: مسار «لا توجد بيانات بعد» بيغطيها، ومفيش عطاء ناقص نسميه
+        return
+    auction_date = missed_auction_alert([latest])
+    if not auction_date:
+        return
+    if not claim_alert_key(f"missed_auction:{auction_date}"):
+        return
+    _post_alarm_text(
+        f"عطاء يوم {auction_date} فات من غير ما تتحفظ نتيجته. "
+        f"آخر جلسة محفوظة: {latest or 'مفيش'}."
+    )
+
+
 def _process_update_result_blocking(updated: Optional[bool], db_adapter):
     """
     معالجة نتائج التحديث — دالة متزامنة لأنها تتصل بقاعدة البيانات وتستخدم requests.
     عند الاستخدام داخل الكود async يجب استدعاؤها عبر asyncio.to_thread(...)
     """
     global LAST_RESULT
+    if isinstance(updated, dict):
+        state = str(updated.get("state") or "")
+        reason = str(updated.get("reason") or "")
+        if state == "LAYOUT_CHANGED":
+            LAST_RESULT = "layout_changed"
+            _handle_layout_changed(reason)
+            return
+        updated = False  # NOT_PUBLISHED: عادي، بنسكت ونستنى التشغيلة اللي بعدها
     LAST_RESULT = {True: "new_data", False: "no_new_data"}.get(updated, "failed")
     try:
         if updated is False:
             latest_date = db_adapter.get_latest_session_date()
             gaps = db_adapter.detect_data_gaps()
+            _check_missed_auction(db_adapter)
             if latest_date:
                 try:
                     last_date = datetime.strptime(latest_date, "%d/%m/%Y")
                 except Exception:
+                    # القيمة الخام مرة واحدة، عشان اللي يقرا اللوج يعرف إيه اللي اتخزن
                     logger.warning(
-                        "تعذر تحويل latest_date إلى datetime — تجاهل الحسابات المتعلقة بالزمن."
+                        "تعذر قراءة تاريخ آخر جلسة (القيمة المخزنة: %r) — "
+                        "الحسابات المتعلقة بالزمن متجاهلة في التشغيلة دي.",
+                        latest_date,
                     )
                     last_date = None
 
@@ -810,7 +940,11 @@ def _process_update_result_blocking(updated: Optional[bool], db_adapter):
                         f" | فجوات: {len(gaps)} فجوة، {total_missing} يوم مفقود"
                     )
 
-                if days_since_update == 0:
+                if last_date is None:
+                    # تاريخ مش مقروء = عطل قراءة، مش سوق قديم: من غير عدد أيام
+                    # ومن غير تنبيه «بيانات قديمة» عشان التنبيه يفضل معناه واضح.
+                    status, log_level = "تعذر قراءة تاريخ آخر جلسة", logging.WARNING
+                elif days_since_update == 0:
                     status, log_level = "محدث اليوم", logging.INFO
                 elif days_since_update is not None and days_since_update <= 7:
                     status, log_level = (
@@ -833,10 +967,11 @@ def _process_update_result_blocking(updated: Optional[bool], db_adapter):
                     f"ℹ️ البيانات {status}{gap_status} | أحدث تاريخ: {latest_date}",
                 )
 
-                if log_level >= logging.WARNING and cairo_now().weekday() in [
-                    3,
-                    6,
-                ]:  # الخميس والأحد فقط
+                if (
+                    last_date is not None
+                    and log_level >= logging.WARNING
+                    and cairo_now().weekday() in [3, 6]  # الخميس والأحد فقط
+                ):
                     _send_alert(
                         f"تحديث متأخر: البيانات محدثة حتى {latest_date} (مر {days_since_update} يوم دون تحديث){gap_status}",
                         severity=(
@@ -981,6 +1116,9 @@ async def main(force_refresh: bool):
 
         updated = None
         save_success = False
+        # حالة صفحة النتائج لما مفيش حفظ أصلًا (مش منشورة / الشكل اتغير):
+        # dict بنمرره للمعالجة بدل ما يقع في فرع الفشل ويعمل تشغيلة حمرا.
+        page_state = None
 
         # منطق الحفظ المحسن - يحفظ فقط في قاعدة بيانات واحدة أولاً للتحقق من التكرار
         # جرب أولاً مع أول قاعدة بيانات متاحة
@@ -990,7 +1128,23 @@ async def main(force_refresh: bool):
                 scraper_adapter, primary_adapter, force_refresh
             )
 
-            if updated_result is True:
+            if isinstance(updated_result, dict):
+                page_state = updated_result
+                state = str(page_state.get("state") or "")
+                reason = str(page_state.get("reason") or "")
+                if state == "LAYOUT_CHANGED":
+                    # الشكل اتغير = عطل يستاهل تنبيه واحد، لكن مش فشل حفظ:
+                    # التشغيلة تفضل خضرا والتنبيه بيطلع من المعالجة تحت.
+                    logger.error(f"⚠️ شكل صفحة النتائج اتغير: {reason}")
+                else:
+                    logger.info(
+                        "ℹ️ صفحة النتائج مش منشورة النهاردة (مفيش نتائج جديدة) — "
+                        "التشغيلة ناجحة، مش محتاجة تنبيه."
+                    )
+                updated = False
+                save_success = True
+
+            elif updated_result is True:
                 logger.info(
                     f"✅ تم تحديث البيانات بنجاح في {type(primary_adapter).__name__}."
                 )
@@ -1037,6 +1191,10 @@ async def main(force_refresh: bool):
                 )
                 save_success = False
 
+        except PartialScrapeError:
+            # الحارس بتاع السحب الناقص بعت تنبيه partial_scrape خلاص، ومش عاوزين
+            # رسالة update_failed تانية لنفس العطل. بنطلعها عشان الفشل يفضل واضح.
+            raise
         except Exception as e:
             logger.error(
                 f"❌ فشل الحفظ في {type(primary_adapter).__name__}: {e}", exc_info=True
@@ -1055,9 +1213,18 @@ async def main(force_refresh: bool):
             # إذا لم يتم التحديث فعليًا (البيانات مكررة)، نستخدم أي محول متاح للتحقق
             logger.info("ℹ️ البيانات لم تتغير - لا حاجة للتحديث")
             await asyncio.to_thread(
-                _process_update_result_blocking, updated, adapters[0]
+                _process_update_result_blocking,
+                page_state if page_state is not None else updated,
+                adapters[0],
             )
 
+    except PartialScrapeError as e:
+        # تنبيه partial_scrape اتبعت من الحارس نفسه. رسالة update_failed هنا كانت
+        # بتخلي العطل الواحد يوصل مرتين على تليجرام، فبنسكت عنها والتشغيلة تفضل حمرا.
+        count = _increment_failure_count()
+        logger.critical(f"❗ سحب ناقص: الكتابة اتلغت (فشل متتالي رقم {count}): {e}")
+        _consecutive_failures_alert(count)
+        raise
     except asyncio.TimeoutError as e:
         logger.error(f"⏰ {str(e)}")
         count = _increment_failure_count()

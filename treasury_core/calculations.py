@@ -115,6 +115,9 @@ def calculate_primary_yield(
         error_msg = "خطأ في الحساب: قسمة على صفر"
         logger.error(error_msg)
         raise ValueError(error_msg) from None
+    except ValueError:
+        # رسالة التحقق الحقيقية توصل للمستخدم زي ما هي، مش «خطأ غير متوقع»
+        raise
     except Exception as e:
         error_msg = f"خطأ غير متوقع في حساب العائد الأساسي: {str(e)}"
         logger.error(error_msg, exc_info=True)
@@ -207,6 +210,9 @@ def analyze_secondary_sale(
         error_msg = "خطأ في الحساب: قسمة على صفر"
         logger.error(error_msg)
         raise ValueError(error_msg) from None
+    except ValueError:
+        # رسالة التحقق الحقيقية توصل للمستخدم زي ما هي، مش «خطأ غير متوقع»
+        raise
     except Exception as e:
         error_msg = f"خطأ غير متوقع في تحليل البيع الثانوي: {str(e)}"
         logger.error(error_msg, exc_info=True)

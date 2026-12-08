@@ -326,11 +326,11 @@ html, body {
     /* نبض التوهج حوالين الإطار بلون الأجل، وبيتنبض مع الحبة اللي فوقه */
     animation: bcCardGlow 3.6s ease-in-out infinite;
 }
-.tenor-card--blue { --bc-glow-rgb: 96,165,250; border-color: #60a5fa; }
+.tenor-card--blue { --bc-glow-rgb: 34,211,238; border-color: #22d3ee; }
 .tenor-card--green { --bc-glow-rgb: 34,197,94; border-color: #22c55e; }
 .tenor-card--purple { --bc-glow-rgb: 167,139,250; border-color: #a78bfa; }
 .tenor-card--yellow { --bc-glow-rgb: 251,191,36; border-color: #fbbf24; }
-.tenor-card--white { --bc-glow-rgb: 203,213,225; border-color: #cbd5e1; }
+.tenor-card--white { --bc-glow-rgb: 244,114,182; border-color: #f472b6; }
 @keyframes bcCardGlow { /* توهج الإطار: هادي ثم أقوى */
     0%, 100% { box-shadow: 0 0 10px rgba(var(--bc-glow-rgb), .22), 0 8px 22px rgba(0,0,0,.30); }
     50% { box-shadow: 0 0 24px rgba(var(--bc-glow-rgb), .70), 0 10px 30px rgba(0,0,0,.30); }

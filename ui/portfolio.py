@@ -270,7 +270,20 @@ def render_sale_to_ledger(inputs, result) -> None:
             f"سيُسجَّل سعر البيع {format_currency(result.sale_price)} وصافي بعد الضريبة "
             f"{format_currency(result.net_profit)} كتقدير حتى تؤكده من كشف الحساب."
         )
-        if st.button("سجّل البيع 💾", key="ledger_sale_confirm", type="primary"):
+        # أرقام البيع اتحسبت في حاسبة البيع الثانوي، والكتابة بتحصل على الإذن المختار:
+        # لازم نتأكد إنهم نفس الإذن قبل أي حفظ.
+        mismatch = ledger.sale_matches_bill(inputs, by_id[sel])
+        if mismatch:
+            st.warning(mismatch)
+        if st.button(
+            "سجّل البيع 💾",
+            key="ledger_sale_confirm",
+            type="primary",
+            disabled=bool(mismatch),
+        ):
+            if mismatch:  # حماية تانية: حتى لو الزرار اتفعّل، مفيش كتابة
+                notify("error", mismatch)
+                return
             try:
                 store.update_row(
                     sel,
