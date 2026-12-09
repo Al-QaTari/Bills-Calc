@@ -270,7 +270,7 @@ def _cached_telegram_status(_db_adapter, _name: str) -> dict:
     try:
         from update_data import AlertManager
 
-        if os.environ.get("ALERTS_ENABLED", "true").lower() != "true":
+        if not C.alerts_enabled():
             out["state"] = "off"
         elif not os.environ.get("TELEGRAM_BOT_TOKEN") or not os.environ.get(
             "TELEGRAM_CHAT_ID"

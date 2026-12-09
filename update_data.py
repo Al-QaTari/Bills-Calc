@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional
 import requests
 from sqlalchemy import text
 
+from constants import alerts_enabled
 from scrape_guards import PartialScrapeError
 from timeutil import cairo_now
 from ui.strips import last_passed_auction_day
@@ -1019,8 +1020,7 @@ def _process_update_result_blocking(updated: Optional[bool], db_adapter):
 # ---------------------------
 def _check_and_send_telegram_alerts_blocking(db_adapter):
     global ALERT_SUMMARY
-    alerts_enabled = os.environ.get("ALERTS_ENABLED", "true").lower() == "true"
-    if not alerts_enabled:
+    if not alerts_enabled():
         logger.info("🚫 تم تعطيل إرسال تنبيهات تليجرام عبر متغيرات البيئة.")
         ALERT_SUMMARY = "التنبيهات معطلة (ALERTS_ENABLED)"
         return

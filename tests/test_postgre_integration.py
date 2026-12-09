@@ -1,7 +1,5 @@
 # tests/test_postgre_integration.py
 
-import os
-
 import pytest
 import streamlit as st
 from sqlalchemy import text
@@ -9,14 +7,21 @@ from sqlalchemy import text
 import constants as C
 from cbe_scraper import CbeScraper
 from postgres_manager import PostgresDBManager
+from tests.pg_local import local_pg_uri
 
 from .test_cbe_scraper import MOCK_HTML_CONTENT, assert_expected_rows
 
-# ✅ تخطي الاختبار تلقائيًا إذا POSTGRES_URI غير موجود
-POSTGRES_URI = os.getenv("POSTGRES_URI")
+# ✅ الاختبار بيمسح الجدول كله، فبيتخطى إلا لو POSTGRES_URI محلي.
+# الفحص على الرابط نفسه مش على وجود المتغير: postgres_manager بينادي load_dotenv()
+# وقت الاستيراد فوق، فأي .env فيه رابط Neon كان بيعدّي بوابة «المتغير موجود»
+# والاختبار يمسح تاريخ العوائد الحقيقي (مراجعة 2026-12-09).
+LOCAL_PG_URI = local_pg_uri()
 pytestmark = pytest.mark.skipif(
-    not POSTGRES_URI,
-    reason="❌ متغير البيئة POSTGRES_URI غير مضبوط، سيتم تخطي اختبار PostgreSQL.",
+    not LOCAL_PG_URI,
+    reason=(
+        "needs a LOCAL PostgreSQL (POSTGRES_URI on localhost/127.0.0.1): this test "
+        "deletes every row, so it refuses to run against any other database"
+    ),
 )
 
 
@@ -25,10 +30,9 @@ def postgres_db():
     """
     🔧 قاعدة بيانات PostgreSQL نظيفة للاختبار
     """
-    POSTGRES_URI = os.getenv("POSTGRES_URI")
-    if not POSTGRES_URI:
+    if not local_pg_uri():
         pytest.fail(
-            "❌ متغير البيئة POSTGRES_URI غير مضبوط. يجب ضبطه لتشغيل اختبارات PostgreSQL."
+            "❌ POSTGRES_URI مش محلي: الاختبار بيمسح كل الصفوف، فمش بيشتغل غير على قاعدة محلية."
         )
     st.cache_data.clear()
     st.cache_resource.clear()

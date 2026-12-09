@@ -47,8 +47,8 @@ def test_backup_tests_fail_instead_of_skipping_when_pg_dump_is_old():
         os.path.join(ROOT, "tests", "test_storage_safeguards.py"), encoding="utf-8"
     ).read()
     assert "pg_dump 17+ needed" not in src
-    # التعريف + النداءين في الاختبارين
-    assert src.count("_require_backup_toolchain") == 3
+    # التعريف + النداء في كل اختبار محتاج pg_dump (٣ اختبارات)
+    assert src.count("_require_backup_toolchain") == 4
     helper = src.split("def _require_backup_toolchain")[1]
     assert "pytest.fail(" in helper and "pytest.skip(" not in helper
 

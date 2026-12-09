@@ -6,6 +6,7 @@ import threading
 import time
 from datetime import datetime, timedelta
 
+import pandas as pd
 import requests
 import streamlit as st
 from argon2 import PasswordHasher
@@ -14,7 +15,7 @@ from argon2.exceptions import InvalidHashError, VerifyMismatchError
 import update_runner
 from tenors import yield_change_alerts
 from timeutil import cairo_now
-from utils import counted, format_datetime, notify, style_table_text
+from utils import counted, format_date, format_datetime, notify, style_table_text
 
 # تهيئة logger
 logging.basicConfig(
@@ -199,22 +200,40 @@ class AlertManager:
 
         return cleaned_cache
 
-    def clear_cache(self) -> bool:
-        """مسح الذاكرة المؤقتة"""
+    def clear_cache(self) -> int:
+        """مسح الذاكرة المؤقتة المحلية، وإرجاع عدد السجلات اللي اتشالت.
+
+        الملف المحلي كاش بس. جدول sent_alerts في القاعدة هو سجل الإرسال ومنع
+        التكرار، ومابنلمسوش هنا: مسحه كان بيسمح بإرسال نفس التنبيه تاني، ويضيع
+        سجل اللي اتبعت فعلًا.
+        """
+        cleared = len(self.cache.get("alerts", {}))
         try:
             if os.path.exists(ALERT_CACHE_FILE):
                 os.remove(ALERT_CACHE_FILE)
                 logger.info("تم مسح الذاكرة المؤقتة بنجاح")
-                return True
-            return False
         except Exception as e:
             logger.error(f"فشل مسح الذاكرة المؤقتة: {e}")
-            return False
+            return 0
+        self.cache = {"alerts": {}, "last_cleanup": datetime.now().isoformat()}
+        return cleared
 
     def get_stats(self) -> dict:
-        """إحصائيات الذاكرة المؤقتة"""
+        """إحصائيات التنبيهات: العدد من القاعدة لو موجودة، وإلا من الكاش المحلي."""
+        total = len(self.cache.get("alerts", {}))
+        if self.engine is not None:
+            from sqlalchemy import text
+
+            try:
+                with self.engine.connect() as conn:
+                    stored = conn.execute(
+                        text("SELECT count(*) FROM sent_alerts")
+                    ).scalar()
+                total = int(stored or 0)
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"تعذر قراءة عدد التنبيهات من القاعدة ({e})")
         return {
-            "total_alerts": len(self.cache.get("alerts", {})),
+            "total_alerts": total,
             "last_cleanup": self.cache.get("last_cleanup", "غير متوفر"),
             "cache_file_exists": os.path.exists(ALERT_CACHE_FILE),
         }
@@ -262,28 +281,114 @@ class AuthSystem:
             return False
 
 
+DB_COLUMN_LABELS = {
+    "session_date": ("تاريخ الجلسة", "session_date"),
+    "tenor": ("الأجل (يوم)", "tenor"),
+    "yield": ("العائد %", "yield"),
+    "scrape_date": ("تاريخ السحب", "scrape_date"),
+}
+
+
+# ترتيب الأعمدة في الشبكة (من الشمال لليمين): تاريخ الجلسة يظهر على اليمين
+TABLE_DISPLAY_ORDER = ("scrape_date", "yield", "tenor", "session_date")
+
+
+def _panel_date(value) -> str:
+    """تاريخ العرض في الجدول: يوم/شهر/سنة، وأي نص مش تاريخ بيرجع زي ما هو."""
+    if value is None:
+        return ""
+    try:
+        stamp = pd.to_datetime(value, errors="coerce")
+    except (TypeError, ValueError):
+        return str(value)
+    if stamp is None or pd.isna(stamp):
+        return str(value)
+    return format_date(stamp)
+
+
+def _panel_table(df):
+    """الجدول اللي بيتعرض: تواريخ بصيغة واحدة، وباقي الأعمدة زي ما هي."""
+    shown = df.copy()
+    for column in ("session_date", "scrape_date"):
+        if column in shown.columns:
+            shown[column] = [_panel_date(value) for value in shown[column]]
+    # الشبكة بترسم الأعمدة من الشمال لليمين، فبنعكس الترتيب عشان تاريخ
+    # الجلسة يبقى أول عمود على اليمين زي باقي الواجهة العربية.
+    order = [c for c in TABLE_DISPLAY_ORDER if c in shown.columns]
+    if order:
+        shown = shown[order + [c for c in shown.columns if c not in order]]
+    return shown
+
+
+def _panel_columns(df) -> dict:
+    """عناوين الأعمدة بالعربي، والاسم التقني في تلميح على العمود نفسه."""
+    config = {}
+    for column, (label, technical) in DB_COLUMN_LABELS.items():
+        if column not in df.columns:
+            continue
+        if column == "yield":
+            config[column] = st.column_config.NumberColumn(
+                label, help=technical, format="%.3f"
+            )
+        elif column == "tenor":
+            config[column] = st.column_config.NumberColumn(
+                label, help=technical, format="%d"
+            )
+        else:
+            config[column] = st.column_config.TextColumn(label, help=technical)
+    return config
+
+
 class UIManager:
+    """أجزاء اللوحة المشتركة بين التبويبات.
+
+    الشكل واحد في كل التبويبات: هيدر فيه أيقونة واحدة جنب العنوان (الأيقونة
+    بتتكتب هنا مرة واحدة، مش جوّه نص العنوان كمان)، وشرايط قياس صغيرة على
+    الطرف التاني، وخط فاصل تحتهم.
+    """
+
     @staticmethod
-    def render_header(title: str, icon: str = ""):
+    def _metric_html(label: str, value: str) -> str:
+        return (
+            "<span class='admin-metric'>"
+            f"<span class='admin-metric-label'>{label}</span>"
+            f"<span class='admin-metric-value'>{value}</span>"
+            "</span>"
+        )
+
+    @staticmethod
+    def render_header(title: str, icon: str = "", metrics=None):
+        icon_html = f"<span class='admin-icon-chip'>{icon}</span>" if icon else ""
+        chips = "".join(
+            UIManager._metric_html(label, value) for label, value in (metrics or [])
+        )
         st.markdown(
             f"""
             <div class='admin-header'>
-                <h3>{icon} {title}</h3>
+                <span class='admin-head-title'>
+                    {icon_html}
+                    <h3>{title}</h3>
+                </span>
+                <span class='admin-head-metrics'>{chips}</span>
             </div>
             """,
             unsafe_allow_html=True,
         )
 
     @staticmethod
+    def render_hairline():
+        """الخط الرقيق اللي بيفصل الهيدر عن المحتوى."""
+        st.markdown("<div class='admin-hairline'></div>", unsafe_allow_html=True)
+
+    @staticmethod
+    def render_stat_bar(items):
+        """شريط قياسات فوق الجدول: خلاياه بالتساوي وبينها فواصل رقيقة."""
+        cells = "".join(UIManager._metric_html(label, value) for label, value in items)
+        st.markdown(f"<div class='admin-statbar'>{cells}</div>", unsafe_allow_html=True)
+
+    @staticmethod
     def render_metric(label: str, value: str):
-        st.markdown(
-            f"""
-            <div class='admin-metric'>
-                <strong>{label}:</strong> {value}
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
+        UIManager.render_stat_bar([(label, value)])
 
 
 @st.cache_resource(show_spinner=False)
@@ -377,120 +482,148 @@ class SecretAdminPanel:
 
     def _render_tabs(self):
         """عرض تبويبات اللوحة"""
-        tab1, tab2, tab3, tab4 = st.tabs(
-            [
-                "النظام ⚙️",
-                "قاعدة البيانات 🗃️",
-                "تليجرام 📱",
-                "منطقة الخطر ⚠️",
-            ]
-        )
+        with st.container(key="admin_panel"):
+            tab1, tab2, tab3, tab4 = st.tabs(
+                [
+                    "النظام ⚙️",
+                    "قاعدة البيانات 🗃️",
+                    "تليجرام 📱",
+                    "منطقة الخطر ⚠️",
+                ]
+            )
 
-        with tab1:
-            self._render_system_tab()
-        with tab2:
-            self._render_database_tab()
-        with tab3:
-            self._render_telegram_tab()
-        with tab4:
-            self._render_danger_tab()
+            with tab1:
+                self._render_system_tab()
+            with tab2:
+                self._render_database_tab()
+            with tab3:
+                self._render_telegram_tab()
+            with tab4:
+                self._render_danger_tab()
 
     @st.fragment
     def _render_system_tab(self):
         """تبويب النظام"""
         if not self._panel_still_active():
             return
-        self.ui.render_header("🔧 معلومات النظام", "🔧")
         remaining = max(0, int(st.session_state.panel_expiry - time.time()))
-        self.ui.render_metric(
-            "حالة الجلسة", "نشطة ✅" if st.session_state.panel_active else "غير نشطة ❌"
+        self.ui.render_header(
+            "معلومات النظام",
+            "🔧",
+            metrics=[
+                (
+                    "حالة الجلسة",
+                    "نشطة ✅" if st.session_state.panel_active else "غير نشطة ❌",
+                ),
+                ("الوقت المتبقي", f"{remaining} ثانية"),
+            ],
         )
-        self.ui.render_metric("الوقت المتبقي", f"{remaining} ثانية")
+        self.ui.render_hairline()
 
-        st.markdown("### 📡 اختبار الاتصالات")
-        col1, col2 = st.columns(2)
+        tests_col, update_col = st.columns([1.55, 1], gap="medium")
 
-        with col1:
-            if st.button("اختبار قاعدة البيانات 🔍", width="stretch"):
-                if self.db_manager.get_latest_data().empty:
-                    notify("error", "❌ لا توجد بيانات")
-                else:
-                    notify("success", "✅ قاعدة البيانات متاحة")
-
-        with col2:
-            if st.button("اختبار تليجرام 📱", width="stretch"):
-                if not self.telegram_token or not self.telegram_chat_id:
-                    notify("error", "❌ إعدادات تليجرام غير مكتملة")
-                else:
-                    try:
-                        response = requests.get(
-                            f"https://api.telegram.org/bot{self.telegram_token}/getMe",
-                            timeout=5,
-                        )
-                        if response.ok:
-                            notify("success", "✅ اتصال تليجرام نشط")
+        with tests_col:
+            with st.container(key="admin_tests_card"):
+                st.markdown(
+                    "<div class='admin-card-title'>📡 اختبار الاتصالات</div>",
+                    unsafe_allow_html=True,
+                )
+                db_col, telegram_col, send_col = st.columns(
+                    [1.3, 1.05, 0.62], vertical_alignment="center"
+                )
+                with db_col:
+                    if st.button(
+                        "اختبار قاعدة البيانات 🔍",
+                        width="stretch",
+                        key="admin_test_db",
+                    ):
+                        if self.db_manager.get_latest_data().empty:
+                            notify("error", "❌ لا توجد بيانات")
                         else:
-                            notify("error", f"فشل الاتصال: {response.status_code}")
-                    except requests.exceptions.RequestException as e:
-                        logger.error(
-                            f"Telegram connection test failed: {type(e).__name__}"
-                        )
-                        notify("error", "خطأ في الاتصال")
+                            notify("success", "✅ قاعدة البيانات متاحة")
+                with telegram_col:
+                    if st.button(
+                        "اختبار تليجرام 📱",
+                        width="stretch",
+                        key="admin_test_telegram",
+                    ):
+                        if not self.telegram_token or not self.telegram_chat_id:
+                            notify("error", "❌ إعدادات تليجرام غير مكتملة")
+                        else:
+                            try:
+                                response = requests.get(
+                                    f"https://api.telegram.org/bot{self.telegram_token}/getMe",
+                                    timeout=5,
+                                )
+                                if response.ok:
+                                    notify("success", "✅ اتصال تليجرام نشط")
+                                else:
+                                    notify(
+                                        "error",
+                                        f"فشل الاتصال: {response.status_code}",
+                                    )
+                            except requests.exceptions.RequestException as e:
+                                logger.error(
+                                    f"Telegram connection test failed: {type(e).__name__}"
+                                )
+                                notify("error", "خطأ في الاتصال")
+                with send_col:
+                    if st.button("إرسال 📨", width="content", key="admin_send_test"):
+                        ok, detail = self._send_test_message()
+                        if ok:
+                            notify(
+                                "success",
+                                "تم إرسال الرسالة. افتح تليجرام وتأكد من وصولها.",
+                            )
+                        else:
+                            notify("error", f"لم تُرسل: {detail}")
 
-            with st.container(horizontal_alignment="center"):
-                send_clicked = st.button("إرسال 📨", width="content")
-            if send_clicked:
-                ok, detail = self._send_test_message()
-                if ok:
-                    notify(
-                        "success",
-                        "تم إرسال الرسالة. افتح تليجرام وتأكد من وصولها.",
-                    )
-                else:
-                    notify("error", f"لم تُرسل: {detail}")
+        with update_col:
+            with st.container(key="admin_update_card"):
+                st.markdown(
+                    "<div class='admin-card-title'>🚀 التحديث الشامل</div>",
+                    unsafe_allow_html=True,
+                )
+                state = update_runner.get_state()
+                running = state["status"] == "running"
+                if st.button(
+                    "تشغيل التحديث الشامل 🚀",
+                    type="primary",
+                    width="stretch",
+                    key="admin_update_run",
+                ):
+                    update_runner.start(force_refresh=True, kind="full")
+                    st.rerun()
 
-        st.markdown("### 🚀 التحديث الشامل")
-
-        state = update_runner.get_state()
-        running = state["status"] == "running"
-        if st.button(
-            "تشغيل التحديث الشامل 🚀",
-            type="primary",
-            width="stretch",
-            key="admin_update_run",
-        ):
-            # بيشتغل في الخلفية: الواجهة مبتقفش وأي زرار تاني يفضل شغال
-            update_runner.start(force_refresh=True, kind="full")
-            st.rerun()
-
-        # كارت النتيجة واحد بس لكل تشغيل، وبيطلع من الصفحة الرئيسية (render_update_status) للنوعين
-        # السريع والشامل، فالرسالة اللي هنا كانت بتطلع معاه اتنين مع بعض. هنا بنسيب السجل بس.
-        if not running:
-            # التحديث السريع مبقاش بيشغّل سكريبت، فمفيش stdout يتعرض — منفتحش سجل فاضي
-            if state["status"] == "success" and (state.get("stdout") or "").strip():
-                with st.expander("سجل التحديث 📄"):
-                    st.code(state["stdout"], language="log")
-            elif state["status"] == "failed":
-                with st.expander("التفاصيل 🔍"):
-                    st.code(state["stderr"], language="log")
+                # كارت النتيجة واحد بس لكل تشغيل، وبيطلع من الصفحة الرئيسية
+                # (render_update_status) للنوعين، فمفيش سجل مكرر هنا.
+                if not running:
+                    if (
+                        state["status"] == "success"
+                        and (state.get("stdout") or "").strip()
+                    ):
+                        with st.expander("سجل التحديث 📄"):
+                            st.code(state["stdout"], language="log")
+                    elif state["status"] == "failed":
+                        with st.expander("التفاصيل 🔍"):
+                            st.code(state["stderr"], language="log")
 
     @st.fragment
     def _render_database_tab(self):
         """تبويب قاعدة البيانات"""
         if not self._panel_still_active():
             return
-        self.ui.render_header("🗃️ إدارة قاعدة البيانات", "🗃️")
+        self.ui.render_header("إدارة قاعدة البيانات", "🗃️")
+        self.ui.render_hairline()
 
         try:
             data = self.db_manager.get_all_data()
 
-            stats = {
-                "إجمالي السجلات": len(data),
-                "أحدث تاريخ": self.data_store.get_latest_session_date() or "غير متوفر",
-            }
-            for k, v in stats.items():
-                self.ui.render_metric(k, str(v))
-
+            latest = self.data_store.get_latest_session_date()
+            stats = [
+                ("إجمالي السجلات", str(len(data))),
+                ("أحدث تاريخ", _panel_date(latest) or "غير متوفر"),
+            ]
             conn_uri = os.environ.get("POSTGRES_URI", "")
             if conn_uri:
                 masked = (
@@ -498,21 +631,28 @@ class SecretAdminPanel:
                     if "://" in conn_uri
                     else "****"
                 )
-                st.markdown(f"**الخادم:** {masked}")
+                stats.append(("الخادم", masked))
 
-            if not data.empty:
-                st.markdown("### البيانات 📊")
-                st.dataframe(style_table_text(data.head(50)), width="stretch")
+            with st.container(key="admin_db_card"):
+                self.ui.render_stat_bar(stats)
 
-                csv = data.to_csv(index=False).encode("utf-8")
-                st.download_button(
-                    label="تنزيل CSV 📥",
-                    data=csv,
-                    file_name="treasury_data.csv",
-                    mime="text/csv",
-                )
-            else:
-                st.info("لا توجد بيانات")
+                if not data.empty:
+                    st.dataframe(
+                        style_table_text(_panel_table(data.head(50))),
+                        width="stretch",
+                        hide_index=True,
+                        column_config=_panel_columns(data),
+                    )
+                    with st.container(key="admin_db_footer"):
+                        csv = data.to_csv(index=False).encode("utf-8")
+                        st.download_button(
+                            label="تنزيل CSV 📥",
+                            data=csv,
+                            file_name="treasury_data.csv",
+                            mime="text/csv",
+                        )
+                else:
+                    st.info("لا توجد بيانات")
 
         except Exception as e:
             logger.error(f"خطأ في عرض تبويب قاعدة البيانات: {e}", exc_info=True)
@@ -523,7 +663,38 @@ class SecretAdminPanel:
         """تبويب تليجرام"""
         if not self._panel_still_active():
             return
-        self.ui.render_header("📱 تنبيهات تليجرام", "📱")
+        stats = self.alert_manager.get_stats()
+
+        title_col, util_col = st.columns([1.2, 1], vertical_alignment="center")
+        with title_col:
+            self.ui.render_header("تنبيهات تليجرام", "📱")
+        with util_col:
+            count_col, clear_col = st.columns([0.7, 1.5], vertical_alignment="center")
+            with count_col:
+                st.markdown(
+                    "<div class='admin-headcount'>التنبيهات المخزنة: "
+                    f"<b>{stats['total_alerts']}</b></div>",
+                    unsafe_allow_html=True,
+                )
+            with clear_col:
+                if st.button(
+                    "مسح ذاكرة التنبيهات المؤقتة 🗑️",
+                    key="admin_clear_alert_cache",
+                ):
+                    cleared = self.alert_manager.clear_cache()
+                    # نقرا الكاش من جديد عشان العدّاد يتحدّث من غير rerun للصفحة كلها
+                    self.alert_manager = AlertManager(
+                        engine=getattr(self.data_store, "engine", None)
+                    )
+                    if cleared:
+                        notify(
+                            "success",
+                            f"تم مسح {counted(cleared, 'alert')} من الذاكرة المؤقتة.",
+                        )
+                    else:
+                        notify("info", "لا توجد ذاكرة مؤقتة لمسحها.")
+
+        self.ui.render_hairline()
 
         if not self.telegram_token or not self.telegram_chat_id:
             st.warning("⚠️ إعدادات تليجرام غير مكتملة")
@@ -537,81 +708,92 @@ class SecretAdminPanel:
                 )
             return
 
-        stats = self.alert_manager.get_stats()
-        st.markdown(f"**التنبيهات المخزنة:** {stats['total_alerts']}")
+        send_col, forced_col = st.columns(2, gap="medium")
 
-        if st.button("مسح ذاكرة التنبيهات المؤقتة 🗑️", width="stretch"):
-            if self.alert_manager.clear_cache():
-                # نقرا الكاش من جديد عشان العدّاد تحت يتحدّث من غير rerun للصفحة كلها
-                self.alert_manager = AlertManager(
-                    engine=getattr(self.data_store, "engine", None)
+        with send_col:
+            with st.container(key="admin_send_card"):
+                st.markdown(
+                    "<div class='admin-note'><b>الإرسال العادي:</b>"
+                    "<span>يرسل التنبيهات الجديدة فقط التي لم يتم إرسالها من قبل."
+                    "</span></div>",
+                    unsafe_allow_html=True,
                 )
-                notify("success", "تم المسح بنجاح")
+                if st.button(
+                    "فحص وإرسال التنبيهات الجديدة 🔍",
+                    type="primary",
+                    width="stretch",
+                    key="admin_send_new_alerts",
+                ):
+                    threshold = float(os.environ.get("ALERTS_THRESHOLD", "0.5"))
+                    alerts = self.db_manager.check_yield_changes(threshold)
 
-        st.markdown("---")
+                    if not alerts:
+                        notify("info", "لا توجد تغييرات.")
+                    else:
+                        new_alerts = [
+                            alert
+                            for alert in alerts
+                            if not self.alert_manager.is_duplicate(alert)
+                        ]
+                        if not new_alerts:
+                            notify(
+                                "success",
+                                "✅ لا توجد تنبيهات جديدة لإرسالها. "
+                                "البيانات لم تتغير بشكل كبير.",
+                            )
+                        else:
+                            success = 0
+                            for alert in new_alerts:
+                                message = self._generate_alert_message(alert)
+                                if self._send_telegram(message):
+                                    self.alert_manager.mark_sent(alert)
+                                    success += 1
 
-        st.info(
-            "**الإرسال العادي:** يرسل التنبيهات الجديدة فقط التي لم يتم إرسالها من قبل."
-        )
-        if st.button("فحص وإرسال التنبيهات الجديدة 🔍", width="stretch"):
-            threshold = float(os.environ.get("ALERTS_THRESHOLD", "0.5"))
-            alerts = self.db_manager.check_yield_changes(threshold)
+                            notify(
+                                "success",
+                                f"تم إرسال {success} من {len(new_alerts)} "
+                                f"{counted(len(new_alerts), 'alert', with_number=False, zero='تنبيهات')} بنجاح.",
+                            )
 
-            if not alerts:
-                notify("info", "لا توجد تغييرات.")
-                return
-
-            new_alerts = [a for a in alerts if not self.alert_manager.is_duplicate(a)]
-
-            if not new_alerts:
-                notify(
-                    "success",
-                    "✅ لا توجد تنبيهات جديدة لإرسالها. البيانات لم تتغير بشكل كبير.",
+        with forced_col:
+            with st.container(key="admin_force_card"):
+                st.markdown(
+                    "<div class='admin-note admin-note-danger'>"
+                    "<b>⚠️ إرسال إجباري:</b>"
+                    "<span>هذا الزر سيتجاهل ذاكرة التخزين المؤقت ويرسل جميع "
+                    "التغييرات المكتشفة حاليًا، حتى لو تم إرسالها من قبل.</span>"
+                    "</div>",
+                    unsafe_allow_html=True,
                 )
-                return
+                if st.button(
+                    "إرسال إجباري لجميع التنبيهات 🚀",
+                    type="primary",
+                    width="stretch",
+                    key="admin_send_forced_alerts",
+                ):
+                    try:
+                        # استخدمنا 0.0 كحد أدنى لإرسال كل التغيرات
+                        alerts = self.db_manager.check_yield_changes(0.0)
 
-            success = 0
-            for alert in new_alerts:
-                message = self._generate_alert_message(alert)
-                if self._send_telegram(message):
-                    self.alert_manager.mark_sent(alert)
-                    success += 1
+                        if not alerts:
+                            notify("info", "لا توجد تغييرات ليتم إرسالها.")
+                        else:
+                            success_count = 0
+                            for alert in alerts:
+                                message = self._generate_alert_message(alert)
+                                if self._send_telegram(message):
+                                    self.alert_manager.mark_sent(alert)
+                                    success_count += 1
 
-            notify(
-                "success",
-                f"تم إرسال {success} من {len(new_alerts)} "
-                f"{counted(len(new_alerts), 'alert', with_number=False, zero='تنبيهات')} بنجاح.",
-            )
-
-        st.markdown("---")
-
-        st.warning(
-            "⚠️ **إرسال إجباري:** هذا الزر سيتجاهل ذاكرة التخزين المؤقت ويرسل جميع التغييرات المكتشفة حاليًا، حتى لو تم إرسالها من قبل."
-        )
-        if st.button(
-            "إرسال إجباري لجميع التنبيهات 🚀", type="primary", width="stretch"
-        ):
-            try:
-                # استخدمنا 0.0 كحد أدنى لإرسال كل التغيرات
-                alerts = self.db_manager.check_yield_changes(0.0)
-
-                if not alerts:
-                    notify("info", "لا توجد تغييرات ليتم إرسالها.")
-                else:
-                    success_count = 0
-                    for alert in alerts:
-                        message = self._generate_alert_message(alert)
-                        if self._send_telegram(message):
-                            self.alert_manager.mark_sent(alert)
-                            success_count += 1
-
-                    notify(
-                        "success",
-                        f"تم إرسال {success_count} تنبيهًا إجباريًا.",
-                    )
-            except Exception as e:
-                logger.error("forced telegram send failed: %s", type(e).__name__)
-                notify("error", "حدث خطأ أثناء الإرسال الإجباري.")
+                            notify(
+                                "success",
+                                f"تم إرسال {success_count} تنبيهًا إجباريًا.",
+                            )
+                    except Exception as e:
+                        logger.error(
+                            "forced telegram send failed: %s", type(e).__name__
+                        )
+                        notify("error", "حدث خطأ أثناء الإرسال الإجباري.")
 
     def _generate_alert_message(self, alert: dict) -> str:
         """توليد رسالة تنبيه"""
@@ -680,17 +862,29 @@ class SecretAdminPanel:
         """تبويب منطقة الخطر"""
         if not self._panel_still_active():
             return
-        self.ui.render_header("⚠️ العمليات الحساسة", "⚠️")
+        self.ui.render_header("العمليات الحساسة", "⚠️")
+        self.ui.render_hairline()
         st.warning("⚠️ هذا الإجراء لا يمكن التراجع عنه!")
 
-        user_input = st.text_input("اكتب 'امسح كل شيء' للتأكيد:", key="confirm").strip()
-        if st.button("مسح جميع البيانات 🚫", disabled=(user_input != "امسح كل شيء")):
-            try:
-                self.db_manager.clear_all_data()
-                notify("success", "تم المسح بنجاح!")
-                _rerun_here()
-            except Exception as e:
-                notify("error", f"❌ خطأ: {str(e)}")
+        with st.container(key="admin_danger_card"):
+            input_col, action_col = st.columns([3, 1], vertical_alignment="bottom")
+            with input_col:
+                user_input = st.text_input(
+                    "اكتب 'امسح كل شيء' للتأكيد:", key="confirm"
+                ).strip()
+            with action_col:
+                if st.button(
+                    "مسح جميع البيانات 🚫",
+                    disabled=(user_input != "امسح كل شيء"),
+                    width="stretch",
+                    key="admin_clear_all_data",
+                ):
+                    try:
+                        self.db_manager.clear_all_data()
+                        notify("success", "تم المسح بنجاح!")
+                        _rerun_here()
+                    except Exception as e:
+                        notify("error", f"❌ خطأ: {str(e)}")
 
 
 def render_secret_admin_panel(data_store):

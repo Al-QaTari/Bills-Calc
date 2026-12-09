@@ -6,6 +6,8 @@ This file consolidates all magic strings, column names, URLs, and default values
 to improve maintainability and prevent errors.
 """
 
+import os
+
 # =============================================================================
 # COLUMN NAMES - أسماء الأعمدة
 # =============================================================================
@@ -94,3 +96,23 @@ LEDGER_MAX_ROWS = 20000  # سقف أمان لعدد الأذون في المحف
 LEDGER_PURCHASE_FEE_RATE = 0.000025  # 2.5 لكل 100 ألف
 LEDGER_PURCHASE_FEE_CAP = 1000.0
 LEDGER_NEAR_MATURITY_DAYS = 14  # أقل من كده الأذن يتلوّن "قرب يستحق" في الخط الزمني
+
+
+# =============================================================================
+# ALERTS - قراءة ALERTS_ENABLED في مكان واحد
+# =============================================================================
+def alerts_enabled(env=None) -> bool:
+    """هل تنبيهات تليجرام مفعّلة؟
+
+    القاعدة: المتغير مش موجود = مفعّل (الافتراضي)، وقيمة فاضية = معطّل.
+    السبب: الـ workflow بيمرّر `${{ secrets.ALERTS_ENABLED }}`، ولو السر مش موجود
+    جيت هب بيحط نص فاضي. القيمة الفاضية كانت بتتقري "true" في telegram_health
+    و"false" في update_data وalert_retry، فالتشغيلة كانت تقول "التنبيهات شغالة"
+    وهي مش بتبعت حاجة (مراجعة 2026-12-09). scripts/telegram_health.py فيه نسخة
+    مطابقة، لأن الـ gate job بيسحب scripts/ لوحدها من غير باقي الريبو.
+    """
+    source = os.environ if env is None else env
+    raw = source.get("ALERTS_ENABLED")
+    if raw is None:
+        return True
+    return str(raw).strip().lower() == "true"

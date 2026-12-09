@@ -168,3 +168,64 @@ div[data-testid="stExpander"] summary, div[data-testid="stExpander"] summary p {
 .tenor-card-change--up{color:#15803d}
 .tenor-card-change--down{color:#b91c1c}
 .tenor-card-change--flat,.tenor-card-change--none{color:#475569}
+
+/* --- لوحة التحكم في الوضع الفاتح --- */
+.st-key-admin_panel {
+    background: var(--surface-color);
+    box-shadow: inset 0 0 0 1.5px var(--surface-border), var(--shadow-sm);
+}
+.st-key-admin_tests_card,
+.st-key-admin_update_card,
+.st-key-admin_send_card,
+.st-key-admin_db_card,
+.st-key-admin_danger_card {
+    background: var(--surface-color-alt);
+    box-shadow: inset 0 0 0 1px rgba(37, 99, 235, 0.14);
+}
+.st-key-admin_force_card {
+    background: rgba(239, 68, 68, 0.06);
+    box-shadow: inset 0 0 0 1px rgba(239, 68, 68, 0.22),
+        inset -3px 0 0 var(--color-danger);
+}
+.admin-statbar {
+    background: rgba(37, 99, 235, 0.05);
+    border-bottom-color: rgba(37, 99, 235, 0.14);
+}
+.admin-statbar .admin-metric + .admin-metric {
+    border-inline-start-color: rgba(37, 99, 235, 0.14);
+}
+.admin-hairline {
+    background: rgba(37, 99, 235, 0.14);
+}
+.admin-icon-chip {
+    background: rgba(37, 99, 235, 0.1);
+    border-color: rgba(37, 99, 235, 0.32);
+}
+.admin-head-metrics .admin-metric {
+    background: #f8fafc;
+    border-color: rgba(37, 99, 235, 0.18);
+}
+.admin-head-metrics .admin-metric-value {
+    color: #0f172a;
+}
+.admin-note-danger b,
+.admin-note-danger span {
+    color: #b91c1c;
+}
+
+.stApp .st-key-admin_force_card .stButton > button,
+.stApp .st-key-admin_danger_card .stButton > button {
+    background: rgba(239, 68, 68, 0.05) !important;
+    border-color: rgba(185, 28, 28, 0.35) !important;
+}
+.stApp .st-key-admin_force_card .stButton > button p,
+.stApp .st-key-admin_danger_card .stButton > button p,
+.stApp .st-key-admin_danger_card .stButton > button:disabled p {
+    color: #b91c1c !important;
+    -webkit-text-fill-color: #b91c1c !important;
+}
+.stApp .st-key-admin_danger_card .stButton > button:disabled,
+.stApp .st-key-admin_danger_card .stButton > button:disabled:hover {
+    background: rgba(239, 68, 68, 0.04) !important;
+    border-color: rgba(185, 28, 28, 0.22) !important;
+}

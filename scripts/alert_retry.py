@@ -23,7 +23,9 @@ import update_data  # noqa: E402
 def main(env=None, adapter_factory=None) -> int:
     env = os.environ if env is None else env
 
-    if env.get("ALERTS_ENABLED", "true").lower() != "true":
+    from constants import alerts_enabled
+
+    if not alerts_enabled(env):
         print("alerts disabled")
         return 0
     if not (env.get("POSTGRES_URI") or "").strip():
