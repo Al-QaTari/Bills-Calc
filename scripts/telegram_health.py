@@ -38,7 +38,25 @@ def _summary(line: str) -> None:
 
 
 def alerts_enabled(env) -> bool:
-    return (env.get("ALERTS_ENABLED") or "true").strip().lower() == "true"
+    """مطابق لـ constants.alerts_enabled: غياب المتغير = مفعّل، وقيمة فاضية = معطّل.
+
+    القيمة الفاضية بتحصل فعلاً: الـ workflow بيمرّر `${{ secrets.ALERTS_ENABLED }}`،
+    ولو السر مش موجود جيت هب بيحط نص فاضي. قبل كده الدالة دي كانت بتقراها "true"
+    وupdate_data وalert_retry بيقروها "false"، فالتشغيلة كانت تطبع enabled=True
+    وهي مش بتبعت أي تنبيه (مراجعة 2026-12-09).
+    """
+    raw = env.get("ALERTS_ENABLED")
+    if raw is None:
+        return True
+    return str(raw).strip().lower() == "true"
+
+
+def _alerts_enabled_detail(env) -> str:
+    """وصف قصير للقيمة الفعلية، عشان السبب يبان في الملخص بدل ما يفضل صامت."""
+    raw = env.get("ALERTS_ENABLED")
+    if raw is None:
+        return "not set"
+    return "empty" if not str(raw).strip() else repr(str(raw))
 
 
 def parse_threshold(env):
@@ -76,10 +94,11 @@ def main(env=None, opener=None, config_only=None) -> int:
         _summary(f"alerts: **threshold {bad_raw!r} is not a number**; using 0.5")
         print(f"::warning::ALERTS_THRESHOLD={bad_raw!r} is not a number; using 0.5")
     if not enabled:
+        detail = _alerts_enabled_detail(env)
         _summary(
-            "alerts: **disabled** by ALERTS_ENABLED; no Telegram message will be sent"
+            f"alerts: **disabled** by ALERTS_ENABLED ({detail}); no Telegram message will be sent"
         )
-        print("::warning::alerts are disabled (ALERTS_ENABLED is not true)")
+        print(f"::warning::alerts are disabled (ALERTS_ENABLED is {detail}, not true)")
 
     if config_only or not enabled:
         return 0

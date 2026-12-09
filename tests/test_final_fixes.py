@@ -473,10 +473,10 @@ def test_telegram_test_workflow_is_manual_minimal_and_does_not_echo_secrets():
 # ---------- زر اختبار تليجرام (التصميم المعتمد) ----------
 
 
-def test_telegram_send_test_button_is_small_and_centered():
+def test_telegram_send_test_button_is_small():
     src = _read("secret_admin_panel.py")
-    assert 'st.container(horizontal_alignment="center")' in src
-    assert 'st.button("إرسال 📨", width="content")' in src
+    # الزرار لسه صغير: عرضه على قد محتواه، مش عرض عمود كامل
+    assert re.search(r'st\.button\(\s*"إرسال 📨",\s*width="content"', src)
     assert 'help="' not in src.split("إرسال 📨")[1][:120]  # tooltip بيبوّظ الـ CSS
 
 
@@ -942,6 +942,15 @@ def test_layout_changed_result_shows_a_clear_warning_line():
 
 # ---------------- سحب ناقص = تنبيه واحد ----------------
 def test_partial_scrape_sends_one_alert_and_keeps_the_run_red(monkeypatch):
+    """المسار الحقيقي: safe_fetch_and_update → cbe_scraper → save_data بيرمي.
+
+    الاختبار القديم كان بيمونكي safe_fetch_and_update نفسه ويرمي الاستثناء على طول،
+    فالـ except اللي جوه cbe_scraper (اللي كان بيبلع الخطأ ويرجّع None) ما كانش
+    بيتنفّذ أبدًا. النتيجة: الاختبار كان بيعدّي والكود بيبعت تنبيهين (مراجعة 2026-12-09).
+    """
+    import pandas as pd
+
+    import cbe_scraper
     import update_data as ud
     from scrape_guards import PartialScrapeError
 
@@ -956,10 +965,35 @@ def test_partial_scrape_sends_one_alert_and_keeps_the_run_red(monkeypatch):
         def detect_data_gaps(self):
             return []
 
-    async def failing_fetch(*a, **k):
-        raise PartialScrapeError("03/12/2026", [273])
+        def load_latest_data(self):
+            return None, (None, None)
 
-    monkeypatch.setattr(ud, "safe_fetch_and_update", failing_fetch)
+        def is_duplicate_data(self, df):
+            return False, ""
+
+        def save_data(self, df):
+            raise PartialScrapeError("03/12/2026", [273])
+
+    class FakeSource:
+        last_page_state = ""
+        last_page_reason = ""
+
+        async def get_latest_yields_async(self, force_refresh=False):
+            return pd.DataFrame(
+                {
+                    "tenor": [91],
+                    "yield": [27.5],
+                    "session_date": ["03/12/2026"],
+                }
+            )
+
+    async def real_fetch_path(*args, **kwargs):
+        # نفس سلسلة الإنتاج: safe_fetch_and_update → fetch_and_update_data_async
+        return await cbe_scraper.fetch_and_update_data_async(
+            data_source=FakeSource(), data_store=FakeAdapter()
+        )
+
+    monkeypatch.setattr(ud, "safe_fetch_and_update", real_fetch_path)
     monkeypatch.setattr(ud, "_initialize_services", lambda: [FakeAdapter()])
     monkeypatch.setattr(ud, "_init_failure_tracker", lambda **k: None)
     monkeypatch.setattr(

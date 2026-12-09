@@ -214,6 +214,7 @@ jobs:
           SENTRY_ENVIRONMENT: ${{ secrets.SENTRY_ENVIRONMENT }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          ALERTS_ENABLED: ${{ secrets.ALERTS_ENABLED }}
           ALERTS_THRESHOLD: ${{ secrets.ALERTS_THRESHOLD || '0.5' }}
         # --force-refresh: بدونه الجلب كان بيقرأ من كاش Redis (صلاحيته 12 ساعة). لو أول تشغيلة في
         # النافذة جابت صفحة قديمة قبل نزول العطاء، التشغيلات اللي بعدها كانت هتاخد نفس القديم من الكاش.

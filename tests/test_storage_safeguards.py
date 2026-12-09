@@ -12,6 +12,7 @@ import pytest
 from sqlalchemy import create_engine, text
 
 import constants as C
+from tests.pg_local import local_pg_uri
 
 ROOT = os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
@@ -20,6 +21,12 @@ import db_maintenance as dm  # noqa: E402
 
 def _src(*parts):
     return open(os.path.join(ROOT, *parts), encoding="utf-8").read()
+
+
+# اختبارات الملء بتعمل وتمسح جداول: بتشتغل على قاعدة محلية بس، مش على Neon الحقيقية أبدًا.
+# الفحص على الرابط نفسه مش على وجود المتغير، لأن load_dotenv() بيقدر يملأ
+# POSTGRES_URI من .env بعد ما الشل يكون فاضي (شوف tests/pg_local.py).
+LOCAL_PG = bool(local_pg_uri())
 
 
 def test_note_cap_is_on_new_input_only():
@@ -133,9 +140,7 @@ def test_pooler_url_and_missing_uri_are_refused(monkeypatch):
     )
 
 
-@pytest.mark.skipif(
-    not os.environ.get("POSTGRES_URI"), reason="needs a PostgreSQL test database"
-)
+@pytest.mark.skipif(not LOCAL_PG, reason="needs a LOCAL PostgreSQL test database")
 def test_vacuum_ledger_on_real_postgres_keeps_every_row():
     import ledger
 
@@ -146,35 +151,31 @@ def test_vacuum_ledger_on_real_postgres_keeps_every_row():
 
     from tests.test_ledger_v19 import _bill  # noqa: PLC0415
 
-    for i in range(30):
-        r = _bill(date(2026, 1, 1 + i % 28), 91)
-        r["note"] = "n" * 100
-        r.pop("id", None)
-        ids.append(store.add(r))
-    for rnd in range(5):
-        for i in ids:
-            store.update_row(i, {"note": "n" * 100 + str(rnd)})
     try:
+        for i in range(30):
+            r = _bill(date(2026, 1, 1 + i % 28), 91)
+            r["note"] = "n" * 100
+            r.pop("id", None)
+            ids.append(store.add(r))
+        for rnd in range(5):
+            for i in ids:
+                store.update_row(i, {"note": "n" * 100 + str(rnd)})
         assert dm.vacuum_ledger(e, False, False) == 0
         assert dm.vacuum_ledger(e, True, False) == 2
         assert dm.vacuum_ledger(e, True, True) == 0
     finally:
-        with e.begin() as k:
-            k.execute(
-                text("DELETE FROM tbill_purchases WHERE id = ANY(:i)"), {"i": ids}
-            )
+        # التنظيف حوالين الإدخال نفسه: لو الاختبار اتقطع في النص (Ctrl-C، timeout،
+        # استثناء في أول إدخال) مفيش فواتير وهمية تفضل في الدفتر الحقيقي.
+        if ids:
+            with e.begin() as k:
+                k.execute(
+                    text("DELETE FROM tbill_purchases WHERE id = ANY(:i)"), {"i": ids}
+                )
 
 
 # ---------------------------------------------------------------------------
 # محاولات ملء القاعدة: كل مسار كتابة لازم يفضل محدود
 # ---------------------------------------------------------------------------
-PG = os.environ.get("POSTGRES_URI")
-# اختبارات الملء بتعمل وتمسح جداول: بتشتغل على قاعدة محلية بس، مش على Neon الحقيقية أبدًا
-LOCAL_PG = (
-    bool(PG) and re.search(r"@(localhost|127\.0\.0\.1)[:/]", PG or "") is not None
-)
-
-
 def _require_backup_toolchain():
     """gpg وpg_dump 17+ وpsql لازم يكونوا موجودين فعلاً.
 
@@ -598,3 +599,117 @@ def test_a_partial_scrape_sends_one_alarm(tmp_path, monkeypatch):
         store.save_data(_frame([91, 182]))
     assert [k for k, _, _ in sent] == ["partial_scrape"]
     assert "273" in sent[0][1]
+
+
+@pytest.mark.skipif(not LOCAL_PG, reason="needs a LOCAL PostgreSQL test database")
+def test_backup_state_file_describes_the_dump_even_if_the_ledger_changes(tmp_path):
+    """البصمة المكتوبة في state.txt لازم توصف اللي جوه الملف فعلًا.
+
+    قبل كده البصمة كانت بتتاخد قبل pg_dump، فأي كتابة في الدفتر في النص كانت بتخلي
+    state.txt يوصف حالة تانية غير اللي في الـ dump، وrestore_drill يبلّغ FAIL كذاب
+    (مراجعة 2026-12-09). الاختبار بيعمل الكتابة دي بنفسه: pg_dump شيم بيضيف صف مرة
+    واحدة قبل ما ينفّذ النسخ الحقيقي.
+    """
+    _require_backup_toolchain()
+    base = dm.make_engine()
+    dbname = "bk_fp_test"
+    with base.connect().execution_options(isolation_level="AUTOCOMMIT") as c:
+        c.execute(text(f'DROP DATABASE IF EXISTS "{dbname}"'))
+        c.execute(text(f'CREATE DATABASE "{dbname}"'))
+    scratch_uri = (
+        base.url.set(database=dbname)
+        .render_as_string(hide_password=False)
+        .replace("postgresql+psycopg2://", "postgresql://")
+    )
+    e = create_engine(scratch_uri)
+    try:
+        with e.begin() as c:
+            c.execute(
+                text("CREATE TABLE tbill_purchases (id SERIAL PRIMARY KEY, note TEXT)")
+            )
+            c.execute(text("INSERT INTO tbill_purchases (note) VALUES ('a'), ('b')"))
+
+        real_pg_dump = shutil.which("pg_dump")
+        assert real_pg_dump
+        shim = tmp_path / "bin"
+        shim.mkdir()
+        marker = tmp_path / "inserted"
+        dump_shim = shim / "pg_dump"
+        dump_shim.write_text(
+            "#!/usr/bin/env bash\n"
+            f'if [ "$1" != "--version" ] && [ ! -f "{marker}" ]; then\n'
+            f'  : > "{marker}"\n'
+            '  psql "$POSTGRES_URI" -Atc "insert into tbill_purchases (note)'
+            " values ('mid-dump')\" >/dev/null\n"
+            "fi\n"
+            f'exec "{real_pg_dump}" "$@"\n'
+        )
+        dump_shim.chmod(0o755)
+
+        bare = tmp_path / "bk.git"
+        subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
+        w = tmp_path / "w"
+        subprocess.run(
+            ["git", "clone", "-q", str(bare), str(w)], check=True, capture_output=True
+        )
+        subprocess.run(
+            [
+                "git",
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "i",
+            ],
+            cwd=w,
+            check=True,
+        )
+        subprocess.run(
+            ["git", "push", "-q", "origin", "HEAD"],
+            cwd=w,
+            check=True,
+            capture_output=True,
+        )
+
+        env = dict(
+            os.environ,
+            POSTGRES_URI=scratch_uri,
+            BACKUP_PASSPHRASE="x",
+            BACKUP_REPO_URL=f"file://{bare}",
+            MAX_AGE_DAYS="0",
+            PATH=f"{shim}:{os.environ['PATH']}",
+        )
+        env.pop("GITHUB_OUTPUT", None)
+        r = subprocess.run(
+            ["bash", os.path.join(ROOT, "scripts", "db_backup.sh")],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert "INFO ledger changed while the dump was being taken" in r.stdout
+        assert "PASS backup saved" in r.stdout
+
+        state = subprocess.run(
+            ["git", "--git-dir", str(bare), "show", "HEAD:state.txt"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.splitlines()[0]
+        with e.connect() as c:
+            live = c.execute(
+                text(
+                    "select count(*)||'-'||coalesce(md5(string_agg(x::text,'|' order by id)),'-') "
+                    "from tbill_purchases x"
+                )
+            ).scalar()
+        assert state == live
+        assert state.startswith("3-")  # الصف اللي اتضاف في نص المحاولة الأولى
+    finally:
+        e.dispose()
+        with base.connect().execution_options(isolation_level="AUTOCOMMIT") as c:
+            c.execute(text(f'DROP DATABASE IF EXISTS "{dbname}" WITH (FORCE)'))

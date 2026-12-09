@@ -686,3 +686,61 @@ html[data-app-theme="light"] .stApp.stApp [data-testid="stMultiSelectTagsContain
     width: 0.85em;
     height: 0.85em;
 }
+
+/* ---------- الأزرار الخطرة في اللوحة: إطار أحمر، مش زرار ملوّن ---------- */
+.stApp .st-key-admin_force_card .stButton > button,
+.stApp .st-key-admin_danger_card .stButton > button {
+    background: rgba(239, 68, 68, 0.10) !important;
+    border: 1.5px solid rgba(239, 68, 68, 0.45) !important;
+    box-shadow: none !important;
+    animation: none !important;
+}
+.stApp .st-key-admin_force_card .stButton > button p,
+.stApp .st-key-admin_danger_card .stButton > button p {
+    color: #fca5a5 !important;
+    -webkit-text-fill-color: #fca5a5;
+}
+.stApp .st-key-admin_force_card .stButton > button:hover:not(:disabled) {
+    background: rgba(239, 68, 68, 0.18) !important;
+}
+/* المقفول منها بيفضل مقفول، بس بحدود حمرا باهتة مش رمادي */
+.stApp .st-key-admin_danger_card .stButton > button:disabled,
+.stApp .st-key-admin_danger_card .stButton > button:disabled:hover {
+    background: rgba(239, 68, 68, 0.06) !important;
+    border: 1.5px solid rgba(239, 68, 68, 0.22) !important;
+    filter: none !important;
+    opacity: 1 !important;
+}
+.stApp .st-key-admin_danger_card .stButton > button:disabled p {
+    color: rgba(252, 165, 165, 0.6) !important;
+    -webkit-text-fill-color: rgba(252, 165, 165, 0.6) !important;
+}
+
+/* ---------- اللوحة: أزرار أضيق شوية عشان الصفوف الطويلة تدخل ---------- */
+.st-key-admin_panel .stButton > button {
+    padding-inline: 12px !important;
+}
+.stApp .st-key-admin_send_test button,
+.stApp .st-key-admin_send_test button p {
+    font-size: 13px !important;
+}
+
+/* ---------- اللوحة: التفاف النص بدل قطعه في أي عرض ---------- */
+.st-key-admin_panel .stButton > button p {
+    white-space: normal !important;
+    overflow: visible !important;
+    text-overflow: clip !important;
+    line-height: 1.35 !important;
+}
+.st-key-admin_panel .stButton > button [data-testid="stMarkdownContainer"] {
+    white-space: normal !important;
+    overflow: visible !important;
+}
+.st-key-admin_panel .stButton > button {
+    height: auto !important;
+    min-height: 42px;
+}
+.stApp .st-key-admin_test_db button p,
+.stApp .st-key-admin_test_telegram button p {
+    font-size: 13px !important;
+}

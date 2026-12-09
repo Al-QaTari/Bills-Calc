@@ -163,3 +163,52 @@ def test_a_skipped_section_is_logged_not_silent(caplog):
         scraper._parse_cbe_html(page)
     text = "\n".join(r.getMessage() for r in caplog.records)
     assert "مش هيتحلل" in text  # القسم اللي اتخطى اتسمّى في اللوج
+
+
+def test_partial_scrape_error_is_not_swallowed_by_the_scraper():
+    """PartialScrapeError لازم يطلع من fetch_and_update_data_async زي ما هو.
+
+    قبل كده الـ except العام حوالين save_data كان بيبلعه ويرجّع None، فـ update_data
+    كانت تعتبره فشل حفظ عادي وتبعت update_failed زيادة على تنبيه الحارس
+    (partial_scrape): تنبيهين لعطل واحد (مراجعة 2026-12-09).
+    """
+    import asyncio
+
+    import cbe_scraper as cs
+    from scrape_guards import PartialScrapeError
+
+    statuses = []
+
+    class Store:
+        def load_latest_data(self):
+            return None, (None, None)
+
+        def is_duplicate_data(self, df):
+            return False, ""
+
+        def save_data(self, df):
+            raise PartialScrapeError("03/12/2026", [273])
+
+    class Source:
+        last_page_state = ""
+        last_page_reason = ""
+
+        async def get_latest_yields_async(self, force_refresh=False):
+            return pd.DataFrame(
+                {
+                    "tenor": [91, 182],
+                    "yield": [27.5, 27.1],
+                    "session_date": ["03/12/2026", "03/12/2026"],
+                }
+            )
+
+    with pytest.raises(PartialScrapeError):
+        asyncio.run(
+            cs.fetch_and_update_data_async(
+                data_source=Source(),
+                data_store=Store(),
+                status_callback=statuses.append,
+            )
+        )
+    # ومفيش رسالة "فشل حفظ البيانات" اتقالت للمستخدم: العطل ليه تنبيهه الخاص
+    assert not [s for s in statuses if "فشل حفظ" in s]

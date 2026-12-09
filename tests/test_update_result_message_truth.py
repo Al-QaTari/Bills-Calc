@@ -17,7 +17,7 @@ def _read(*parts: str) -> str:
 
 def _admin_update_block() -> str:
     src = _read("secret_admin_panel.py")
-    return src.split("### 🚀 التحديث الشامل", 1)[1].split("### ", 1)[0]
+    return src.split("🚀 التحديث الشامل", 1)[1].split("def _render_database_tab", 1)[0]
 
 
 # ---------------- نص الرسالة بيتبع نتيجة التشغيل الفعلية ----------------

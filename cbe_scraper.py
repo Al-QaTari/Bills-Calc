@@ -14,6 +14,7 @@ from typing import Callable, List, Optional, Tuple
 import pandas as pd
 import redis
 
+from scrape_guards import PartialScrapeError
 from timeutil import cairo_now
 
 # استيرادات محسنة مع معالجة أخطاء Windows
@@ -994,12 +995,20 @@ async def fetch_and_update_data_async(
             logger.info("✅ تم حفظ البيانات الجديدة في قاعدة البيانات")
             return True
 
+        except PartialScrapeError:
+            # الحارس بتاع السحب الناقص بعت تنبيهه خلاص. بنطلع الاستثناء زي ما هو عشان
+            # update_data يتعامل معاه في مساره المخصص: تنبيه واحد بدل partial_scrape
+            # وupdate_failed لنفس العطل (مراجعة 2026-12-09).
+            raise
         except Exception as e:
             logger.error(f"❌ خطأ في حفظ البيانات: {e}")
             if status_callback:
                 status_callback(f"فشل حفظ البيانات: {str(e)}")
             return None
 
+    except PartialScrapeError:
+        # نفس السبب: ممنوع الـ except العام تحت يبلعه ويحوّله لـ None.
+        raise
     except Exception as e:
         logger.error(f"❌ خطأ عام في fetch_and_update_data_async: {e}", exc_info=True)
         if status_callback:
