@@ -1,0 +1,3271 @@
+diff --git a/.github/workflows/quality_check.yml b/.github/workflows/quality_check.yml
+index af82470..54543b8 100644
+--- a/.github/workflows/quality_check.yml
++++ b/.github/workflows/quality_check.yml
+@@ -14,10 +14,52 @@ jobs:
+     permissions:
+       contents: read
+ 
++    # قاعدة PostgreSQL 17 حقيقية للاختبارات.
++    # قبل كده POSTGRES_URI ما كانش موجود في الـ CI خالص، فكل اختبار محتاج قاعدة
++    # (اختبارات الملء والنسخ الاحتياطي) كان بيتخطى، والـ CI يفضل أخضر وهو مش
++    # شغّلهم ولا مرة. الخدمة دي بتشغّل سيرفر 17 جوه التشغيلة.
++    services:
++      postgres:
++        # مثبّت بالـ digest: نفس الصورة كل تشغيلة. التحديث مقصود
++        # (bump يدوي) بدل ما الصورة تتغير تحتنا في نص شغل.
++        image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
++        env:
++          POSTGRES_USER: postgres
++          POSTGRES_PASSWORD: postgres
++          POSTGRES_DB: postgres
++        ports:
++          - 5432:5432
++        options: >-
++          --health-cmd "pg_isready -U postgres"
++          --health-interval 5s
++          --health-timeout 5s
++          --health-retries 20
++
++    env:
++      # قاعدة محلية (127.0.0.1) عشان اختبارات الملء تمسح جداول بأمان؛
++      # الاختبارات نفسها بترفض تشتغل على أي قاعدة مش محلية.
++      POSTGRES_URI: postgresql://postgres:postgres@127.0.0.1:5432/postgres
++
+     steps:
+       - name: Check out repository code
+         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+ 
++      # pg_dump لازم يكون 17 أو أحدث: السكريبت نفسه بيرفض أي نسخة أقدم،
++      # واختبارات النسخ الاحتياطي بتفشل (مش بتتخطى) لو النسخة قديمة.
++      - name: Install PostgreSQL client 17
++        run: |
++          sudo install -d /usr/share/postgresql-common/pgdg
++          sudo curl -fsS -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
++          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
++          sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client-17
++          echo "/usr/lib/postgresql/17/bin" >> "$GITHUB_PATH"
++
++      - name: Check the client matches the server
++        run: |
++          pg_dump --version
++          pg_dump --version | grep -qE '\) 1[7-9]\.' || { echo "::error::pg_dump is not 17+"; exit 1; }
++          psql "$POSTGRES_URI" -c "select version()"
++
+       - name: Set up Python
+         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+         with:
+diff --git a/app.py b/app.py
+index 498ce28..9653eeb 100644
+--- a/app.py
++++ b/app.py
+@@ -8,6 +8,7 @@ treasury bills yields and secondary market values.
+ 
+ import logging
+ import os
++import time
+ 
+ import sentry_sdk
+ import streamlit as st
+@@ -81,20 +82,52 @@ if sentry_dsn:
+     _init_sentry(sentry_dsn, sentry_env)
+ 
+ 
++# فحص «هل في جلسة جديدة؟» بيشتغل في كل rerun. قراءة مباشرة كل مرة معناها رحلة
++# لـ Neon مع كل ضغطة زرار، فبنسجل النتيجة دقيقة واحدة بس.
++_LATEST_SESSION_TTL_SECONDS = 60.0
++_latest_session_cache = {"at": 0.0, "value": None}
++
++
++def _latest_session_date_cached(db_manager):
++    """أحدث جلسة مخزنة، بحد أقصى قراءة واحدة كل دقيقة (ولو القراءة فشلت مش بنسجلها)."""
++    now = time.monotonic()
++    last = _latest_session_cache["at"]
++    if last and now - last < _LATEST_SESSION_TTL_SECONDS:
++        return _latest_session_cache["value"]
++    try:
++        value = db_manager.get_latest_session_date()
++    except Exception as e:  # noqa: BLE001
++        logging.warning("could not read the latest session date: %s", e)
++        return None
++    _latest_session_cache["at"] = now
++    _latest_session_cache["value"] = value
++    return value
++
++
+ def load_historical_data():
+-    """Load historical data into session state."""
+-    if "historical_df" not in st.session_state:
+-        db_manager, _ = get_db_manager()
+-        historical_data = db_manager.load_all_historical_data()
+-        StateManager.set("historical_df", historical_data)
+-        logging.info(f"تم تحميل {len(historical_data)} سجل تاريخي في ذاكرة التطبيق.")
+-
+-        # إضافة معلومات تشخيصية
+-        if not historical_data.empty:
+-            logging.info(
+-                f"نطاق التواريخ: من {historical_data['scrape_date'].min()} إلى {historical_data['scrape_date'].max()}"
+-            )
+-            logging.info(f"الآجال المتاحة: {sorted(historical_data['tenor'].unique())}")
++    """Load historical data into session state, and re-read it when a new session lands.
++
++    المفتاح هو أحدث جلسة مخزنة: قبل كده الإطار كان بيتقرا مرة واحدة في عمر التاب،
++    فتاب مفتوح قبل التحديث كان يفضل يعرض البيانات القديمة لحد ما حد يعمل reload.
++    """
++    db_manager, _ = get_db_manager()
++    latest_session = _latest_session_date_cached(db_manager)
++    if (
++        "historical_df" in st.session_state
++        and st.session_state.get("historical_df_key") == latest_session
++    ):
++        return
++    historical_data = db_manager.load_all_historical_data()
++    StateManager.set("historical_df", historical_data)
++    st.session_state["historical_df_key"] = latest_session
++    logging.info(f"تم تحميل {len(historical_data)} سجل تاريخي في ذاكرة التطبيق.")
++
++    # إضافة معلومات تشخيصية
++    if not historical_data.empty:
++        logging.info(
++            f"نطاق التواريخ: من {historical_data['scrape_date'].min()} إلى {historical_data['scrape_date'].max()}"
++        )
++        logging.info(f"الآجال المتاحة: {sorted(historical_data['tenor'].unique())}")
+ 
+ 
+ def render_section_header(icon: str, title: str, subtitle: str):
+diff --git a/cbe_scraper.py b/cbe_scraper.py
+index 95d15e1..a5a15ba 100644
+--- a/cbe_scraper.py
++++ b/cbe_scraper.py
+@@ -3,12 +3,13 @@ import asyncio
+ import logging
+ import os
+ import platform
++import re
+ import subprocess
+ import sys
+ import threading
+ from contextlib import contextmanager
+ from io import StringIO
+-from typing import Callable, List, Optional
++from typing import Callable, List, Optional, Tuple
+ 
+ import pandas as pd
+ import redis
+@@ -108,6 +109,74 @@ def suppress_output():
+         devnull.close()
+ 
+ 
++SCRAPE_READABLE = "READABLE"
++SCRAPE_NOT_PUBLISHED = "NOT_PUBLISHED"
++SCRAPE_LAYOUT_CHANGED = "LAYOUT_CHANGED"
++
++
++def _build_soup(page_source: str):
++    """تحليل واحد للصفحة: نفس الـ soup بيتستخدم في التصنيف والتحليل."""
++    try:
++        return BeautifulSoup(page_source, "lxml")
++    except Exception:  # noqa: BLE001
++        return BeautifulSoup(page_source, "html.parser")
++
++
++def _header_cells(table):
++    """(خلايا رأس الجدول، صف الرأس لو كان td) — th لو موجودة، وإلا أول صف.
++
++    صفحة البنك المركزي بستخدم th، لكن مش مضمون في أي تعديل جاي، والفرق بين
++    «رؤوس مش أرقام» و«مفيش رؤوس خالص» هو الفرق بين تنبيه عطل وسكوت.
++    """
++    th_cells = table.find_all("th")
++    if th_cells:
++        return [c.get_text(strip=True) for c in th_cells], None
++    first_row = table.find("tr")
++    if first_row is None:
++        return [], None
++    return [c.get_text(strip=True) for c in first_row.find_all("td")], first_row
++
++
++def classify_results_page(page_source: str, soup=None) -> Tuple[str, str]:
++    """تصنيف صفحة النتائج من شكل جدولها، مش من عدد الصفوف لوحده.
++
++    «العلامات موجودة وصفر صفوف» بتوصف حالتين مختلفتين تمامًا: صفحة لسه ما نزلتش
++    نتائج (عادي، تسكت) وصفحة اتغير شكلها (عطل، تنبه مرة). الفرق هنا في الشكل:
++    رؤوس أعمدة أرقام آجال + صفوف موجودة = مقروءة، رؤوس مش أرقام = اتغيرت.
++    """
++    if not BS4_AVAILABLE:
++        return SCRAPE_LAYOUT_CHANGED, "BeautifulSoup غير متوفر، فمش ممكن نقرأ الصفحة."
++
++    if soup is None:
++        soup = _build_soup(page_source)
++
++    headers = soup.find_all(
++        lambda tag: tag.name == "h2" and "النتائج" in tag.get_text()
++    )
++    if not headers:
++        return (
++            SCRAPE_LAYOUT_CHANGED,
++            "رأس «النتائج» مش موجود في الصفحة، مع إن العلامات الأساسية موجودة.",
++        )
++    table = headers[0].find_next("table")
++    if table is None:
++        return SCRAPE_NOT_PUBLISHED, "مفيش جدول نتائج تحت العنوان لسه."
++    header_cells, header_row = _header_cells(table)
++    tenor_columns = [c for c in header_cells if re.fullmatch(r"\d+", c or "")]
++    body_rows = [
++        tr for tr in table.find_all("tr") if tr is not header_row and tr.find_all("td")
++    ]
++    if not tenor_columns:
++        return (
++            SCRAPE_LAYOUT_CHANGED,
++            "رؤوس الجدول مش أعمدة آجال رقمية. المتوقع أرقام آجال مثل 91/182/273/364، "
++            f"والموجود: {' | '.join(header_cells) or 'مفيش رؤوس'}.",
++        )
++    if not body_rows:
++        return SCRAPE_NOT_PUBLISHED, "الجدول موجود بأعمدة صح لكن من غير صفوف نتائج بعد."
++    return SCRAPE_READABLE, ""
++
++
+ class CbeScraper(YieldDataSource):
+     def __init__(self):
+         self.redis_client = None
+@@ -150,6 +219,9 @@ class CbeScraper(YieldDataSource):
+             logger.error(f"❌ فشل إنشاء نظام التخزين المؤقت: {e}")
+             self.cache = None
+ 
++    last_page_state: str = ""
++    last_page_reason: str = ""
++
+     def _verify_page_structure(self, page_source: str) -> None:
+         """التحقق من هيكل الصفحة: علامة أساسية ناقصة = RuntimeError (مفيش ابتلاع للخطأ)."""
+         essential_markers = getattr(
+@@ -162,18 +234,16 @@ class CbeScraper(YieldDataSource):
+                     f"Page structure verification failed! Marker '{marker}' not found."
+                 )
+ 
+-    def _parse_cbe_html(self, page_source: str) -> Optional[pd.DataFrame]:
++    def _parse_cbe_html(self, page_source: str, soup=None) -> Optional[pd.DataFrame]:
+         """تحليل HTML وإستخراج البيانات"""
+         if not BS4_AVAILABLE:
+             logger.error("❌ BeautifulSoup غير متوفر للتحليل")
+             return None
+ 
+-        try:
+-            soup = BeautifulSoup(page_source, "lxml")
+-        except Exception:
++        if soup is None:
+             try:
+-                soup = BeautifulSoup(page_source, "html.parser")
+-            except Exception as e:
++                soup = _build_soup(page_source)
++            except Exception as e:  # noqa: BLE001
+                 logger.error(f"❌ فشل تحليل HTML: {e}")
+                 return None
+ 
+@@ -193,6 +263,9 @@ class CbeScraper(YieldDataSource):
+                 try:
+                     dates_table = header.find_next("table")
+                     if not dates_table:
++                        logger.warning(
++                            "⚠️ قسم نتائج من غير جدول تواريخ — القسم ده مش هيتحلل"
++                        )
+                         continue
+ 
+                     dates_df = pd.read_html(StringIO(str(dates_table)))[0]
+@@ -205,6 +278,10 @@ class CbeScraper(YieldDataSource):
+ 
+                     session_dates_row = dates_df[dates_df.iloc[:, 0] == "تاريخ الجلسة"]
+                     if session_dates_row.empty or not tenors:
++                        logger.warning(
++                            "⚠️ قسم من غير صف «تاريخ الجلسة» أو من غير أعمدة آجال — "
++                            "القسم ده مش هيتحلل"
++                        )
+                         continue
+ 
+                     session_dates = session_dates_row.iloc[
+@@ -235,10 +312,17 @@ class CbeScraper(YieldDataSource):
+                     )
+ 
+                     if not accepted_bids_header:
++                        logger.warning(
++                            "⚠️ قسم من غير عنوان «العروض المقبولة» — القسم ده مش هيتحلل"
++                        )
+                         continue
+ 
+                     yields_table = accepted_bids_header.find_next("table")
+                     if not yields_table:
++                        logger.warning(
++                            "⚠️ عنوان «العروض المقبولة» من غير جدول عوائد — "
++                            "القسم ده مش هيتحلل"
++                        )
+                         continue
+ 
+                     yields_df_raw = pd.read_html(StringIO(str(yields_table)))[0]
+@@ -252,6 +336,10 @@ class CbeScraper(YieldDataSource):
+                     ]
+ 
+                     if yield_row.empty:
++                        logger.warning(
++                            "⚠️ جدول العوائد من غير صف «متوسط العائد المرجح» — "
++                            "القسم ده مش هيتحلل"
++                        )
+                         continue
+ 
+                     yield_series = yield_row.iloc[0, 1:].astype(float)
+@@ -541,7 +629,13 @@ class CbeScraper(YieldDataSource):
+ 
+                         # التحقق من هيكل الصفحة وتحليلها
+                         self._verify_page_structure(page_source)
+-                        result = self._parse_cbe_html(page_source)
++                        # شكل الصفحة بيتسجل قبل التحليل: صفر صفوف مش دليل عطل،
++                        # والحكم على الشكل هو اللي بيفرق بين «لسه مانزلتش» و«اتغيرت».
++                        page_soup = _build_soup(page_source)
++                        self.last_page_state, self.last_page_reason = (
++                            classify_results_page(page_source, soup=page_soup)
++                        )
++                        result = self._parse_cbe_html(page_source, soup=page_soup)
+ 
+                         if result is None or result.empty:
+                             logger.warning("⚠️ تم الحصول على بيانات فارغة من الصفحة")
+@@ -860,9 +954,16 @@ async def fetch_and_update_data_async(
+         )
+ 
+         if latest_data is None or latest_data.empty:
++            state = getattr(data_source, "last_page_state", "") or SCRAPE_NOT_PUBLISHED
++            reason = getattr(data_source, "last_page_reason", "")
+             if status_callback:
+-                status_callback("لم يتم العثور على بيانات جديدة على الموقع")
+-            return False
++                status_callback(
++                    "شكل صفحة النتائج اتغير"
++                    if state == SCRAPE_LAYOUT_CHANGED
++                    else "لا توجد نتائج جديدة على الموقع بعد"
++                )
++            # الحالة بترجع للفوق عشان تتفرق: لسه مانزلتش (تسكت) مقابل اتغيرت (تنبه مرة)
++            return {"state": state, "reason": reason}
+ 
+         # الخطوة 1.5: فحص المعقولية قبل أي حفظ — لو القيم مستحيلة يُرفع ValueError
+         # فلا يُحفظ شيء ويتعامل معه update_data كفشل (تنبيه + عداد الفشل المستمر)
+diff --git a/constants.py b/constants.py
+index 7fe95af..3f47b2c 100644
+--- a/constants.py
++++ b/constants.py
+@@ -38,6 +38,9 @@ DAYS_IN_YEAR = 365.0
+ DEFAULT_TAX_RATE_PERCENT = 20.0
+ MIN_T_BILL_AMOUNT = 25000.0
+ T_BILL_AMOUNT_STEP = 25000.0
++# أعلى قيمة اسمية مسموحة في الحاسبة (كانت مقتصرة على أقصى حقل الأرقام،
++# ولازم تتحقق في السيرفر كمان بعد ما الحقل بقى نصّي).
++MAX_T_BILL_AMOUNT = 10000000.0
+ 
+ # =============================================================================
+ # TENORS - الآجال المتاحة
+diff --git a/css/light.css b/css/light.css
+index 934d926..a2319b4 100644
+--- a/css/light.css
++++ b/css/light.css
+@@ -90,11 +90,11 @@
+ .tenor-card-label { color: #0f172a; }
+ .tenor-card-value { color: #0f172a; text-shadow: none; }
+ .tenor-card--default { background: linear-gradient(135deg,#ffffff 0%,#e2e8f0 100%); }
+-.tenor-card--blue { background: linear-gradient(135deg,#ffffff 0%,#c7d2fe 100%); }
++.tenor-card--blue { background: linear-gradient(135deg,#ffffff 0%,#a5f3fc 100%); }
+ .tenor-card--green { background: linear-gradient(135deg,#ffffff 0%,#a7f3d0 100%); }
+ .tenor-card--purple { background: linear-gradient(135deg,#ffffff 0%,#ddd6fe 100%); }
+ .tenor-card--yellow { background: linear-gradient(135deg,#ffffff 0%,#fde68a 100%); }
+-.tenor-card--white { background: linear-gradient(135deg,#ffffff 0%,#cbd5e1 100%); }
++.tenor-card--white { background: linear-gradient(135deg,#ffffff 0%,#fbcfe8 100%); }
+ .tenor-card { border-color: rgba(161, 98, 7, 0.55); }
+ 
+ /* --- رسائل الحالة والمعادلات --- */
+diff --git a/css/polish.css b/css/polish.css
+index 6c2f17c..b25baff 100644
+--- a/css/polish.css
++++ b/css/polish.css
+@@ -1,5 +1,3 @@
+-@import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700;800&display=swap');
+-
+ /* خط Cairo من جوه المشروع (static/fonts). لو الملف ما اتحملش، المتصفح يكمل على Cairo من جوجل ثم الخطوط البديلة. */
+ @font-face {
+     font-family: "CairoLocal";
+@@ -282,6 +280,27 @@ div[data-testid="stExpander"] summary:hover *, div[data-testid="stExpander"] det
+     -webkit-text-fill-color: #ffffff;
+ }
+ .stApp .stButton > button[kind="primary"]:hover:not(:disabled) { filter: brightness(1.12); }
++/* الزر المعطّل: لازم يبان مقفول في البكسلات مش بس في الـ DOM.
++   قبل كده كان بياخد نفس التدرج اللامع + opacity .55، فيفضل شكله زرار شغّال. */
++.stApp .stButton > button:disabled,
++.stApp .stButton > button[kind="primary"]:disabled,
++.stApp .stButton > button[kind="primary"]:disabled:hover,
++.stApp .stButton > button:disabled:active {
++    background: linear-gradient(135deg, #1f2937 0%, #374151 100%) !important;
++    border: 1.5px solid rgba(255, 255, 255, .10) !important;
++    color: rgba(255, 255, 255, .40) !important;
++    -webkit-text-fill-color: rgba(255, 255, 255, .40) !important;
++    opacity: 1 !important;
++    filter: grayscale(1) brightness(.85) !important;
++    box-shadow: none !important;
++    animation: none !important;
++    cursor: not-allowed !important;
++}
++.stApp .stButton > button:disabled p,
++.stApp .stButton > button[kind="primary"]:disabled p {
++    color: rgba(255, 255, 255, .40) !important;
++    -webkit-text-fill-color: rgba(255, 255, 255, .40) !important;
++}
+ div[data-testid="stExpander"] summary svg { color: var(--accent-text) !important; fill: var(--accent-text) !important; }
+ 
+ /* شريط Streamlit العلوي (Deploy والقائمة): اتجاه LTR وتثبيت على الحافة اليمنى حتى لا يخرج من الإطار */
+@@ -547,3 +566,123 @@ html[data-app-theme="light"] .bc-toast-x { background: rgba(15, 23, 42, 0.08); c
+ /* مربعات آجال الأيام في البيانات التاريخية (الـ multiselect الوحيد في التطبيق): في الوضع الفاتح أحمر أغمق عشان الأبيض يبان (تباين 5.6 بدل 3.3) */
+ html[data-app-theme="light"] .stApp.stApp [data-testid="stMultiSelectTagsContainer"]>span>span{background-color:#c62828 !important}
+ .st-key-update_status_slot,[data-testid="stLayoutWrapper"]:has(>.st-key-update_status_slot){display:none !important}
++
++/* حقول القيمة الاسمية: زرارين ± حوالين الحقل بخطوة 25,000.
++   مقاس اللمس 46px (كانت أزرار التطبيق 32px، وهو من العناصر المفتوحة في المراجعة). */
++/* أرقام القيمة الاسمية تتقري من الشمال لليمين: من غير كده السالب بيتعرض
++   "5000-" لأن الحقل RTL، والمستخدم يقراه 5000 بشَرطة. */
++.stApp.stApp .st-key-face_value_text input {
++    direction: ltr !important;
++    text-align: right !important;
++}
++/* صف حقل القيمة الاسمية يفضل أفقي على كل المقاسات (أعمدة Streamlit بتتكدس
++   عمودي على الموبايل فكانت الزرارين بيتحطوا فوق وتحت الحقل). */
++.stApp.stApp .st-key-face_value_row {
++    display: flex !important;
++    flex-direction: row !important;
++    align-items: flex-end !important;
++    gap: 0.4rem !important;
++    flex-wrap: nowrap !important;
++}
++.stApp.stApp .st-key-face_value_row > [data-testid="stElementContainer"] {
++    flex: 0 0 auto !important;
++    width: auto !important;
++}
++/* الحقل بيلين لحد ما الصف كله يدخل جوه عموده: من غير min-width:0 الحقل
++   بياخد عرضه الطبيعي والصف بيزقط ناحية عمود معدل العائد جنبه.
++   (كلاس st-key-face_value_text على حاوية العنصر نفسها، مش جواها.) */
++.stApp.stApp .st-key-face_value_row > .st-key-face_value_text {
++    flex: 1 1 0 !important;
++    min-width: 0 !important;
++    max-width: 100% !important;
++}
++.stApp.stApp .st-key-face_value_row [data-testid="stTextInput"],
++.stApp.stApp .st-key-face_value_row [data-testid="stTextInput"] > div,
++.stApp.stApp .st-key-face_value_row [data-baseweb="input"],
++.stApp.stApp .st-key-face_value_row input {
++    min-width: 0 !important;
++    width: 100% !important;
++    max-width: 100% !important;
++}
++/* الزرار بيتلف في أكتر من حاوية (stButton ثم stTooltipHoverTarget)، وعلى
++   الموبايل الحاوية الداخلية بتتصفّر فيختفي الزرار. بنثبّت العرض على السلسلة
++   كلها، مش على الزرار لوحده. */
++.stApp.stApp .st-key-face_value_dec [data-testid="stButton"],
++.stApp.stApp .st-key-face_value_inc [data-testid="stButton"],
++.stApp.stApp .st-key-face_value_dec [data-testid="stTooltipHoverTarget"],
++.stApp.stApp .st-key-face_value_inc [data-testid="stTooltipHoverTarget"] {
++    width: 42px !important;
++    min-width: 42px !important;
++    flex: 0 0 auto !important;
++}
++.stApp.stApp .st-key-face_value_dec button,
++.stApp.stApp .st-key-face_value_inc button {
++    min-width: 42px !important;
++    width: 42px !important;
++    min-height: 46px !important;
++    height: 46px !important;
++    padding: 0 !important;
++    font-size: 20px !important;
++    font-weight: 800 !important;
++    line-height: 1 !important;
++}
++.stApp.stApp .st-key-face_value_dec button p,
++.stApp.stApp .st-key-face_value_inc button p {
++    font-size: 20px !important;
++    line-height: 1 !important;
++}
++
++/* =============================================================================
++   أهداف اللمس على الموبايل
++   أزرار Streamlit الداخلية (زيادة/نقصان حقل الأرقام، سهم القائمة المنسدلة،
++   إزالة وسم الاختيار المتعدد) كانت 32x36 و14x6، صغيرة على اللمس. بنكبّرها
++   على الشاشات الضيقة بس، عشان شكل الديسكتوب ما يتغيّرش.
++   ============================================================================= */
++@media (max-width: 640px) {
++    .stApp.stApp [data-testid="stNumberInputStepDown"],
++    .stApp.stApp [data-testid="stNumberInputStepUp"] {
++        min-width: 44px !important;
++        min-height: 44px !important;
++    }
++    .stApp.stApp [data-testid="stSelectbox"] [data-baseweb="select"] button,
++    .stApp.stApp [data-testid="stMultiSelect"] [data-baseweb="select"] button {
++        min-width: 44px !important;
++        min-height: 44px !important;
++    }
++    .stApp.stApp [data-testid="stMultiSelect"] [data-baseweb="tag"] button {
++        min-width: 32px !important;
++        min-height: 32px !important;
++    }
++    .stApp.stApp [data-testid="stMultiSelect"] button {
++        min-height: 40px !important;
++    }
++    /* أزرار Streamlit الداخلية اللي مالهاش data-testid: سهم فتح القائمة،
++       وإزالة وسم الأجل، و"مسح الكل". */
++    .stApp.stApp button[aria-label="Open"] {
++        min-width: 44px !important;
++        min-height: 44px !important;
++    }
++    .stApp.stApp button[aria-label^="Remove"] {
++        min-width: 32px !important;
++        min-height: 32px !important;
++    }
++    .stApp.stApp button[aria-label="Clear all"] {
++        min-width: 44px !important;
++        min-height: 44px !important;
++    }
++}
++
++/* نقطة لون الأجل: نفس لون الإطار والخط في الرسم (اللون جاي من tenors.py inline).
++   بدّلت الإيموجي القديم (دائرة بيضاء/زرقاء) عشان ما يبقاش فيه لونين للأجل الواحد. */
++.tenor-dot {
++    display: inline-block;
++    width: 0.72em;
++    height: 0.72em;
++    border-radius: 50%;
++    vertical-align: middle;
++    flex: none;
++}
++.tenor-dot--lg {
++    width: 0.85em;
++    height: 0.85em;
++}
+diff --git a/css/styles.css b/css/styles.css
+index 95e3456..80a7634 100644
+--- a/css/styles.css
++++ b/css/styles.css
+@@ -326,11 +326,11 @@ html, body {
+     /* نبض التوهج حوالين الإطار بلون الأجل، وبيتنبض مع الحبة اللي فوقه */
+     animation: bcCardGlow 3.6s ease-in-out infinite;
+ }
+-.tenor-card--blue { --bc-glow-rgb: 96,165,250; border-color: #60a5fa; }
++.tenor-card--blue { --bc-glow-rgb: 34,211,238; border-color: #22d3ee; }
+ .tenor-card--green { --bc-glow-rgb: 34,197,94; border-color: #22c55e; }
+ .tenor-card--purple { --bc-glow-rgb: 167,139,250; border-color: #a78bfa; }
+ .tenor-card--yellow { --bc-glow-rgb: 251,191,36; border-color: #fbbf24; }
+-.tenor-card--white { --bc-glow-rgb: 203,213,225; border-color: #cbd5e1; }
++.tenor-card--white { --bc-glow-rgb: 244,114,182; border-color: #f472b6; }
+ @keyframes bcCardGlow { /* توهج الإطار: هادي ثم أقوى */
+     0%, 100% { box-shadow: 0 0 10px rgba(var(--bc-glow-rgb), .22), 0 8px 22px rgba(0,0,0,.30); }
+     50% { box-shadow: 0 0 24px rgba(var(--bc-glow-rgb), .70), 0 10px 30px rgba(0,0,0,.30); }
+diff --git a/db_manager.py b/db_manager.py
+index dcac415..fca5711 100644
+--- a/db_manager.py
++++ b/db_manager.py
+@@ -11,6 +11,11 @@ from sqlalchemy import create_engine, text
+ 
+ import constants as C
+ from gaps import ISSUE_DATE_COLUMN, find_session_gaps
++from scrape_guards import (
++    PartialScrapeError,
++    alarm_partial_scrape,
++    guard_partial_write,
++)
+ from tenors import (
+     latest_active_rows,
+     normalize_tenor_column,
+@@ -151,8 +156,29 @@ class SQLiteDBManager(HistoricalDataStore):
+ 
+         # حذف جميع الصفوف الخاصة بكل session_date في الدفعة الجديدة قبل الحفظ
+         session_dates = df_to_save[C.SESSION_DATE_COLUMN_NAME].unique().tolist()
++        incoming = {
++            str(sd): set(
++                int(t)
++                for t in df_to_save[df_to_save[C.SESSION_DATE_COLUMN_NAME] == sd][
++                    C.TENOR_COLUMN_NAME
++                ]
++            )
++            for sd in session_dates
++        }
+         try:
+             with self.engine.begin() as conn:
++                # القراءة والحماية والحذف في نفس الـ transaction: مفيش نافذة بين
++                # الفحص والمسح يكتب فيها كاتب تاني، والاستثناء بيرجع كل حاجة.
++                stored: dict = {}
++                rows = conn.execute(
++                    text(
++                        f'SELECT "{C.SESSION_DATE_COLUMN_NAME}", "{C.TENOR_COLUMN_NAME}" '
++                        f'FROM "{C.TABLE_NAME}"'
++                    )
++                )
++                for session_value, tenor_value in rows:
++                    stored.setdefault(str(session_value), set()).add(int(tenor_value))
++                guard_partial_write(stored, incoming)
+                 # حذف الصفوف القديمة لكل session_date (باستخدام placeholders مسماة)
+                 placeholders = ",".join(
+                     [f":session_date_{i}" for i in range(len(session_dates))]
+@@ -175,6 +201,9 @@ class SQLiteDBManager(HistoricalDataStore):
+                 )
+ 
+             logger.info(f"💾 {len(df_to_save)} سجل تم حفظه في SQLite.")
++        except PartialScrapeError as e:
++            alarm_partial_scrape(e)  # تنبيه واحد في اليوم، والكتابة اتلغت (rollback)
++            raise
+         except Exception as e:
+             logger.error(f"Failed to save data to database: {e}", exc_info=True)
+             # مهم: لازم الفشل يوصل للمتصل (زي PostgreSQL). لو اتبلع، التحديث كان هيبان نجح وعداد الفشل يتصفّر.
+@@ -381,17 +410,17 @@ class SQLiteDBManager(HistoricalDataStore):
+ 
+     def get_daily_update_count(self) -> int:
+         try:
+-            today_ddmmyyyy = cairo_now().strftime("%d/%m/%Y")
++            today_iso = cairo_now().strftime("%Y-%m-%d")
+ 
+             with self.engine.connect() as conn:
++                # العدّ بوقت الكتابة (scrape_date) مش بتاريخ الجلسة: تاريخ الجلسة
++                # يوم عطاء، فكان العدّ بيرجع صفر دايمًا حتى بعد تحديث ناجح.
+                 query = text(f"""
+-                    SELECT COUNT(DISTINCT "{C.SESSION_DATE_COLUMN_NAME}")
++                    SELECT COUNT(DISTINCT "{C.DATE_COLUMN_NAME}")
+                     FROM "{C.TABLE_NAME}"
+-                    WHERE "{C.SESSION_DATE_COLUMN_NAME}" = :today_ddmmyyyy
++                    WHERE date("{C.DATE_COLUMN_NAME}") = :today
+                     """)
+-                result = conn.execute(
+-                    query, {"today_ddmmyyyy": today_ddmmyyyy}
+-                ).fetchone()
++                result = conn.execute(query, {"today": today_iso}).fetchone()
+                 return result[0] if result else 0
+         except Exception as e:
+             logger.error(f"فشل في حساب عدد التحديثات اليومية: {str(e)}", exc_info=True)
+@@ -408,30 +437,52 @@ class SQLiteDBManager(HistoricalDataStore):
+ 
+ 
+ @st.cache_resource(show_spinner=False)
++def _postgres_manager_cached() -> Tuple[HistoricalDataStore, str]:
++    """PostgreSQL بس لما ينجح. الفشل مابيتخزنش، فالطلب اللي بعده بيجرب تاني."""
++    return PostgresDBManager(), "PostgreSQL"
++
++
++@st.cache_resource(show_spinner=False)
++def _sqlite_manager_cached(db_filename: str) -> Tuple[HistoricalDataStore, str]:
++    return SQLiteDBManager(db_filename), "SQLite"
++
++
+ def get_db_manager(
+     db_filename: str = C.DB_FILENAME,
+ ) -> Tuple[HistoricalDataStore, str]:
+     """
+     اختيار مدير قاعدة البيانات وإرجاع اسمه.
++
++    الكاش على النجاح بس: قبل كده أول فشل اتصال بـNeon كان بيتخزن كـSQLite لآخر
++    عمر العملية، فالتطبيق يفضل يقرا النسخة القديمة في صمت لحد ما حد يعيد التشغيل.
++    دلوقتي كل طلب بيجرب PostgreSQL تاني، والفشل بيرجع SQLite للطلب ده بس.
+     """
+     # 1. محاولة تهيئة PostgreSQL
+     if PostgresDBManager and os.environ.get("POSTGRES_URI"):
+         try:
+-            manager = PostgresDBManager()
+-            message = "PostgreSQL"
++            manager, message = _postgres_manager_cached()
+             logger.info(f"📊 استخدام قاعدة البيانات {message} (رئيسي)")
+             return manager, message
+         except Exception as e:
+             logger.warning(
+-                f"⚠️ فشل الاتصال بقاعدة بيانات PostgreSQL: {e}. سيتم استخدام SQLite كبديل."
++                f"⚠️ فشل الاتصال بقاعدة بيانات PostgreSQL: {e}. "
++                "سيتم استخدام SQLite للطلب ده فقط، والطلب التالي سيعيد المحاولة."
+             )
+ 
+     # 2. في حالة عدم وجود POSTGRES_URI أو فشل الاتصال، يتم استخدام SQLite
+     try:
+-        manager = SQLiteDBManager(db_filename)
+-        message = "SQLite"
++        manager, message = _sqlite_manager_cached(db_filename)
+         logger.info(f"📊 استخدام قاعدة البيانات {message} المحلية (احتياطي)")
+         return manager, message
+     except Exception as e:
+         logger.error(f"❌ فشل تهيئة SQLiteDBManager: {e}", exc_info=True)
+         raise RuntimeError("لا يمكن العثور على مدير قاعدة بيانات مناسب") from e
++
++
++def _clear_db_manager_cache() -> None:
++    """تفريغ كاش اختيار القاعدة (بيستخدمه الاختبار وإعادة التحميل)."""
++    _postgres_manager_cached.clear()
++    _sqlite_manager_cached.clear()
++
++
++get_db_manager.clear = _clear_db_manager_cache
+diff --git a/ledger.py b/ledger.py
+index d0bfdbf..ea85c47 100644
+--- a/ledger.py
++++ b/ledger.py
+@@ -690,6 +690,30 @@ def is_open(row: Dict[str, Any]) -> bool:
+     return not is_settled(row) and not is_sold(row)
+ 
+ 
++def sale_matches_bill(inputs: Any, row: Dict[str, Any]) -> Optional[str]:
++    """سبب عدم تطابق أرقام البيع مع الإذن المختار، أو None لو مطابق.
++
++    أرقام البيع بتيجي من حاسبة البيع الثانوي (مكتوبة هناك)، والكتابة بتحصل على
++    الإذن المختار من القائمة. من غير الفحص ده ممكن بيع إذن 364 يوم يتسجل على إذن
++    91 يوم، والربح المحقق في المحفظة يبقى غلط من غير أي خطأ ظاهر.
++    """
++    face = getattr(inputs, "face_value", None)
++    tenor = getattr(inputs, "original_tenor", None)
++    row_face = row.get("face_value")
++    row_tenor = row.get("tenor_days")
++    if face is not None and row_face is not None and float(face) != float(row_face):
++        return (
++            f"الإذن المختار قيمته الاسمية {float(row_face):,.0f} جنيه، "
++            f"والحاسبة اتحسبت على {float(face):,.0f} جنيه."
++        )
++    if tenor is not None and row_tenor is not None and int(tenor) != int(row_tenor):
++        return (
++            f"الإذن المختار أجله {int(row_tenor)} يوم، "
++            f"والحاسبة اتحسبت على {int(tenor)} يوم."
++        )
++    return None
++
++
+ def top_summary(rows: List[Dict[str, Any]], today: date) -> Dict[str, Any]:
+     """3 أرقام الصفحة: المستثمر، الصافي المتوقع، أقرب استحقاق (كلها للأذون المفتوحة)."""
+     open_rows = [r for r in rows if is_open(r)]
+diff --git a/postgres_manager.py b/postgres_manager.py
+index 4d1be0d..9e07953 100644
+--- a/postgres_manager.py
++++ b/postgres_manager.py
+@@ -12,6 +12,11 @@ from sqlalchemy.exc import IntegrityError
+ 
+ import constants as C
+ from gaps import ISSUE_DATE_COLUMN, find_session_gaps
++from scrape_guards import (
++    PartialScrapeError,
++    alarm_partial_scrape,
++    guard_partial_write,
++)
+ from tenors import (
+     latest_active_rows,
+     normalize_tenor_column,
+@@ -149,6 +154,16 @@ class PostgresDBManager(HistoricalDataStore):
+         session_dates = df_to_save[C.SESSION_DATE_COLUMN_NAME].unique().tolist()
+         records = df_to_save.to_dict("records")
+ 
++        # سحب ناقص مش بيمسح المخزون: نقارن آجال كل جلسة باللي متخزن قبل أي حذف
++        incoming = {
++            str(sd): set(
++                int(t)
++                for t in df_to_save[df_to_save[C.SESSION_DATE_COLUMN_NAME] == sd][
++                    C.TENOR_COLUMN_NAME
++                ]
++            )
++            for sd in session_dates
++        }
+         # محاولتين: لو كاتبين اتنين لنفس الجلسة الجديدة في نفس اللحظة (مثلًا زر التحديث السريع في
+         # التطبيق مع تشغيلة الـ workflow)، التاني بيخبط في المفتاح الأساسي. بنعيد مرة واحدة: المرة دي
+         # الحذف بيشوف الصفوف اللي اتحفظت فعلًا وبيستبدلها. نفس معنى الاستبدال، بدون فشل.
+@@ -156,7 +171,20 @@ class PostgresDBManager(HistoricalDataStore):
+             try:
+                 with self._get_connection() as conn:
+                     with conn.begin():
+-                        # حذف الصفوف القديمة لكل session_date
++                        # سحب ناقص مش بيمسح المخزون: القراءة والحماية والحذف في نفس
++                        # الـ transaction، فمفيش نافذة بين الفحص والمسح.
++                        rows = conn.execute(
++                            text(
++                                f'SELECT "{C.SESSION_DATE_COLUMN_NAME}", "{C.TENOR_COLUMN_NAME}" '
++                                f'FROM "{C.TABLE_NAME}"'
++                            )
++                        )
++                        stored: dict = {}
++                        for session_value, tenor_value in rows:
++                            stored.setdefault(str(session_value), set()).add(
++                                int(tenor_value)
++                            )
++                        guard_partial_write(stored, incoming)
+                         conn.execute(
+                             text(
+                                 f'DELETE FROM "{C.TABLE_NAME}" WHERE "{C.SESSION_DATE_COLUMN_NAME}" IN :session_dates'
+@@ -182,6 +210,11 @@ class PostgresDBManager(HistoricalDataStore):
+                             ],
+                         )
+                 break
++            except PartialScrapeError as e:
++                alarm_partial_scrape(
++                    e
++                )  # تنبيه واحد في اليوم، والكتابة اتلغت (rollback)
++                raise
+             except IntegrityError:
+                 if attempt == 2:
+                     logger.error(
+@@ -418,7 +451,7 @@ class PostgresDBManager(HistoricalDataStore):
+             today_str = cairo_now().strftime("%Y-%m-%d")
+             with self._get_connection() as conn:
+                 query = text(f"""
+-                    SELECT COUNT(DISTINCT "{C.SESSION_DATE_COLUMN_NAME}")
++                    SELECT COUNT(DISTINCT "{C.DATE_COLUMN_NAME}")
+                     FROM "{C.TABLE_NAME}"
+                     WHERE DATE("{C.DATE_COLUMN_NAME}" AT TIME ZONE 'UTC' AT TIME ZONE 'Africa/Cairo') = :today
+                 """)
+diff --git a/scrape_guards.py b/scrape_guards.py
+new file mode 100644
+index 0000000..297345c
+--- /dev/null
++++ b/scrape_guards.py
+@@ -0,0 +1,46 @@
++"""حماية الكتابة من سحب ناقص.
++
++قبل كده save_data كان بيمسح كل صفوف الجلسة ويكتب اللي اتحلل بس: صفحة طلعت فيها
++2 آجال من 4 كانت بتشيل الاتنين التانيين في صمت. الحماية هنا بترفض الكتابة لو
++الآجال الجاية أقل من المخزنة لنفس الجلسة.
++"""
++
++import logging
++from typing import Dict, Iterable, Set
++
++logger = logging.getLogger(__name__)
++
++
++class PartialScrapeError(RuntimeError):
++    """السحب أقل من المخزون لنفس الجلسة: الكتابة اتلغت."""
++
++    def __init__(self, session_date, missing: Iterable[int]):
++        self.session_date = session_date
++        self.missing = sorted(int(t) for t in missing)
++        super().__init__(
++            f"سحب ناقص لجلسة {session_date}: الآجال الناقصة "
++            + ", ".join(str(t) for t in self.missing)
++        )
++
++
++def guard_partial_write(
++    stored: Dict[str, Set[int]], incoming: Dict[str, Set[int]]
++) -> None:
++    """يرمي PartialScrapeError لو أي جلسة جاية ناقصة آجال موجودة أصلًا.
++
++    آجال جديدة أو نفس المجموعة بتعدي زي ما هي. المقارنة على مستوى الجلسة نفسها.
++    """
++    for session_date, new_tenors in incoming.items():
++        old_tenors = stored.get(str(session_date)) or set()
++        if old_tenors and new_tenors < old_tenors:
++            raise PartialScrapeError(session_date, old_tenors - new_tenors)
++
++
++def alarm_partial_scrape(error: "PartialScrapeError") -> None:
++    """تنبيه واحد في اليوم لنوع partial_scrape. مبيرميش استثناء أبدًا."""
++    try:
++        import update_data
++
++        update_data._telegram_alarm("partial_scrape", str(error), severity="warning")
++    except Exception as e:  # noqa: BLE001
++        logger.warning("partial scrape alarm failed: %s", type(e).__name__)
+diff --git a/scripts/telegram_health.py b/scripts/telegram_health.py
+index 4a80edd..3c5ae21 100644
+--- a/scripts/telegram_health.py
++++ b/scripts/telegram_health.py
+@@ -19,6 +19,7 @@ import json
+ import os
+ import sys
+ import urllib.error
++import urllib.parse
+ import urllib.request
+ 
+ API = "https://api.telegram.org"
+@@ -51,7 +52,7 @@ def parse_threshold(env):
+ def _call(method: str, token: str, params: dict, opener=None):
+     opener = opener or urllib.request.urlopen
+     url = f"{API}/bot{token}/{method}"
+-    data = "&".join(f"{k}={v}" for k, v in params.items()).encode()
++    data = urllib.parse.urlencode(params).encode()
+     request = urllib.request.Request(
+         url, data=data, headers={"User-Agent": "BillsCalcHealth/1.0"}
+     )
+diff --git a/secret_admin_panel.py b/secret_admin_panel.py
+index 65f73d0..9c3f0b6 100644
+--- a/secret_admin_panel.py
++++ b/secret_admin_panel.py
+@@ -73,9 +73,65 @@ def _rerun_here() -> None:
+ 
+ 
+ class AlertManager:
+-    def __init__(self):
++    def __init__(self, engine=None):
++        # القاعدة هي المصدر الدائم للتنبيهات اللي اتبعتت. الملف المحلي (الكاش)
++        # بيضيع مع كل تشغيل على Streamlit Cloud، فكان التنبيه الواحد ممكن يوصل
++        # مرتين: مرة من التشغيل المجدول (اللي بيستخدم القاعدة) ومرة من اللوحة.
++        self.engine = engine
++        self._init_db_table()
+         self.cache = self._load_cache()
+ 
++    def _init_db_table(self):
++        if self.engine is None:
++            return
++        from sqlalchemy import text
++
++        try:
++            with self.engine.begin() as conn:
++                conn.execute(
++                    text(
++                        "CREATE TABLE IF NOT EXISTS sent_alerts "
++                        "(alert_hash VARCHAR(64) PRIMARY KEY, sent_at VARCHAR(40))"
++                    )
++                )
++        except Exception as e:  # noqa: BLE001
++            logger.warning(f"تعذر تجهيز جدول التنبيهات في القاعدة ({e})")
++            self.engine = None
++
++    def _db_has(self, alert_hash: str) -> bool:
++        if self.engine is None:
++            return False
++        from sqlalchemy import text
++
++        with self.engine.connect() as conn:
++            row = conn.execute(
++                text("SELECT 1 FROM sent_alerts WHERE alert_hash = :h"),
++                {"h": alert_hash},
++            ).first()
++        return row is not None
++
++    def _db_mark(self, alert_hash: str) -> bool:
++        """بترجع True لو احنا اللي سجلناه، وFalse لو حد سبقنا (ومنبعتش تاني)."""
++        if self.engine is None:
++            return False
++        from sqlalchemy import text
++        from sqlalchemy.exc import IntegrityError
++
++        try:
++            with self.engine.begin() as conn:
++                conn.execute(
++                    text(
++                        "INSERT INTO sent_alerts (alert_hash, sent_at) VALUES (:h, :t)"
++                    ),
++                    {"h": alert_hash, "t": datetime.now().isoformat()},
++                )
++            return True
++        except IntegrityError:
++            return False
++        except Exception as e:  # noqa: BLE001
++            logger.warning(f"تعذر تسجيل التنبيه في القاعدة ({e})")
++            return False
++
+     def _load_cache(self) -> dict:
+         """تحميل كاش التنبيهات مع إنشاء ملف جديد إذا لم يكن موجود"""
+         try:
+@@ -108,13 +164,18 @@ class AlertManager:
+         return hashlib.md5(key.encode("utf-8")).hexdigest()
+ 
+     def is_duplicate(self, alert: dict) -> bool:
+-        """التحقق إذا التنبيه تم إرساله من قبل"""
++        """التحقق إذا التنبيه تم إرساله من قبل (القاعدة أولًا، والملف بديل)"""
++        alert_hash = self._generate_hash(alert)
++        if self.engine is not None:
++            return self._db_has(alert_hash)
+         self.cache = self._cleanup_old_entries()
+-        return self._generate_hash(alert) in self.cache.get("alerts", {})
++        return alert_hash in self.cache.get("alerts", {})
+ 
+     def mark_sent(self, alert: dict) -> bool:
+         """تسجيل التنبيه كمرسل"""
+         alert_hash = self._generate_hash(alert)
++        if self.engine is not None:
++            return self._db_mark(alert_hash)
+         self.cache["alerts"][alert_hash] = {
+             "timestamp": datetime.now().isoformat(),
+             "tenor": alert["tenor"],
+@@ -240,7 +301,7 @@ def _get_auth_system(password: str) -> AuthSystem:
+ class SecretAdminPanel:
+     def __init__(self, data_store):
+         self.data_store = data_store
+-        self.alert_manager = AlertManager()
++        self.alert_manager = AlertManager(engine=getattr(data_store, "engine", None))
+         self.db_manager = DatabaseManager(data_store)
+         self.auth = _get_auth_system(os.environ.get("ADMIN_PANEL_PASSWORD", ""))
+         self.ui = UIManager()
+@@ -482,7 +543,9 @@ class SecretAdminPanel:
+         if st.button("مسح ذاكرة التنبيهات المؤقتة 🗑️", width="stretch"):
+             if self.alert_manager.clear_cache():
+                 # نقرا الكاش من جديد عشان العدّاد تحت يتحدّث من غير rerun للصفحة كلها
+-                self.alert_manager = AlertManager()
++                self.alert_manager = AlertManager(
++                    engine=getattr(self.data_store, "engine", None)
++                )
+                 notify("success", "تم المسح بنجاح")
+ 
+         st.markdown("---")
+diff --git a/tenors.py b/tenors.py
+index 5ced443..60d2681 100644
+--- a/tenors.py
++++ b/tenors.py
+@@ -26,9 +26,9 @@ NOMINAL_TENORS = [91, 182, 273, 364]
+ # (الأحمر معناها خسارة في باقي التطبيق). قيم CSS في css/styles.css لازم تطابقها.
+ TENOR_COLORS = {
+     91: "#fbbf24",  # كهرماني
+-    182: "#60a5fa",  # أزرق
++    182: "#22d3ee",  # سماوي فاتح (بدل الأزرق: قريب من أزرق الأزرار)
+     273: "#a78bfa",  # بنفسجي
+-    364: "#cbd5e1",  # رمادي فاتح: باين على الكارت الداكن وما بيتلخبطش مع الكهرماني
++    364: "#f472b6",  # وردي فاتح (بدل الرمادي): دافي وبعيد عن أحمر الخسارة
+ }
+ DEFAULT_TENOR_COLOR = "#94a3b8"  # لأي أجل جديد ينزل من غير لون محدد
+ TOLERANCE_DAYS = 35
+diff --git a/tests/fixtures/cbe_layout_changed.html b/tests/fixtures/cbe_layout_changed.html
+new file mode 100644
+index 0000000..1e38b7a
+--- /dev/null
++++ b/tests/fixtures/cbe_layout_changed.html
+@@ -0,0 +1,15 @@
++<!doctype html>
++<html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>النتائج</title></head>
++<body>
++<h1>أذون الخزانة</h1>
++<p>متوسط العائد المرجح</p>
++<h2>النتائج</h2>
++<table>
++  <thead><tr><th>البيان</th><th>الأجل القصير</th><th>الأجل المتوسط</th><th>الأجل الطويل</th></tr></thead>
++  <tbody>
++    <tr><td>تاريخ الجلسة</td><td>2026-11-20</td><td>2026-11-20</td><td>2026-11-20</td></tr>
++    <tr><td>العائد</td><td>25.1</td><td>25.6</td><td>26.0</td></tr>
++  </tbody>
++</table>
++<p>العروض المقبولة</p>
++</body></html>
+diff --git a/tests/fixtures/cbe_not_published.html b/tests/fixtures/cbe_not_published.html
+new file mode 100644
+index 0000000..3216357
+--- /dev/null
++++ b/tests/fixtures/cbe_not_published.html
+@@ -0,0 +1,12 @@
++<!doctype html>
++<html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>النتائج</title></head>
++<body>
++<h1>أذون الخزانة</h1>
++<p>متوسط العائد المرجح</p>
++<h2>النتائج</h2>
++<table>
++  <thead><tr><th>البيان</th><th>91</th><th>182</th><th>273</th><th>364</th></tr></thead>
++  <tbody></tbody>
++</table>
++<p>لم تعلن نتائج العطاء بعد.</p>
++</body></html>
+diff --git a/tests/test_admin_panel_and_status_messages.py b/tests/test_admin_panel_and_status_messages.py
+index 44741f8..bc4af55 100644
+--- a/tests/test_admin_panel_and_status_messages.py
++++ b/tests/test_admin_panel_and_status_messages.py
+@@ -37,8 +37,8 @@ def test_every_admin_tab_is_a_fragment():
+ 
+ def test_admin_actions_do_not_force_full_rerun():
+     src = _read("secret_admin_panel.py")
+-    # مسح الكاش مابيعملش rerun كامل؛ بيعيد تحميل الكاش في مكانه
+-    assert "self.alert_manager = AlertManager()" in src
++    # مسح الكاش مابيعملش rerun كامل؛ بيعيد تحميل الكاش في مكانه، وعلى القاعدة
++    assert "AlertManager(engine=" in src
+     # مسح كل البيانات بيعيد رسم التبويب بس
+     assert 'st.rerun(scope="fragment")' in src
+     # فحص انتهاء الجلسة موجود جوه التبويبات
+@@ -137,3 +137,26 @@ def test_light_theme_text_color_is_set_and_dark_is_pinned_to_1_65_colors():
+     assert 'secondaryBackgroundColor = "#262730"' in cfg
+     # مفيش [theme] عام يفرض لون على الوضعين (ده هيلغي وضع الفاتح)
+     assert "\n[theme]\n" not in "\n" + cfg
++
++
++def test_panel_alert_manager_shares_the_database_dedupe(tmp_path):
++    """F4: اللوحة والتشغيل المجدول بيتشاركوا نفس جدول sent_alerts، فمفيش تنبيه مرتين."""
++    from sqlalchemy import create_engine
++
++    import secret_admin_panel as sap
++
++    engine = create_engine(f"sqlite:///{tmp_path / 'alerts.db'}")
++    alert = {
++        "tenor": 91,
++        "latest_date": "01/12/2026",
++        "previous_date": "24/11/2026",
++        "change_percent": 0.5,
++    }
++    first = sap.AlertManager(engine=engine)
++    assert first.is_duplicate(alert) is False
++    assert first.mark_sent(alert) is True
++
++    # مدير تاني بنفس الطريقة (التشغيل المجدول أو إعادة فتح اللوحة): مش هيبعت تاني
++    second = sap.AlertManager(engine=engine)
++    assert second.is_duplicate(alert) is True
++    assert second.mark_sent(alert) is False
+diff --git a/tests/test_cbe_scraper.py b/tests/test_cbe_scraper.py
+index 2a60031..e912ce0 100644
+--- a/tests/test_cbe_scraper.py
++++ b/tests/test_cbe_scraper.py
+@@ -100,3 +100,66 @@ def test_structure_verification_fails_on_missing_keyword(scraper: CbeScraper):
+         scraper._verify_page_structure(bad_html)
+ 
+     assert "متوسط العائد المرجح" in str(exc_info.value)
++
++
++# ---------------- F2: صفحة لسه نازلة مقابل صفحة اتغير شكلها ----------------
++def _fixture(name: str) -> str:
++    import os
++
++    path = os.path.join(os.path.dirname(__file__), "fixtures", name)
++    with open(path, encoding="utf-8") as f:
++        return f.read()
++
++
++def test_a_page_with_no_results_yet_is_not_published():
++    """الجدول بأعمدة صح ومن غير صفوف = لسه مفيش نتائج: حالة عادية، مش عطل."""
++    import cbe_scraper as cs
++
++    state, reason = cs.classify_results_page(_fixture("cbe_not_published.html"))
++    assert state == cs.SCRAPE_NOT_PUBLISHED
++    assert reason  # سبب مقروء
++
++
++def test_a_changed_layout_is_flagged_with_what_was_expected_and_found():
++    import cbe_scraper as cs
++
++    state, reason = cs.classify_results_page(_fixture("cbe_layout_changed.html"))
++    assert state == cs.SCRAPE_LAYOUT_CHANGED
++    assert "الأجل القصير" in reason  # اللي اتلاقى فعلًا، مش تخمين
++    assert "91" in reason  # واللي كان متوقع
++
++
++def test_the_two_fixtures_are_genuinely_different_pages():
++    """الاختباران مش نسختين من نفس الصفحة: ده اللي بيخلي التمييز له معنى."""
++    loading = _fixture("cbe_not_published.html")
++    broken = _fixture("cbe_layout_changed.html")
++    assert loading != broken
++    assert "<td>" not in loading  # مفيش صفوف بيانات
++    assert "<td>" in broken  # فيه صفوف بيانات ورؤوس مش أرقام
++
++
++def test_a_missing_results_heading_is_a_layout_change():
++    import cbe_scraper as cs
++
++    page = "<html><body><p>متوسط العائد المرجح</p></body></html>"
++    state, _ = cs.classify_results_page(page)
++    assert state == cs.SCRAPE_LAYOUT_CHANGED
++
++
++def test_a_skipped_section_is_logged_not_silent(caplog):
++    """قسم بيتخطى لازم يتسجل: «الأجل مش في العطاء» حاجة و«القسم مش مفهوم» حاجة تانية."""
++    import logging
++
++    import cbe_scraper as cs
++
++    scraper = cs.CbeScraper.__new__(cs.CbeScraper)
++    page = (
++        "<html><body><h2>النتائج</h2>"
++        "<table><thead><tr><th>البيان</th><th>91</th></tr></thead>"
++        "<tbody><tr><td>تاريخ الجلسة</td><td>20/11/2026</td></tr></tbody></table>"
++        "</body></html>"
++    )
++    with caplog.at_level(logging.WARNING):
++        scraper._parse_cbe_html(page)
++    text = "\n".join(r.getMessage() for r in caplog.records)
++    assert "مش هيتحلل" in text  # القسم اللي اتخطى اتسمّى في اللوج
+diff --git a/tests/test_ci_workflow.py b/tests/test_ci_workflow.py
+new file mode 100644
+index 0000000..d9d7fb8
+--- /dev/null
++++ b/tests/test_ci_workflow.py
+@@ -0,0 +1,59 @@
++"""فحص إعداد الـ CI: قاعدة PostgreSQL 17 حقيقية، pg_dump 17 على الـ PATH،
++واختبارات النسخ الاحتياطي بتفشل بدل ما تتخطى لما pg_dump يبقى قديم."""
++
++import os
++
++import yaml
++
++ROOT = os.path.join(os.path.dirname(__file__), "..")
++
++
++def _wf(name):
++    with open(os.path.join(ROOT, ".github", "workflows", name), encoding="utf-8") as f:
++        return yaml.safe_load(f)
++
++
++def _job():
++    return _wf("quality_check.yml")["jobs"]["build-and-test"]
++
++
++def _run_text():
++    return "\n".join(s.get("run", "") for s in _job()["steps"])
++
++
++def test_quality_check_runs_against_a_real_postgres_17():
++    job = _job()
++    image = job["services"]["postgres"]["image"]
++    assert image.startswith("postgres:17@sha256:"), image  # مثبّت بالـ digest
++    uri = job["env"]["POSTGRES_URI"]
++    # قاعدة محلية بس: اختبارات الملء بتمسح جداول وممنوع تشتغل على Neon
++    assert "127.0.0.1" in uri and ":5432" in uri
++
++
++def test_quality_check_installs_pg_dump_17_and_puts_it_first_on_the_path():
++    text = _run_text()
++    assert "postgresql-client-17" in text
++    assert "/usr/lib/postgresql/17/bin" in text
++    assert '"$GITHUB_PATH"' in text
++
++
++def test_quality_check_still_lints_and_checks_formatting():
++    text = _run_text()
++    assert "pytest" in text and "ruff check ." in text and "black --check" in text
++
++
++def test_backup_tests_fail_instead_of_skipping_when_pg_dump_is_old():
++    src = open(
++        os.path.join(ROOT, "tests", "test_storage_safeguards.py"), encoding="utf-8"
++    ).read()
++    assert "pg_dump 17+ needed" not in src
++    # التعريف + النداءين في الاختبارين
++    assert src.count("_require_backup_toolchain") == 3
++    helper = src.split("def _require_backup_toolchain")[1]
++    assert "pytest.fail(" in helper and "pytest.skip(" not in helper
++
++
++def test_restore_verify_proposal_is_not_committed():
++    # الاقتراح بيتسلّم كملف منفصل لحد ما يتوافق عليه، مش workflow شغال
++    d = os.path.join(ROOT, ".github", "workflows")
++    assert not [n for n in os.listdir(d) if "restore" in n]
+diff --git a/tests/test_daily_count_and_history.py b/tests/test_daily_count_and_history.py
+new file mode 100644
+index 0000000..65fd3c7
+--- /dev/null
++++ b/tests/test_daily_count_and_history.py
+@@ -0,0 +1,90 @@
++"""F9: عدّ التحديثات اليومية، وإعادة قراءة الإطار لما تيجي جلسة جديدة."""
++
++from datetime import timedelta
++from types import SimpleNamespace
++
++import pandas as pd
++
++
++def _frame(session_date: str, scrape_ts) -> pd.DataFrame:
++    return pd.DataFrame(
++        {
++            "tenor": [91, 182, 273, 364],
++            "yield": [25.0, 25.5, 26.0, 26.3],
++            "session_date": [session_date] * 4,
++            "scrape_date": [scrape_ts] * 4,
++        }
++    )
++
++
++def test_daily_count_counts_writes_not_auction_dates(tmp_path):
++    """تاريخ الجلسة يوم عطاء، فالعدّ بيه كان صفر دايمًا. العدّ بوقت الكتابة."""
++    import db_manager as dbm
++    from timeutil import cairo_now
++
++    manager = dbm.SQLiteDBManager(str(tmp_path / "count.db"))
++    now = cairo_now()
++    yesterday = (now - timedelta(days=1)).strftime("%d/%m/%Y")
++    manager.save_data(_frame(yesterday, now.strftime("%Y-%m-%d %H:%M:%S")))
++    assert manager.get_daily_update_count() >= 1
++
++    # وجلسة قديمة اتحفظت زمان: مش بتتحسب على إنها تحديث النهارده
++    old = now - timedelta(days=40)
++    manager.save_data(
++        _frame(
++            (now - timedelta(days=41)).strftime("%d/%m/%Y"),
++            old.strftime("%Y-%m-%d %H:%M:%S"),
++        )
++    )
++    assert manager.get_daily_update_count() >= 1
++
++
++class _FakeState(dict):
++    """بديل st.session_state: قاموس عادي بسلوك in/[] زي ما الكود بيستخدمه."""
++
++
++class _CountingStore:
++    """مخزن بيرجع أحدث جلسة مختلفة في كل نداء، وبيعدّ القراءات."""
++
++    def __init__(self, sessions):
++        self.sessions = list(sessions)
++        self.i = 0
++        self.reads = 0
++
++    def get_latest_session_date(self):
++        return self.sessions[self.i]
++
++    def load_all_historical_data(self):
++        self.reads += 1
++        return _frame("01/12/2026", "2026-12-01 10:00:00")
++
++
++def test_history_frame_is_reread_when_a_new_session_lands(monkeypatch):
++    import app as app_module
++
++    store = _CountingStore(["01/12/2026", "03/12/2026"])
++    state = _FakeState()
++
++    class _FakeSt:
++        session_state = state
++
++    monkeypatch.setattr(app_module, "st", _FakeSt, raising=False)
++    monkeypatch.setattr(app_module, "get_db_manager", lambda: (store, "SQLite"))
++    monkeypatch.setattr(
++        app_module,
++        "StateManager",
++        SimpleNamespace(set=lambda k, v: state.__setitem__(k, v)),
++    )
++
++    app_module.load_historical_data()
++    assert store.reads == 1
++    app_module.load_historical_data()  # نفس الجلسة: مفيش قراءة تانية
++    assert store.reads == 1
++
++    # خلال الدقيقة المسموحة مفيش رحلة تانية للقاعدة، والجلسة الجديدة تظهر بعدها
++    store.i = 1  # جلسة جديدة اتخزنت
++    app_module.load_historical_data()
++    assert store.reads == 1  # الكاش لسه ساري
++    app_module._latest_session_cache["at"] = 0.0  # عدّت الدقيقة
++    app_module.load_historical_data()
++    assert store.reads == 2
+diff --git a/tests/test_face_value_validation.py b/tests/test_face_value_validation.py
+index 7ba4ef3..01bd2d3 100644
+--- a/tests/test_face_value_validation.py
++++ b/tests/test_face_value_validation.py
+@@ -2,7 +2,7 @@
+ 
+ import pytest
+ 
+-from utils import validate_face_value
++from utils import format_face_value, parse_face_value, validate_face_value
+ 
+ 
+ @pytest.mark.parametrize(
+@@ -27,3 +27,84 @@ def test_non_multiples_rejected(value):
+ @pytest.mark.parametrize("value", [None, "abc", float("nan")])
+ def test_garbage_rejected(value):
+     assert validate_face_value(value)
++
++
++# --- الحقل النصي: القراءة والتنسيق -----------------------------------------
++
++
++@pytest.mark.parametrize(
++    "raw, expected",
++    [
++        ("25,000", 25000),
++        ("250,000", 250000),
++        ("25000", 25000),
++        (" 25 000 ", 25000),
++        ("٢٥٬٠٠٠", 25000),  # أرقام عربية بفاصل آلاف عربي
++        ("۳۷۵٬۰۰۰", 375000),  # أرقام فارسية
++        ("10,000,000", 10000000),
++        ("-5,000", -5000),
++        (25000, 25000),
++    ],
++)
++def test_parse_face_value_accepts_grouped_input(raw, expected):
++    assert parse_face_value(raw) == expected
++
++
++@pytest.mark.parametrize("raw", [None, "", "   ", "abc", "٢٥ الف", True, "25,00.0.0"])
++def test_parse_face_value_rejects_garbage(raw):
++    assert parse_face_value(raw) is None
++
++
++@pytest.mark.parametrize(
++    "value, expected",
++    [(25000, "25,000"), (250000, "250,000"), (10000000, "10,000,000")],
++)
++def test_format_face_value_groups_thousands(value, expected):
++    assert format_face_value(value) == expected
++
++
++@pytest.mark.parametrize("value", [10025000, 999999999])
++def test_above_maximum_rejected(value):
++    msg = validate_face_value(value)
++    assert msg and "أعلى" in msg
++
++
++def test_parsed_grouped_input_round_trips():
++    """اللي بيتكتب بفواصل آلاف بيتقرا صح ويتنسّق تاني بنفس الشكل."""
++    for value in (25000, 375000, 10000000):
++        assert parse_face_value(format_face_value(value)) == value
++
++
++# ---------------- F8: inf مرفوض عند التحقق، ورسالة ValueError بتفضل زي ما هي ----------------
++def test_infinity_is_rejected_at_validation():
++    from pydantic import ValidationError
++
++    from treasury_core.models import PrimaryYieldInput, SecondarySaleInput
++
++    with pytest.raises(ValidationError):
++        PrimaryYieldInput(
++            face_value=float("inf"), yield_rate=25.5, tenor=91, tax_rate=20
++        )
++    with pytest.raises(ValidationError):
++        SecondarySaleInput(
++            face_value=float("inf"),
++            original_yield=25.5,
++            original_tenor=364,
++            holding_days=100,
++            secondary_yield=26.0,
++            tax_rate=20,
++        )
++
++
++def test_a_value_error_from_inside_keeps_its_own_text():
++    from treasury_core.calculations import calculate_primary_yield
++    from treasury_core.models import PrimaryYieldInput
++
++    # model_construct بيتخطى التحقق عشان نوصل للحساب نفسه
++    bad = PrimaryYieldInput.model_construct(
++        face_value=25000, yield_rate=-1, tenor=91, tax_rate=20
++    )
++    with pytest.raises(ValueError) as caught:
++        calculate_primary_yield(bad)
++    assert "معدل العائد" in str(caught.value)
++    assert "خطأ غير متوقع" not in str(caught.value)
+diff --git a/tests/test_final_fixes.py b/tests/test_final_fixes.py
+index 32c331b..922e0d0 100644
+--- a/tests/test_final_fixes.py
++++ b/tests/test_final_fixes.py
+@@ -864,3 +864,115 @@ def test_admin_alert_cache_path_matches_update_data():
+     assert os.path.abspath(sap.ALERT_CACHE_FILE) == os.path.abspath(
+         str(ud.ALERT_CACHE_FILE)
+     )
++
++
++# ---------------- نتيجة الصفحة (dict) من main() ----------------
++def _run_main_with_page_state(monkeypatch, state):
++    """main() بالكامل، والجلب بس متستبدل: النتيجة dict بحالة الصفحة."""
++    import update_data as ud
++
++    alerts = []
++    posts = []
++
++    class FakeAdapter:
++        engine = None
++
++        def get_latest_session_date(self):
++            return "03/12/2026"
++
++        def detect_data_gaps(self):
++            return []
++
++    async def fake_fetch(*a, **k):
++        return {"state": state, "reason": "رؤوس الأعمدة بقت نصوص"}
++
++    monkeypatch.setattr(ud, "safe_fetch_and_update", fake_fetch)
++    monkeypatch.setattr(ud, "_initialize_services", lambda: [FakeAdapter()])
++    monkeypatch.setattr(ud, "_init_failure_tracker", lambda **k: None)
++    monkeypatch.setattr(
++        ud, "_send_alert", lambda *a, **k: alerts.append(k.get("kind") or "send_alert")
++    )
++    monkeypatch.setattr(ud, "_post_alarm_text", lambda text: posts.append(text) or True)
++    monkeypatch.setattr(ud, "_telegram_alarm", lambda *a, **k: alerts.append("alarm"))
++    monkeypatch.setattr(
++        ud, "_check_and_send_telegram_alerts_blocking", lambda *a, **k: None
++    )
++    monkeypatch.setattr(
++        ud, "_check_missed_auction", lambda *a, **k: alerts.append("missed")
++    )
++    monkeypatch.setattr(ud, "LAST_RESULT", "unset", raising=False)
++    asyncio.run(ud.main(True))
++    return ud.LAST_RESULT, alerts, posts
++
++
++def test_not_published_page_ends_green_without_an_update_failed_alert(monkeypatch):
++    last, alerts, posts = _run_main_with_page_state(monkeypatch, "NOT_PUBLISHED")
++    assert last == "no_new_data"  # مش "failed"
++    assert "update_failed" not in alerts
++    assert "alarm" not in alerts
++    assert posts == []  # سكوت
++    assert "missed" in alerts  # مسار «مفيش بيانات» بيفحص العطاء الفايت
++
++
++def test_layout_changed_page_ends_green_with_exactly_one_alert(monkeypatch):
++    last, alerts, posts = _run_main_with_page_state(monkeypatch, "LAYOUT_CHANGED")
++    assert last == "layout_changed"
++    assert "update_failed" not in alerts
++    assert len(posts) == 1
++    assert "رؤوس الأعمدة بقت نصوص" in posts[0]
++    assert "missed" not in alerts  # الشكل اتغير = مش وقته نحكم على العطاء
++
++
++# ---------------- layout_changed في الواجهة والرنر ----------------
++def test_parse_result_keeps_layout_changed():
++    assert update_runner.parse_result("BC_RESULT: layout_changed\n") == "layout_changed"
++    assert update_runner.parse_result("BC_RESULT: nonsense\n") is None
++
++
++def test_layout_changed_result_shows_a_clear_warning_line():
++    import ui.home_page as home_page
++
++    level, text = home_page._update_result_message(
++        {"kind": "full", "status": "success", "result": "layout_changed"}
++    )
++    assert level == "warning"  # مش «تم التحديث بنجاح» العام ولا أحمر
++    assert "شكل صفحة نتائج" in text
++    assert "لم تُقرأ النتائج" in text
++
++
++# ---------------- سحب ناقص = تنبيه واحد ----------------
++def test_partial_scrape_sends_one_alert_and_keeps_the_run_red(monkeypatch):
++    import update_data as ud
++    from scrape_guards import PartialScrapeError
++
++    alerts = []
++
++    class FakeAdapter:
++        engine = None
++
++        def get_latest_session_date(self):
++            return "03/12/2026"
++
++        def detect_data_gaps(self):
++            return []
++
++    async def failing_fetch(*a, **k):
++        raise PartialScrapeError("03/12/2026", [273])
++
++    monkeypatch.setattr(ud, "safe_fetch_and_update", failing_fetch)
++    monkeypatch.setattr(ud, "_initialize_services", lambda: [FakeAdapter()])
++    monkeypatch.setattr(ud, "_init_failure_tracker", lambda **k: None)
++    monkeypatch.setattr(
++        ud, "_send_alert", lambda *a, **k: alerts.append(k.get("kind") or "send_alert")
++    )
++    monkeypatch.setattr(ud, "_post_alarm_text", lambda text: True)
++    monkeypatch.setattr(ud, "_telegram_alarm", lambda *a, **k: alerts.append("alarm"))
++    monkeypatch.setattr(
++        ud, "_check_and_send_telegram_alerts_blocking", lambda *a, **k: None
++    )
++
++    with pytest.raises(PartialScrapeError):
++        asyncio.run(ud.main(True))  # التشغيلة تفضل حمرا
++
++    assert "update_failed" not in alerts  # مفيش رسالة تانية لنفس العطل
++    assert "alarm" not in alerts  # وتنبيه الحارس مش متكرر من هنا
+diff --git a/tests/test_history_view.py b/tests/test_history_view.py
+index b231953..336b57c 100644
+--- a/tests/test_history_view.py
++++ b/tests/test_history_view.py
+@@ -81,7 +81,7 @@ def test_bar_chart_gives_each_tenor_its_own_colour():
+     from tenors import TENOR_COLORS
+ 
+     assert colours == [TENOR_COLORS[t] for t in (91, 182, 273, 364)]
+-    assert colours[-1] == "#cbd5e1"  # 364 رمادي فاتح مش ذهبي، عشان ما يتلخبطش مع 91
++    assert colours[-1] == "#f472b6"  # 364 وردي فاتح مش ذهبي، عشان ما يتلخبطش مع 91
+ 
+ 
+ def test_bar_chart_keeps_bill_markers_inside_the_axis():
+@@ -115,32 +115,67 @@ def test_stats_grid_html_keeps_every_value_and_the_last_column():
+     assert "dir='rtl'" in html
+ 
+ 
+-def test_ledger_caption_only_when_the_ledger_has_open_bills(monkeypatch):
+-    import ui.historical_data_view as hv
++def _counting_store(monkeypatch, hv, rows, strip_rows=None, authed=False):
++    """مخزن بيعدّ القراءات: مين اتقرا وكام مرة."""
++    import ledger_auth
+ 
+-    class _Store:
+-        def __init__(self, rows):
+-            self._rows = rows
++    calls = {"list_all": 0, "list_strip_rows": 0}
+ 
++    class _Store:
+         def list_all(self):
+-            return self._rows
++            calls["list_all"] += 1
++            return rows
++
++        def list_strip_rows(self, include_amounts=False):
++            calls["list_strip_rows"] += 1
++            assert include_amounts is False  # زائر: مفيش مبالغ
++            return rows if strip_rows is None else strip_rows
++
++    monkeypatch.setattr(hv.ledger, "LedgerStore", lambda: _Store())
++    monkeypatch.setattr(ledger_auth, "is_authenticated", lambda: authed)
++    return calls
++
++
++def test_anonymous_page_never_reads_the_whole_ledger(monkeypatch):
++    """زائر مش داخل: قراءة ضيقة مرة واحدة، ومفيش list_all خالص."""
++    import ui.historical_data_view as hv
+ 
+-    monkeypatch.setattr(hv.ledger, "LedgerStore", lambda: _Store([]))
++    calls = _counting_store(monkeypatch, hv, rows=[{"id": 1}, {"id": 2}])
++    bills, has_open = hv._ledger_open_bills()
++    assert bills is None
++    assert has_open is True
++    assert calls == {"list_all": 0, "list_strip_rows": 1}
++
++
++def test_anonymous_page_says_nothing_when_nothing_is_open(monkeypatch):
++    import ui.historical_data_view as hv
++
++    calls = _counting_store(monkeypatch, hv, rows=[{"id": 1, "sold_on": "01/12/2026"}])
++    assert hv._ledger_open_bills() == (None, False)  # مباعش
++    assert calls["list_all"] == 0
+     assert hv._ledger_has_open_bills() is False
+-    monkeypatch.setattr(
+-        hv.ledger,
+-        "LedgerStore",
+-        lambda: _Store([{"id": 1, "sold_on": "01/12/2026"}]),
+-    )
+-    assert hv._ledger_has_open_bills() is False  # مباعش
+-    monkeypatch.setattr(hv.ledger, "LedgerStore", lambda: _Store([{"id": 2}]))
+-    assert hv._ledger_has_open_bills() is True  # لسه مفتوح
++
++
++def test_signed_in_render_reads_the_ledger_once(monkeypatch):
++    """داخل بكلمة المرور: قراءة واحدة بس للرسمة، مش اتنين."""
++    import ui.historical_data_view as hv
++
++    rows = [{"id": 1}, {"id": 2, "sold_on": "01/12/2026"}]
++    calls = _counting_store(monkeypatch, hv, rows=rows, authed=True)
++    bills, has_open = hv._ledger_open_bills()
++    assert [r["id"] for r in bills] == [1]
++    assert has_open is True
++    assert calls == {"list_all": 1, "list_strip_rows": 0}
++
++
++def test_ledger_read_failure_stays_quiet(monkeypatch):
++    import ui.historical_data_view as hv
+ 
+     def _boom():
+         raise RuntimeError("db down")
+ 
+     monkeypatch.setattr(hv.ledger, "LedgerStore", _boom)
+-    assert hv._ledger_has_open_bills() is False  # القاعدة مش متاحة: منعرضش الجملة
++    assert hv._ledger_open_bills() == (None, False)  # القاعدة مش متاحة: منعرضش الجملة
+ 
+ 
+ def test_market_section_renders_the_stats_grid_as_html():
+@@ -173,11 +208,11 @@ def test_tenor_palette_is_one_constant_without_red_or_green():
+ 
+     assert TENOR_COLORS == {
+         91: "#fbbf24",
+-        182: "#60a5fa",
++        182: "#22d3ee",
+         273: "#a78bfa",
+-        364: "#cbd5e1",
++        364: "#f472b6",
+     }
+-    assert tenor_color(357) == "#cbd5e1"  # أجل قريب من 364 بياخد لونه
++    assert tenor_color(357) == "#f472b6"  # أجل قريب من 364 بياخد لونه
+     assert tenor_color(500) == DEFAULT_TENOR_COLOR
+ 
+ 
+@@ -199,3 +234,31 @@ def test_line_chart_uses_the_shared_palette():
+ 
+     assert hv.tenor_color is __import__("tenors").tenor_color
+     assert not hasattr(hv, "TENOR_BAR_COLORS")
++
++
++# ---------------- F7: نص جاي من القاعدة بيتعمله escape عند الحقن ----------------
++def test_session_date_from_the_database_is_escaped_in_the_header_html():
++    from ui.home_page import _auction_header_html
++
++    html = _auction_header_html(
++        "عطاء الخميس", "<b>x</b>\" onload='alert(1)", "<span></span>"
++    )
++    assert "<b>x</b>" not in html
++    assert "&lt;b&gt;x&lt;/b&gt;" in html
++    assert "onload='alert(1)" not in html  # علامة التنصيص اتشفرت
++    assert "&#x27;" in html or "&quot;" in html
++    assert "<span></span>" in html  # البادجات جاية من الكود ومش بتتشفر
++
++
++def test_stats_table_escapes_cells():
++    import pandas as pd
++
++    from ui.historical_data_view import _stats_table_html
++
++    table = pd.DataFrame(
++        {"<i>عمود</i>": ["<script>alert(1)</script>"], "آخر عائد": [25.5]}
++    )
++    html = _stats_table_html(table)
++    assert "<script>" not in html and "&lt;script&gt;" in html
++    assert "<i>عمود</i>" not in html
++    assert "25.50%" in html  # الأرقام زي ما هي
+diff --git a/tests/test_ledger_v25.py b/tests/test_ledger_v25.py
+index 440fed8..4a89cb5 100644
+--- a/tests/test_ledger_v25.py
++++ b/tests/test_ledger_v25.py
+@@ -102,3 +102,48 @@ def test_store_roundtrip_and_old_table_gets_column():
+     store.update_row(i, ledger.confirm_field_update(row, "tax", 600.0))
+     row = store.list_all()[0]
+     assert ledger.confirmed_fields(row) == {"tax"} and row["actual_tax_debit"] == 600.0
++
++
++# ---------------- F3: بيع مسجل على إذن تاني ----------------
++def test_sale_matches_the_same_bill():
++    import ledger
++
++    row = {"face_value": 250000, "tenor_days": 364}
++    inputs = type("I", (), {"face_value": 250000, "original_tenor": 364})()
++    assert ledger.sale_matches_bill(inputs, row) is None
++
++
++def test_sale_with_a_different_face_value_names_both_amounts():
++    import ledger
++
++    row = {"face_value": 250000, "tenor_days": 364}
++    inputs = type("I", (), {"face_value": 500000, "original_tenor": 364})()
++    reason = ledger.sale_matches_bill(inputs, row)
++    assert reason and "250,000" in reason and "500,000" in reason
++
++
++def test_sale_with_a_different_tenor_names_both_tenors():
++    import ledger
++
++    row = {"face_value": 250000, "tenor_days": 91}
++    inputs = type("I", (), {"face_value": 250000, "original_tenor": 364})()
++    reason = ledger.sale_matches_bill(inputs, row)
++    assert reason and "91" in reason and "364" in reason
++
++
++def test_the_sale_form_checks_the_bill_before_it_writes():
++    """الفحص بيحصل قبل update_row، والزرار بيتقفل عند عدم التطابق."""
++    import pathlib
++    import re
++
++    src = (
++        pathlib.Path(__file__)
++        .resolve()
++        .parent.parent.joinpath("ui", "portfolio.py")
++        .read_text(encoding="utf-8")
++    )
++    assert "sale_matches_bill(inputs, by_id[sel])" in src
++    assert src.index("sale_matches_bill(inputs, by_id[sel])") < src.index(
++        "store.update_row("
++    )
++    assert re.search(r"disabled=bool\(mismatch\)", src)
+diff --git a/tests/test_polish_css.py b/tests/test_polish_css.py
+index bf6c7ba..37efe78 100644
+--- a/tests/test_polish_css.py
++++ b/tests/test_polish_css.py
+@@ -62,7 +62,7 @@ def test_english_enter_hint_is_hidden():
+ 
+ def test_headline_card_and_filter_chip_rules_exist():
+     css = _read("styles.css")
+-    for color in ("#fbbf24", "#60a5fa", "#a78bfa", "#cbd5e1"):
++    for color in ("#fbbf24", "#22d3ee", "#a78bfa", "#f472b6"):
+         assert color in css
+ 
+ 
+@@ -77,3 +77,10 @@ def test_mobile_tap_targets_are_at_least_44px():
+ def test_marquee_edge_fade_mask():
+     css = _read("styles.css")
+     assert "mask-image" in css and ".bc-mq" in css
++
++
++def test_disabled_button_is_visibly_muted():
++    css = _read("polish.css")
++    assert "linear-gradient(135deg, #1f2937 0%, #374151 100%)" in css
++    assert "grayscale(1) brightness(.85)" in css
++    assert "cursor: not-allowed" in css
+diff --git a/tests/test_review_db_selection.py b/tests/test_review_db_selection.py
+new file mode 100644
+index 0000000..73ab0ad
+--- /dev/null
++++ b/tests/test_review_db_selection.py
+@@ -0,0 +1,70 @@
++"""F6: فشل اتصال واحد مش المفروض يثبّت العملية على SQLite لآخر عمرها."""
++
++import os
++
++
++def test_one_pg_failure_does_not_pin_sqlite(monkeypatch):
++    import db_manager
++
++    monkeypatch.setenv("POSTGRES_URI", "postgresql://postgres@127.0.0.1:5432/postgres")
++    calls = {"pg": 0}
++
++    class _FakePG:
++        def __init__(self):
++            calls["pg"] += 1
++            if calls["pg"] == 1:
++                raise RuntimeError("Neon كان صاحي مش لسه")
++
++    class _FakeSQLite:
++        def __init__(self, filename):
++            self.filename = filename
++
++    monkeypatch.setattr(db_manager, "PostgresDBManager", _FakePG)
++    monkeypatch.setattr(db_manager, "SQLiteDBManager", _FakeSQLite)
++    db_manager.get_db_manager.clear()
++
++    first, name1 = db_manager.get_db_manager("fb.db")
++    assert name1 == "SQLite" and isinstance(first, _FakeSQLite)
++
++    second, name2 = db_manager.get_db_manager("fb.db")
++    assert name2 == "PostgreSQL"  # المحاولة التانية نجحت، مفيش تثبيت على البديل
++    assert isinstance(second, _FakePG)
++    assert calls["pg"] == 2
++
++
++def test_success_is_cached_so_a_rerun_does_not_reconnect(monkeypatch):
++    import db_manager
++
++    monkeypatch.setenv("POSTGRES_URI", "postgresql://postgres@127.0.0.1:5432/postgres")
++    calls = {"pg": 0}
++
++    class _FakePG:
++        def __init__(self):
++            calls["pg"] += 1
++
++    monkeypatch.setattr(db_manager, "PostgresDBManager", _FakePG)
++    monkeypatch.setattr(db_manager, "SQLiteDBManager", lambda f: object())
++    db_manager.get_db_manager.clear()
++
++    assert db_manager.get_db_manager("fb.db")[1] == "PostgreSQL"
++    assert db_manager.get_db_manager("fb.db")[1] == "PostgreSQL"
++    assert calls["pg"] == 1  # النجاح اتخزن
++
++
++def test_no_uri_means_sqlite_without_trying_postgres(monkeypatch):
++    import db_manager
++
++    monkeypatch.delenv("POSTGRES_URI", raising=False)
++    tried = {"pg": 0}
++
++    class _FakePG:
++        def __init__(self):
++            tried["pg"] += 1
++
++    monkeypatch.setattr(db_manager, "PostgresDBManager", _FakePG)
++    monkeypatch.setattr(db_manager, "SQLiteDBManager", lambda f: object())
++    db_manager.get_db_manager.clear()
++
++    assert db_manager.get_db_manager("fb.db")[1] == "SQLite"
++    assert tried["pg"] == 0
++    assert os.environ.get("POSTGRES_URI") is None
+diff --git a/tests/test_review_hygiene.py b/tests/test_review_hygiene.py
+new file mode 100644
+index 0000000..4e7a8c2
+--- /dev/null
++++ b/tests/test_review_hygiene.py
+@@ -0,0 +1,44 @@
++"""نظافة صغيرة من المراجعة: روابط بتفتح تاب جديد، وجسم POST لتيليجرام."""
++
++import os
++
++ROOT = os.path.join(os.path.dirname(__file__), "..")
++
++
++def _src(*parts):
++    with open(os.path.join(ROOT, *parts), encoding="utf-8") as f:
++        return f.read()
++
++
++def test_every_blank_link_rel_noopener():
++    src = _src("ui", "help_page.py")
++    assert 'target="_blank"' in src
++    # كل رابط بيفتح تاب جديد لازم يقطع وصوله للصفحة الأصلية
++    assert src.count('target="_blank"') == src.count('rel="noopener noreferrer"')
++    assert 'target="_blank">' not in src
++
++
++def test_telegram_health_body_is_urlencoded():
++    import sys
++
++    sys.path.insert(0, os.path.join(ROOT, "scripts"))
++    import telegram_health as th
++
++    seen = {}
++
++    class _Resp:
++        def __enter__(self):
++            return self
++
++        def __exit__(self, *a):
++            return False
++
++        def read(self):
++            return b'{"ok": true}'
++
++    def opener(request, timeout=None):
++        seen["data"] = request.data
++        return _Resp()
++
++    th._call("sendMessage", "T", {"chat_id": "12&34", "text": "a b"}, opener=opener)
++    assert seen["data"] == b"chat_id=12%2634&text=a+b"
+diff --git a/tests/test_scrape_states.py b/tests/test_scrape_states.py
+new file mode 100644
+index 0000000..da5c010
+--- /dev/null
++++ b/tests/test_scrape_states.py
+@@ -0,0 +1,202 @@
++"""F2: موعد العطاء الفايت، ومطالبة التنبيه الواحدة مهما اشتغلت تشغيلتين مع بعض."""
++
++import threading
++from datetime import date, datetime
++
++import pytest
++
++import update_data as ud
++
++
++def _cairo(dt):
++    from timeutil import cairo_now
++
++    return dt.replace(tzinfo=cairo_now().tzinfo)
++
++
++# ---------------- يوم العطاء الفايت ----------------
++def test_the_last_passed_auction_day_comes_from_the_strips_rule():
++    from ui.strips import last_passed_auction_day
++
++    # نفس القاعدة اللي الشريط بيستعملها، مفيش نسخة تانية في update_data
++    assert last_passed_auction_day(date(2026, 12, 8)) == date(2026, 12, 6)  # ثلاثاء
++    assert last_passed_auction_day(date(2026, 12, 7)) == date(2026, 12, 6)  # اثنين
++    assert last_passed_auction_day(date(2026, 12, 6)) == date(2026, 12, 3)  # حد نفسه
++    assert not hasattr(ud, "_last_auction_day")
++
++
++def test_a_session_older_than_the_auction_is_enough_to_name_it():
++    """قاعدة الشريط: المخزّن أقدم من العطاء = فايت، مش لازم يتطابق معاه."""
++    now = _cairo(datetime(2026, 12, 7, 8, 10))  # العطاء الفايت: 06/12
++    assert ud.missed_auction_alert(["01/12/2026"], now) == "06/12/2026"
++    assert ud.missed_auction_alert(["01/12/2026", "07/12/2026"], now) is None
++
++
++def test_the_deadline_is_six_in_the_morning_the_day_after():
++    assert ud.missed_auction_deadline_passed(_cairo(datetime(2026, 12, 7, 6, 10)))
++    assert not ud.missed_auction_deadline_passed(_cairo(datetime(2026, 12, 7, 5, 59)))
++
++
++def test_a_missed_auction_is_named_once_and_goes_quiet_when_it_arrives():
++    now = _cairo(datetime(2026, 12, 7, 8, 10))
++    assert ud.missed_auction_alert(["03/12/2026"], now) == "06/12/2026"
++    assert ud.missed_auction_alert(["03/12/2026", "06/12/2026"], now) is None
++    # قبل الموعد: مفيش تنبيه حتى لو الجلسة ناقصة
++    assert (
++        ud.missed_auction_alert(["03/12/2026"], _cairo(datetime(2026, 12, 7, 5, 0)))
++        is None
++    )
++
++
++# ---------------- المطالبة الواحدة ----------------
++@pytest.fixture()
++def alarm_engine(tmp_path, monkeypatch):
++    from sqlalchemy import create_engine, text
++
++    engine = create_engine(
++        f"sqlite:///{tmp_path / 'claims.db'}",
++        connect_args={"check_same_thread": False, "timeout": 30},
++    )
++    with engine.begin() as conn:
++        conn.execute(
++            text(
++                "CREATE TABLE sent_alerts (alert_hash VARCHAR(64) PRIMARY KEY, "
++                "sent_at VARCHAR(40))"
++            )
++        )
++    monkeypatch.setattr(ud, "_ALARM_ENGINE", engine)
++    return engine
++
++
++def test_two_racing_ticks_claim_the_same_alert_once(alarm_engine):
++    results = []
++    barrier = threading.Barrier(2)
++
++    def attempt():
++        barrier.wait()
++        results.append(ud.claim_alert_key("layout_changed:2026-12-08"))
++
++    threads = [threading.Thread(target=attempt) for _ in range(2)]
++    for t in threads:
++        t.start()
++    for t in threads:
++        t.join()
++
++    assert sorted(results) == [False, True]  # واحد بس كسب المطالبة
++    # ومحاولة تالتة بعدهم برضه مابتكسبش
++    assert ud.claim_alert_key("layout_changed:2026-12-08") is False
++
++
++def test_a_different_auction_gets_its_own_claim(alarm_engine):
++    assert ud.claim_alert_key("missed_auction:06/12/2026") is True
++    assert ud.claim_alert_key("missed_auction:03/12/2026") is True  # عطاء تاني
++    assert ud.claim_alert_key("missed_auction:06/12/2026") is False  # نفسه
++
++
++# ---------------- الحالات التلاتة في مسار المعالجة ----------------
++class _Adapter:
++    def __init__(self, latest="06/12/2026"):
++        self.latest = latest
++
++    def get_latest_session_date(self):
++        return self.latest
++
++    def detect_data_gaps(self):
++        return []
++
++
++def _isolate(monkeypatch, posts):
++    monkeypatch.setattr(ud, "_post_alarm_text", lambda text: posts.append(text) or True)
++    monkeypatch.setattr(
++        ud, "_check_and_send_telegram_alerts_blocking", lambda *a, **k: None
++    )
++    monkeypatch.setattr(ud, "_check_missed_auction", lambda *a, **k: None)
++    monkeypatch.setattr(ud, "_send_alert", lambda *a, **k: None)
++
++
++def test_a_loading_page_is_silent(alarm_engine, monkeypatch):
++    posts = []
++    _isolate(monkeypatch, posts)
++    ud._process_update_result_blocking(
++        {"state": "NOT_PUBLISHED", "reason": "مفيش صفوف بعد"}, _Adapter()
++    )
++    assert posts == []  # ولا رسالة
++    assert ud.LAST_RESULT == "no_new_data"
++
++
++def test_a_changed_layout_alerts_once_and_keeps_the_run_green(
++    alarm_engine, monkeypatch
++):
++    posts = []
++    _isolate(monkeypatch, posts)
++    payload = {"state": "LAYOUT_CHANGED", "reason": "رؤوس الأعمدة بقت نصوص"}
++    ud._process_update_result_blocking(payload, _Adapter())  # مش بيرمي استثناء
++    assert len(posts) == 1
++    assert "رؤوس الأعمدة بقت نصوص" in posts[0]  # الرسالة فيها الدليل
++    assert ud.LAST_RESULT == "layout_changed"
++
++    # نفس اليوم تاني: مفيش رسالة تانية (المطالبة اليومية)
++    ud._process_update_result_blocking(payload, _Adapter())
++    assert len(posts) == 1
++
++
++# ---------------- التنبيه المباشر على تغيّر الشكل ----------------
++def test_layout_change_alerts_once_per_day_with_the_reason(alarm_engine, monkeypatch):
++    posts = []
++    monkeypatch.setattr(ud, "_post_alarm_text", lambda text: posts.append(text) or True)
++    ud._handle_layout_changed("رؤوس الأعمدة بقت نصوص")
++    ud._handle_layout_changed("رؤوس الأعمدة بقت نصوص برضه")
++    assert len(posts) == 1  # يوم واحد = رسالة واحدة
++    assert "رؤوس الأعمدة بقت نصوص" in posts[0]
++
++
++# ---------------- قراءة رؤوس الجدول th أو td ----------------
++def _table_html(header_tag):
++    cells = "".join(
++        f"<{header_tag}>{c}</{header_tag}>" for c in ("البيان", 91, 182, 273, 364)
++    )
++    row = "<td>تاريخ الجلسة</td>" + "<td>03/12/2026</td>" * 4
++    return f"<h2>النتائج</h2><table><tr>{cells}</tr><tr>{row}</tr></table>"
++
++
++def test_a_th_header_table_is_readable():
++    import cbe_scraper as cs
++
++    assert cs.classify_results_page(_table_html("th"))[0] == cs.SCRAPE_READABLE
++
++
++def test_a_td_header_table_is_readable_too():
++    """مش مضمون إن الصفحة هتفضل th: لو بقت td، ده مش «شكل اتغير»."""
++    import cbe_scraper as cs
++
++    assert cs.classify_results_page(_table_html("td"))[0] == cs.SCRAPE_READABLE
++
++
++def test_a_td_header_table_without_rows_is_not_published():
++    import cbe_scraper as cs
++
++    cells = "".join(f"<td>{c}</td>" for c in ("البيان", 91, 182, 273, 364))
++    html = f"<h2>النتائج</h2><table><tr>{cells}</tr></table>"
++    assert cs.classify_results_page(html)[0] == cs.SCRAPE_NOT_PUBLISHED
++
++
++def test_one_parse_serves_both_the_classifier_and_the_parser(monkeypatch):
++    """الصفحة بتتحلل مرة واحدة، مش مرة للتصنيف ومرة للتحليل."""
++    import cbe_scraper as cs
++
++    path = "tests/fixtures/cbe_layout_changed.html"
++    with open(path, encoding="utf-8") as f:
++        html = f.read()
++
++    soup = cs._build_soup(html)
++    calls = []
++    real = cs.BeautifulSoup
++
++    def counting(*a, **k):
++        calls.append(1)
++        return real(*a, **k)
++
++    monkeypatch.setattr(cs, "BeautifulSoup", counting)
++    cs.classify_results_page(html, soup=soup)
++    cs.CbeScraper._parse_cbe_html(object(), html, soup=soup)
++    assert calls == []
+diff --git a/tests/test_self_hosted_font.py b/tests/test_self_hosted_font.py
+index 19900e9..2ca7377 100644
+--- a/tests/test_self_hosted_font.py
++++ b/tests/test_self_hosted_font.py
+@@ -27,15 +27,27 @@ def test_license_is_shipped():
+         assert "SIL OPEN FONT LICENSE" in f.read().upper()
+ 
+ 
+-def test_css_points_to_every_file_and_keeps_google_fallback():
++def test_css_points_to_every_file():
+     css = _css()
+     for name in FILES:
+         assert f"/app/static/fonts/{name}" in css
+-    assert "fonts.googleapis.com" in css
+     main = re.search(r"--font-family-main:\s*([^;]+);", css).group(1)
+     assert main.index('"CairoLocal"') < main.index('"Cairo"')
+ 
+ 
++def test_no_external_font_is_requested_any_more():
++    """الخط محلي، فأي @import أو رابط لجوجل بيرجّع الطلب اللي الاستضافة المحلية شالته."""
++    for name in os.listdir(os.path.join(ROOT, "css")):
++        if not name.endswith(".css"):
++            continue
++        with open(os.path.join(ROOT, "css", name), encoding="utf-8") as f:
++            css = f.read()
++        assert "fonts.googleapis.com" not in css, name
++        # إيموجي Noto من gstatic قرار منفصل ومش ضمن النطاق، الممنوع هو Cairo من برة
++        assert not re.search(r"fonts\.gstatic\.com[^\"')\s]*Cairo", css), name
++        assert "@import url(http" not in css, name
++
++
+ def test_static_serving_is_enabled():
+     with open(os.path.join(ROOT, ".streamlit", "config.toml"), encoding="utf-8") as f:
+         text = f.read()
+diff --git a/tests/test_storage_safeguards.py b/tests/test_storage_safeguards.py
+index c108f05..373f2cd 100644
+--- a/tests/test_storage_safeguards.py
++++ b/tests/test_storage_safeguards.py
+@@ -3,6 +3,7 @@
+ import csv
+ import os
+ import re
++import shutil
+ import subprocess
+ import sys
+ from datetime import datetime
+@@ -174,6 +175,32 @@ LOCAL_PG = (
+ )
+ 
+ 
++def _require_backup_toolchain():
++    """gpg وpg_dump 17+ وpsql لازم يكونوا موجودين فعلاً.
++
++    قبل كده كان الاختبار بيتخطى (skip) لو pg_dump أقدم من 17، فالـ CI كان يفضل
++    أخضر وهو مش مجرب النسخ الاحتياطي ولا مرة. دلوقتي بيفشل برسالة تقول بالظبط
++    إيه الناقص وإزاي يتثبت (الـ CI بيثبت postgresql-client-17).
++    """
++    missing = [b for b in ("gpg", "pg_dump", "psql") if not shutil.which(b)]
++    if missing:
++        pytest.fail(
++            "backup toolchain missing: %s. Install gpg and PostgreSQL client 17 "
++            "(postgresql-client-17) and put its bin directory on PATH."
++            % ", ".join(missing)
++        )
++    ver = subprocess.run(
++        ["pg_dump", "--version"], capture_output=True, text=True
++    ).stdout
++    found = re.search(r"(\d+)", ver)
++    if not found or int(found.group(1)) < 17:
++        pytest.fail(
++            "pg_dump 17+ is required, found: %s. Install postgresql-client-17 "
++            "(see .github/workflows/quality_check.yml) and put "
++            "/usr/lib/postgresql/17/bin on PATH." % (ver.strip() or "unknown")
++        )
++
++
+ def test_ledger_row_cap_blocks_new_rows_and_never_touches_old_ones(monkeypatch):
+     import datetime as dt
+ 
+@@ -304,15 +331,7 @@ def test_archive_without_shrink_frees_nothing_and_with_shrink_gives_space_back(
+ 
+ @pytest.mark.skipif(not LOCAL_PG, reason="needs a LOCAL PostgreSQL test database")
+ def test_backup_script_raises_storage_alert_on_a_really_filled_database(tmp_path):
+-    import shutil
+-
+-    if not (shutil.which("gpg") and shutil.which("pg_dump") and shutil.which("psql")):
+-        pytest.skip("needs gpg, pg_dump, psql")
+-    ver = subprocess.run(
+-        ["pg_dump", "--version"], capture_output=True, text=True
+-    ).stdout
+-    if int(re.findall(r"\d+", ver)[0]) < 17:
+-        pytest.skip("pg_dump 17+ needed")
++    _require_backup_toolchain()
+     e = dm.make_engine()
+     with e.begin() as c:
+         c.execute(text("DROP TABLE IF EXISTS fill_test"))
+@@ -408,15 +427,7 @@ def test_backup_script_measures_all_databases_with_a_safe_fallback():
+ 
+ @pytest.mark.skipif(not LOCAL_PG, reason="needs a LOCAL PostgreSQL test database")
+ def test_storage_size_counts_all_databases_and_falls_back_to_current(tmp_path):
+-    import shutil
+-
+-    if not (shutil.which("gpg") and shutil.which("pg_dump") and shutil.which("psql")):
+-        pytest.skip("needs gpg, pg_dump, psql")
+-    ver = subprocess.run(
+-        ["pg_dump", "--version"], capture_output=True, text=True
+-    ).stdout
+-    if int(re.findall(r"\d+", ver)[0]) < 17:
+-        pytest.skip("pg_dump 17+ needed")
++    _require_backup_toolchain()
+     e = dm.make_engine()
+     with e.connect() as c:
+         total = c.execute(
+@@ -519,3 +530,71 @@ def test_two_writers_of_the_same_new_session_both_succeed(tmp_path, monkeypatch)
+     assert errors == []
+     assert len(rows) == 4
+     assert len({r[0] for r in rows}) == 1
++
++
++# ---------------- F1: السحب الناقص مش بيمسح آجال متخزنة ----------------
++def _frame(tenors, session="20/11/2026"):
++    import pandas as pd
++
++    return pd.DataFrame(
++        {
++            C.TENOR_COLUMN_NAME: tenors,
++            C.YIELD_COLUMN_NAME: [25.0] * len(tenors),
++            C.SESSION_DATE_COLUMN_NAME: [session] * len(tenors),
++            C.DATE_COLUMN_NAME: ["2026-11-20 10:00:00"] * len(tenors),
++        }
++    )
++
++
++def _sqlite(tmp_path):
++    import db_manager as dbm
++
++    return dbm.SQLiteDBManager(str(tmp_path / "partial.db"))
++
++
++def test_partial_scrape_does_not_delete_the_missing_tenors(tmp_path):
++    from scrape_guards import PartialScrapeError
++
++    store = _sqlite(tmp_path)
++    store.save_data(_frame([91, 182, 273, 364]))
++    with pytest.raises(PartialScrapeError) as caught:
++        store.save_data(_frame([91, 182]))
++    assert "273" in str(caught.value) and "364" in str(caught.value)
++
++    kept = store.load_all_historical_data()
++    assert sorted(kept[C.TENOR_COLUMN_NAME].tolist()) == [91, 182, 273, 364]
++
++
++def test_a_complete_scrape_still_saves(tmp_path):
++    store = _sqlite(tmp_path)
++    store.save_data(_frame([91, 182]))
++    store.save_data(_frame([91, 182, 273, 364]))
++    saved = store.load_all_historical_data()
++    assert sorted(saved[C.TENOR_COLUMN_NAME].tolist()) == [91, 182, 273, 364]
++
++
++def test_a_new_tenor_is_not_a_partial_scrape(tmp_path):
++    store = _sqlite(tmp_path)
++    store.save_data(_frame([91, 182]))
++    store.save_data(_frame([91, 182, 364]))  # أجل جديد: بيتحفظ عادي
++    saved = store.load_all_historical_data()
++    assert sorted(saved[C.TENOR_COLUMN_NAME].tolist()) == [91, 182, 364]
++
++
++def test_a_partial_scrape_sends_one_alarm(tmp_path, monkeypatch):
++    import update_data
++
++    sent = []
++    monkeypatch.setattr(
++        update_data,
++        "_telegram_alarm",
++        lambda kind, text, severity="critical": sent.append((kind, text, severity)),
++    )
++    store = _sqlite(tmp_path)
++    store.save_data(_frame([91, 182, 273, 364]))
++    from scrape_guards import PartialScrapeError
++
++    with pytest.raises(PartialScrapeError):
++        store.save_data(_frame([91, 182]))
++    assert [k for k, _, _ in sent] == ["partial_scrape"]
++    assert "273" in sent[0][1]
+diff --git a/tests/test_update_result_message_truth.py b/tests/test_update_result_message_truth.py
+index eacabaf..7f1f38e 100644
+--- a/tests/test_update_result_message_truth.py
++++ b/tests/test_update_result_message_truth.py
+@@ -154,3 +154,34 @@ def test_the_old_claim_is_gone_from_the_toast_texts():
+             {"status": "success", "kind": "full", "result": result}
+         )
+         assert "تم جلب أحدث البيانات" not in text
++
++
++# ---------------- تاريخ مش مقروء: يتقال إنه مش مقروء، مش «None يوم» ----------------
++def test_unreadable_session_date_is_reported_as_unreadable(caplog, monkeypatch):
++    import logging as _logging
++
++    import update_data as ud
++
++    sent = []
++    monkeypatch.setattr(ud, "_send_alert", lambda *a, **k: sent.append((a, k)))
++    monkeypatch.setattr(
++        ud, "_check_and_send_telegram_alerts_blocking", lambda *a, **k: None
++    )
++
++    class _Adapter:
++        def get_latest_session_date(self):
++            return "غير معروف"
++
++        def detect_data_gaps(self):
++            return []
++
++    with caplog.at_level(_logging.DEBUG):
++        ud._process_update_result_blocking(False, _Adapter())
++
++    text = "\n".join(r.getMessage() for r in caplog.records)
++    assert "تعذر قراءة تاريخ آخر جلسة" in text
++    assert "None" not in text  # مفيش عدد أيام متحسب من تاريخ مش موجود
++    assert "يوم)" not in text  # ومفيش «تحديث متأخر (N يوم)»
++    assert "غير معروف" in text  # القيمة الخام اتسجلت مرة واحدة
++    # ومفيش تنبيه «بيانات قديمة»: ده عطل قراءة مش سوق قديم
++    assert [k for _, k in sent if k.get("kind") == "stale_data"] == []
+diff --git a/treasury_core/calculations.py b/treasury_core/calculations.py
+index 9ddf739..b32d799 100644
+--- a/treasury_core/calculations.py
++++ b/treasury_core/calculations.py
+@@ -115,6 +115,9 @@ def calculate_primary_yield(
+         error_msg = "خطأ في الحساب: قسمة على صفر"
+         logger.error(error_msg)
+         raise ValueError(error_msg) from None
++    except ValueError:
++        # رسالة التحقق الحقيقية توصل للمستخدم زي ما هي، مش «خطأ غير متوقع»
++        raise
+     except Exception as e:
+         error_msg = f"خطأ غير متوقع في حساب العائد الأساسي: {str(e)}"
+         logger.error(error_msg, exc_info=True)
+@@ -207,6 +210,9 @@ def analyze_secondary_sale(
+         error_msg = "خطأ في الحساب: قسمة على صفر"
+         logger.error(error_msg)
+         raise ValueError(error_msg) from None
++    except ValueError:
++        # رسالة التحقق الحقيقية توصل للمستخدم زي ما هي، مش «خطأ غير متوقع»
++        raise
+     except Exception as e:
+         error_msg = f"خطأ غير متوقع في تحليل البيع الثانوي: {str(e)}"
+         logger.error(error_msg, exc_info=True)
+diff --git a/treasury_core/models.py b/treasury_core/models.py
+index 1385c37..d392738 100644
+--- a/treasury_core/models.py
++++ b/treasury_core/models.py
+@@ -3,7 +3,14 @@ Data models for the Treasury Bills Calculator application.
+ نماذج البيانات لتطبيق حاسبة أذون الخزانة.
+ """
+ 
+-from pydantic import BaseModel, Field, NonNegativeFloat, PositiveFloat, field_validator
++from pydantic import (
++    BaseModel,
++    ConfigDict,
++    Field,
++    NonNegativeFloat,
++    PositiveFloat,
++    field_validator,
++)
+ 
+ 
+ class PrimaryYieldInput(BaseModel):
+@@ -13,6 +20,9 @@ class PrimaryYieldInput(BaseModel):
+     Pydantic will automatically validate these conditions.
+     """
+ 
++    # inf وnan مرفوضين عند التحقق: قبل كده كانوا بيعدوا ويكسروا الحساب
++    model_config = ConfigDict(allow_inf_nan=False)
++
+     face_value: PositiveFloat  # Must be a positive decimal number
+     yield_rate: PositiveFloat
+     tenor: int = Field(gt=0)  # Must be an integer greater than zero
+@@ -39,6 +49,8 @@ class SecondarySaleInput(BaseModel):
+     نموذج يمثل المدخلات اللازمة لحاسبة البيع الثانوي.
+     """
+ 
++    model_config = ConfigDict(allow_inf_nan=False)
++
+     face_value: PositiveFloat
+     original_yield: PositiveFloat
+     original_tenor: int = Field(gt=0)
+diff --git a/ui/help_page.py b/ui/help_page.py
+index 1667150..d91cd81 100644
+--- a/ui/help_page.py
++++ b/ui/help_page.py
+@@ -66,10 +66,10 @@ def render_help_page():
+         st.markdown(
+             dedent("""
+             <ul>
+-                <li><a href="https://mof.gov.eg/ar/archive/treasuryBills/general/%D8%A3%D8%B0%D9%88%D9%86%20%D8%A7%D9%84%D8%AE%D8%B2%D8%A7%D9%86%D8%A9" target="_blank">أسعار أذون الخزانة (وزارة المالية)</a></li>
+-                <li><a href="https://www.cbe.org.eg/ar/monetary-policy" target="_blank">السياسة النقدية للبنك المركزي</a></li>
+-                <li><a href="https://www.cbe.org.eg/ar/monetary-policy/mpc-meetings-schedule" target="_blank">لجنة السياسة النقدية</a></li>
+-                <li><a href="https://github.com/Al-QaTari/Bills-Calc" target="_blank">صفحة المشروع على GitHub</a></li>
++                <li><a href="https://mof.gov.eg/ar/archive/treasuryBills/general/%D8%A3%D8%B0%D9%88%D9%86%20%D8%A7%D9%84%D8%AE%D8%B2%D8%A7%D9%86%D8%A9" target="_blank" rel="noopener noreferrer">أسعار أذون الخزانة (وزارة المالية)</a></li>
++                <li><a href="https://www.cbe.org.eg/ar/monetary-policy" target="_blank" rel="noopener noreferrer">السياسة النقدية للبنك المركزي</a></li>
++                <li><a href="https://www.cbe.org.eg/ar/monetary-policy/mpc-meetings-schedule" target="_blank" rel="noopener noreferrer">لجنة السياسة النقدية</a></li>
++                <li><a href="https://github.com/Al-QaTari/Bills-Calc" target="_blank" rel="noopener noreferrer">صفحة المشروع على GitHub</a></li>
+             </ul>
+                 """),
+             unsafe_allow_html=True,
+diff --git a/ui/historical_data_view.py b/ui/historical_data_view.py
+index a8ed87c..dce1fcd 100644
+--- a/ui/historical_data_view.py
++++ b/ui/historical_data_view.py
+@@ -1,4 +1,5 @@
+ # ui/historical_data_view.py
++import html
+ import math
+ from datetime import timedelta
+ 
+@@ -71,6 +72,9 @@ def render_historical_data_view():
+                 options=all_tenors,
+                 default=all_tenors,
+                 format_func=lambda x: counted(x, "day"),
++                # Streamlit بيحط "Choose an option" بالإنجليزي لو الحقل فاضي،
++                # والواجهة عربية بالكامل.
++                placeholder=prepare_arabic_text("اختر الآجال"),
+             )
+ 
+             date_filter_type = st.radio(
+@@ -236,30 +240,34 @@ def _plain_layout(fig, title: str | None = None):
+     return fig
+ 
+ 
+-def _my_open_bills():
+-    """أذونك المفتوحة، بس لو الدفتر مفتوح بكلمة المرور. غير كده بيرجع None."""
++def _ledger_open_bills():
++    """قراءة واحدة لكل رسم: (أذونك المفتوحة أو None لو مش داخل، وفيه أذون مفتوحة أصلًا؟).
++
++    قبل كده الرسم كان بيقرا الدفتر كله مرتين في الرسمة الواحدة، ومرة منهم لزائر
++    مش داخل بكلمة المرور: قراءة كاملة بكل المبالغ عشان سؤال «فيه أذون مفتوحة؟» بس.
++    دلوقتي الزائر بياخد القراءة الضيقة (list_strip_rows) اللي مفيهاش أي مبلغ.
++    """
+     try:
+         import ledger_auth
+ 
+-        if not ledger_auth.is_authenticated():
+-            return None
+-        # الترقيم على كل الأذون (زي صفحة المحفظة)، وبعدين نفلتر المفتوح بس
+-        numbered = ledger.number_rows(ledger.LedgerStore().list_all())
+-        return [r for r in numbered if ledger.is_open(r)]
+-    except Exception:  # noqa: BLE001  (القاعدة مش متاحة: نكمل من غير أذونك)
+-        return None
++        if ledger_auth.is_authenticated():
++            numbered = ledger.number_rows(ledger.LedgerStore().list_all())
++            bills = [r for r in numbered if ledger.is_open(r)]
++            return bills, bool(bills)
++        rows = ledger.LedgerStore().list_strip_rows()
++        return None, any(ledger.is_open(r) for r in rows)
++    except Exception:  # noqa: BLE001  (القاعدة مش متاحة: نكمل من غير المحفظة)
++        return None, False
+ 
+ 
+-def _ledger_has_open_bills() -> bool:
+-    """هل في المحفظة أذون مفتوحة؟ العدد بس، من غير كلمة المرور.
++def _my_open_bills():
++    """أذونك المفتوحة، بس لو الدفتر مفتوح بكلمة المرور. غير كده بيرجع None."""
++    return _ledger_open_bills()[0]
+ 
+-    جملة «إذا دخلت إلى محفظتي...» تظهر بس لو فعلًا فيه أذون تظهر على الرسم.
+-    لو القاعدة مش متاحة، منعرضهاش.
+-    """
+-    try:
+-        return any(ledger.is_open(r) for r in ledger.LedgerStore().list_all())
+-    except Exception:  # noqa: BLE001  (القاعدة مش متاحة: منعرضش الجملة)
+-        return False
++
++def _ledger_has_open_bills() -> bool:
++    """هل في المحفظة أذون مفتوحة؟ العدد بس، من غير كلمة المرور."""
++    return _ledger_open_bills()[1]
+ 
+ 
+ def _latest_bar_figure(latest: pd.DataFrame, bills) -> go.Figure:
+@@ -316,14 +324,15 @@ def _latest_bar_figure(latest: pd.DataFrame, bills) -> go.Figure:
+ def _stats_table_html(table: pd.DataFrame) -> str:
+     """جدول الإحصاءات كـ HTML بدل dataframe: بيوصل عرضه كله على الموبايل."""
+     float_cols = {c for c in table.columns if pd.api.types.is_float_dtype(table[c])}
+-    head = "".join(f"<th scope='col'>{c}</th>" for c in table.columns)
++    # أي نص بيتحط في HTML بيتعمله escape هنا عند نقطة الحقن
++    head = "".join(f"<th scope='col'>{html.escape(str(c))}</th>" for c in table.columns)
+     rows = []
+     for _, row in table.iterrows():
+         cells = []
+         for c in table.columns:
+             text = f"{float(row[c]):,.2f}%" if c in float_cols else str(row[c])
+             cls = " class='stats-last'" if c == _LAST_COL else ""
+-            cells.append(f"<td{cls}>{text}</td>")
++            cells.append(f"<td{cls}>{html.escape(text)}</td>")
+         rows.append("<tr>" + "".join(cells) + "</tr>")
+     return (
+         "<div class='stats-grid-wrap'><table class='stats-grid' dir='rtl'>"
+@@ -349,13 +358,13 @@ def render_market_insights(df: pd.DataFrame, filtered_df: pd.DataFrame) -> None:
+             "الصغيرة بين الآجال."
+         )
+         if not latest.empty:
+-            bills = _my_open_bills()
++            bills, has_open_bills = _ledger_open_bills()
+             fig = _latest_bar_figure(latest, bills)
+             if bills:
+                 st.caption(
+                     "الماسة الذهبية تمثل عائد أذونك المفتوحة، وتُقارن بالأعمدة 💎"
+                 )
+-            elif bills is None and _ledger_has_open_bills():
++            elif bills is None and has_open_bills:
+                 st.caption("إذا دخلت إلى «محفظتي» بكلمة المرور، ستظهر أذونك على الرسم.")
+             # نفس إطار الكروت زي رسم تطور العائد (من غير تغيير في مقاس الرسم)
+             with st.container(key="market_bar_card"):
+diff --git a/ui/home_page.py b/ui/home_page.py
+index ac27901..59cf9ca 100644
+--- a/ui/home_page.py
++++ b/ui/home_page.py
+@@ -9,6 +9,7 @@ This module contains the home page functionality including:
+ - Auction results display
+ """
+ 
++import html
+ import logging
+ import os
+ import time
+@@ -28,7 +29,13 @@ import update_runner
+ from db_manager import get_db_manager
+ from dependency_container import container
+ from state_manager import StateManager
+-from tenors import active_tenors, auction_day_groups, group_label, months_label
++from tenors import (
++    active_tenors,
++    auction_day_groups,
++    group_label,
++    months_label,
++    tenor_color,
++)
+ from treasury_core.ports import HistoricalDataStore
+ from ui import strips, tenor_trend
+ from utils import (
+@@ -143,6 +150,14 @@ def _update_result_message(state: dict) -> tuple:
+                 f"تم التحديث {kind_label}: لا يوجد عطاء جديد على موقع البنك المركزي، "
+                 "وآخر عطاء في قاعدة البيانات هو الأحدث.",
+             )
++        if result == "layout_changed":
++            # التشغيلة نفسها نجحت (مش فشل حفظ) لكن الصفحة مش مقروءة: نقولها صريحة
++            # بدل «تم التحديث بنجاح» اللي كان بيوهم إن في بيانات اتقرت.
++            return (
++                "warning",
++                f"تم التحديث {kind_label} لكن لم تُقرأ النتائج: شكل صفحة نتائج البنك "
++                "المركزي تغيّر. أُرسل تنبيه، والبيانات المحفوظة لم تتغيّر.",
++            )
+         # التشغيل نجح من غير سطر BC_RESULT (خرج مقطوع أو نسخة قديمة من السكريبت): منأكدش حاجة.
+         return ("success", f"تم التحديث {kind_label} بنجاح.")
+     if status == "timeout":
+@@ -392,6 +407,20 @@ def get_next_auction_date(today: datetime) -> tuple:
+     )
+ 
+ 
++def _auction_header_html(day_title: str, session_date_str: str, pills_html: str) -> str:
++    """رأس يوم العطاء كـHTML.
++
++    أي نص جاي من القاعدة (تاريخ الجلسة) بيتعمله escape عند نقطة الحقن، مش عند
++    القراءة: صف واحد فيه وسوم مكتوبة ماينفعش يتحول لسكربت في الصفحة.
++    """
++    return f"""
++        <div class="auction-title-container">
++            <div class="auction-day-heading auction-day-heading--framed"><span class="auction-day-emoji" aria-hidden="true"><svg viewBox="0 0 24 24" width="1em" height="1em"><rect x="2.5" y="4" width="19" height="17.5" rx="3.5" fill="#ffffff" stroke="#cbd5e1"></rect><path d="M2.5 10V7.5A3.5 3.5 0 0 1 6 4h12a3.5 3.5 0 0 1 3.5 3.5V10z" fill="#ef4444"></path><rect x="7" y="2" width="2.4" height="4.8" rx="1.2" fill="#1e3a8a"></rect><rect x="14.6" y="2" width="2.4" height="4.8" rx="1.2" fill="#1e3a8a"></rect><g fill="#2563eb"><rect x="6.2" y="12.4" width="3" height="2.6" rx=".8"></rect><rect x="10.5" y="12.4" width="3" height="2.6" rx=".8"></rect><rect x="14.8" y="12.4" width="3" height="2.6" rx=".8"></rect><rect x="6.2" y="16.6" width="3" height="2.6" rx=".8"></rect><rect x="10.5" y="16.6" width="3" height="2.6" rx=".8"></rect></g><rect x="14.8" y="16.6" width="3" height="2.6" rx=".8" fill="#f59e0b"></rect></svg></span> <span class="auction-day-text">{html.escape(str(day_title))}</span><span class="auction-day-text auction-day-date">{html.escape(str(session_date_str))}</span></div>
++            <div class="auction-tenor-pills">{pills_html}</div>
++        </div>
++    """
++
++
+ def display_auction_results(
+     title: str,
+     info: str,
+@@ -418,45 +447,42 @@ def display_auction_results(
+             session_date_str = str(filtered_df[C.SESSION_DATE_COLUMN_NAME].iloc[0])
+ 
+     # رأس يوم العطاء: اسم اليوم والتاريخ، وتحته بادج لكل أجل بلون بطاقته
++    # النقطة بتاخد لون الأجل من نفس مصدر ألوان البطاقة والرسم (tenors.py)،
++    # فمفيش نقطة بيضاء جوه إطار وردي.
+     tenor_style_map = {
+-        91: ("yellow", "🟡"),
+-        182: ("blue", "🔵"),
+-        273: ("purple", "🟣"),
+-        364: ("white", "⚪️"),
++        91: ("yellow", tenor_color(91)),
++        182: ("blue", tenor_color(182)),
++        273: ("purple", tenor_color(273)),
++        364: ("white", tenor_color(364)),
+     }
+     tenor_pill_map = {
+-        91: ("auction-tenor-pill--yellow", "🟡"),
+-        182: ("auction-tenor-pill--blue", "🔵"),
+-        273: ("auction-tenor-pill--purple", "🟣"),
+-        364: ("auction-tenor-pill--white", "⚪️"),
++        91: ("auction-tenor-pill--yellow", tenor_color(91)),
++        182: ("auction-tenor-pill--blue", tenor_color(182)),
++        273: ("auction-tenor-pill--purple", tenor_color(273)),
++        364: ("auction-tenor-pill--white", tenor_color(364)),
+     }
+     day_title = prepare_arabic_text(title)
+     # البادجات بنفس ترتيب الكروت، فكل بادج بيقعد فوق كارته في نفس الشبكة
+     pills_html = "".join(
+         "<span class='auction-tenor-pill {}'>"
+-        "<span class='auction-tenor-pill-dot'>{}</span> {} · {}</span>".format(
+-            tenor_pill_map.get(t, ("auction-tenor-pill--white", "⚪️"))[0],
+-            tenor_pill_map.get(t, ("auction-tenor-pill--white", "⚪️"))[1],
++        "<span class='auction-tenor-pill-dot'><i class='tenor-dot' style='background:{}'></i></span> {} · {}</span>".format(
++            tenor_pill_map.get(t, ("auction-tenor-pill--white", tenor_color(364)))[0],
++            tenor_pill_map.get(t, ("auction-tenor-pill--white", tenor_color(364)))[1],
+             months_label(t),
+             counted(t, "day"),
+         )
+         for t in expected_tenors
+     )
+     st.markdown(
+-        f"""
+-        <div class="auction-title-container">
+-            <div class="auction-day-heading auction-day-heading--framed"><span class="auction-day-emoji" aria-hidden="true"><svg viewBox="0 0 24 24" width="1em" height="1em"><rect x="2.5" y="4" width="19" height="17.5" rx="3.5" fill="#ffffff" stroke="#cbd5e1"></rect><path d="M2.5 10V7.5A3.5 3.5 0 0 1 6 4h12a3.5 3.5 0 0 1 3.5 3.5V10z" fill="#ef4444"></path><rect x="7" y="2" width="2.4" height="4.8" rx="1.2" fill="#1e3a8a"></rect><rect x="14.6" y="2" width="2.4" height="4.8" rx="1.2" fill="#1e3a8a"></rect><g fill="#2563eb"><rect x="6.2" y="12.4" width="3" height="2.6" rx=".8"></rect><rect x="10.5" y="12.4" width="3" height="2.6" rx=".8"></rect><rect x="14.8" y="12.4" width="3" height="2.6" rx=".8"></rect><rect x="6.2" y="16.6" width="3" height="2.6" rx=".8"></rect><rect x="10.5" y="16.6" width="3" height="2.6" rx=".8"></rect></g><rect x="14.8" y="16.6" width="3" height="2.6" rx=".8" fill="#f59e0b"></rect></svg></span> <span class="auction-day-text">{day_title}</span><span class="auction-day-text auction-day-date">{session_date_str}</span></div>
+-            <div class="auction-tenor-pills">{pills_html}</div>
+-        </div>
+-        """,
++        _auction_header_html(day_title, session_date_str, pills_html),
+         unsafe_allow_html=True,
+     )
+     # A default map for any other tenors that might be added
+     default_color_map = {
+-        0: ("default", "🟢"),
+-        1: ("blue", "🔵"),
+-        2: ("green", "🟡"),
+-        3: ("purple", "🟣"),
++        0: ("default", tenor_color(0)),
++        1: ("blue", tenor_color(1)),
++        2: ("green", tenor_color(2)),
++        3: ("purple", tenor_color(3)),
+     }
+ 
+     changes = tenor_trend.change_vs_previous(filtered_df, hist_df)
+@@ -484,7 +510,8 @@ def display_auction_results(
+ 
+         tenor_cards_html += (
+             f"<div class='tenor-card tenor-card--{color_name}'>"
+-            f"<div class='tenor-card-icon'>{icon}</div>"
++            f"<div class='tenor-card-icon'><i class='tenor-dot tenor-dot--lg' "
++            f"style='background:{icon}'></i></div>"
+             f"<div class='tenor-card-label'>{label}</div>"
+             f"<div class='tenor-card-value'>{value}</div>"
+             f"{tenor_trend.change_line_html(changes.get(tenor))}"
+diff --git a/ui/portfolio.py b/ui/portfolio.py
+index 8ec53b7..6e20b14 100644
+--- a/ui/portfolio.py
++++ b/ui/portfolio.py
+@@ -270,7 +270,20 @@ def render_sale_to_ledger(inputs, result) -> None:
+             f"سيُسجَّل سعر البيع {format_currency(result.sale_price)} وصافي بعد الضريبة "
+             f"{format_currency(result.net_profit)} كتقدير حتى تؤكده من كشف الحساب."
+         )
+-        if st.button("سجّل البيع 💾", key="ledger_sale_confirm", type="primary"):
++        # أرقام البيع اتحسبت في حاسبة البيع الثانوي، والكتابة بتحصل على الإذن المختار:
++        # لازم نتأكد إنهم نفس الإذن قبل أي حفظ.
++        mismatch = ledger.sale_matches_bill(inputs, by_id[sel])
++        if mismatch:
++            st.warning(mismatch)
++        if st.button(
++            "سجّل البيع 💾",
++            key="ledger_sale_confirm",
++            type="primary",
++            disabled=bool(mismatch),
++        ):
++            if mismatch:  # حماية تانية: حتى لو الزرار اتفعّل، مفيش كتابة
++                notify("error", mismatch)
++                return
+             try:
+                 store.update_row(
+                     sel,
+diff --git a/ui/primary_yield_calculator.py b/ui/primary_yield_calculator.py
+index 4527d75..466bc12 100644
+--- a/ui/primary_yield_calculator.py
++++ b/ui/primary_yield_calculator.py
+@@ -12,9 +12,12 @@ from treasury_core.calculations import calculate_primary_yield
+ from treasury_core.models import PrimaryYieldResult
+ from ui.portfolio import remember_calculation, render_save_to_ledger
+ from utils import (
++    clear_notice,
+     counted,
+     format_currency,
++    format_face_value,
+     notify,
++    parse_face_value,
+     prepare_arabic_text,
+     validate_face_value,
+ )
+@@ -24,6 +27,70 @@ primary_results_repo = Repository[PrimaryYieldResult]("primary_yield")
+ logger = logging.getLogger(__name__)
+ 
+ 
++# مفتاح حقل القيمة الاسمية في session_state (الحقل نصّي، والقيمة اللي جواه
++# بتتخزن زي ما هي منسّقة بفواصل الآلاف).
++FACE_VALUE_KEY = "face_value_text"
++FACE_VALUE_DEC_KEY = "face_value_dec"
++FACE_VALUE_INC_KEY = "face_value_inc"
++FACE_VALUE_ROW_KEY = "face_value_row"
++
++
++def step_face_value(direction: float) -> None:
++    """زرار ±: بيحرّك القيمة الاسمية خطوة 25,000 جوه الحدود المسموحة."""
++    current = parse_face_value(st.session_state.get(FACE_VALUE_KEY))
++    if current is None:
++        current = float(C.MIN_T_BILL_AMOUNT)
++    stepped = current + direction * float(C.T_BILL_AMOUNT_STEP)
++    stepped = min(max(stepped, float(C.MIN_T_BILL_AMOUNT)), float(C.MAX_T_BILL_AMOUNT))
++    st.session_state[FACE_VALUE_KEY] = format_face_value(stepped)
++
++
++def render_face_value_input() -> float:
++    """حقل القيمة الاسمية: نص بيقبل "25,000" زي ما هو، وزرارين ± بخطوة 25,000.
++
++    الحقل نصّي مش حقل أرقام: حقل الأرقام بيعرض 250000 من غير فواصل آلاف، فمش
++    بيبان لو المستخدم زوّد صفر أو نقصه. هنا بنعيد تنسيق القيمة بفواصل الآلاف
++    بعد كل إدخال صحيح، فشكل الرقم نفسه بيأكد مقداره. بيرجّع NaN لو النص مش
++    رقم مفهوم، عشان validate_face_value يقول "غير صحيحة" بدل رسالة الحد الأدنى.
++    """
++    if FACE_VALUE_KEY not in st.session_state:
++        st.session_state[FACE_VALUE_KEY] = format_face_value(C.MIN_T_BILL_AMOUNT)
++    else:
++        # إعادة التنسيق لازم تكون قبل رسم الحقل: Streamlit بيرفض تعديل مفتاح
++        # ويدجت بعد رسمه في نفس التشغيل.
++        _parsed = parse_face_value(st.session_state.get(FACE_VALUE_KEY))
++        if _parsed is not None and validate_face_value(_parsed) is None:
++            _canonical = format_face_value(_parsed)
++            if st.session_state[FACE_VALUE_KEY] != _canonical:
++                st.session_state[FACE_VALUE_KEY] = _canonical
++    # صف أفقي واحد: "−" يمين و"+" شمال زي حقل الأرقام القديم. الحاوية بـ key
++    # عشان CSS يخليها صف واحد على الموبايل كمان: أعمدة Streamlit بتتكدس عمودي
++    # على الشاشات الضيقة، وكانت بتخلي الزرارين فوق وتحت الحقل.
++    with st.container(key=FACE_VALUE_ROW_KEY):
++        st.button(
++            "\u2212",
++            key=FACE_VALUE_DEC_KEY,
++            on_click=step_face_value,
++            args=(-1,),
++            width="stretch",
++        )
++        raw_text = st.text_input(
++            label="القيمة الاسمية",
++            label_visibility="collapsed",
++            key=FACE_VALUE_KEY,
++            placeholder=format_face_value(C.MIN_T_BILL_AMOUNT),
++        )
++        st.button(
++            "+",
++            key=FACE_VALUE_INC_KEY,
++            on_click=step_face_value,
++            args=(1,),
++            width="stretch",
++        )
++    parsed = parse_face_value(raw_text)
++    return float("nan") if parsed is None else parsed
++
++
+ def render_primary_yield_calculator():
+     """عرض حاسبة العائد الأساسية"""
+     # جدول كل الجلسات: منه بتتحدد الآجال المتاحة والأيام الفعلية لكل أجل
+@@ -36,15 +103,7 @@ def render_primary_yield_calculator():
+                 """<div class='input-label'>القيمة الاسمية (جنيه)</div>""",
+                 unsafe_allow_html=True,
+             )
+-            face_value = st.number_input(
+-                label="القيمة الاسمية",
+-                label_visibility="collapsed",
+-                min_value=0.0,
+-                max_value=10000000.0,
+-                value=25000.0,
+-                step=C.T_BILL_AMOUNT_STEP,
+-                format="%.0f",
+-            )
++            face_value = render_face_value_input()
+         with col2:
+             st.markdown(
+                 """<div class='input-label'>معدل العائد (%)</div>""",
+@@ -135,6 +194,9 @@ def render_primary_yield_calculator():
+         face_value_error = validate_face_value(face_value)
+         if face_value_error:
+             notify("error", prepare_arabic_text(face_value_error))
++        else:
++            # القيمة بقت سليمة: كارت الخطأ القديم بيتقفل، ما يفضلش جنب نتيجة صحيحة
++            clear_notice("error")
+ 
+         # زر الحساب وسط الشاشة
+         calculate_button = st.button(
+@@ -187,7 +249,10 @@ def render_primary_yield_calculator():
+             **(primary_results_repo.get("inputs") or {}),
+         )
+ 
+-    if primary_results_repo.exists("latest"):
++    # زرار الحفظ في المحفظة بيظهر بس لما المدخلات الحالية سليمة: النتيجة
++    # المعروضة ممكن تكون لمدخلات قديمة، والزرار بيسجّل بيه إذن بقيمة مش اللي
++    # قدامه على الشاشة.
++    if not face_value_error and primary_results_repo.exists("latest"):
+         render_save_to_ledger()
+ 
+ 
+diff --git a/update_data.py b/update_data.py
+index 1dc0337..59267c2 100644
+--- a/update_data.py
++++ b/update_data.py
+@@ -20,7 +20,9 @@ from typing import Any, Dict, List, Optional
+ import requests
+ from sqlalchemy import text
+ 
++from scrape_guards import PartialScrapeError
+ from timeutil import cairo_now
++from ui.strips import last_passed_auction_day
+ 
+ # ---------------------------
+ # إعداد مسار المشروع بأمان
+@@ -355,6 +357,73 @@ def _alarm_mark_day(engine, key: str, day: str) -> None:
+         logger.warning(f"تعذر حفظ علامة التنبيه ({type(e).__name__})")
+ 
+ 
++def claim_alert_key(key: str) -> bool:
++    """مطالبة واحدة لكل مفتاح: True لو احنا اللي سجلناه، False لو حد سبقنا.
++
++    INSERT ... ON CONFLICT DO NOTHING على مفتاح أساسي: لو تشغيلتين اشتغلوا في نفس
++    اللحظة (كرون جيت هب والجدولة الخارجية)، واحد بس بيرجع صف والباقي بيطلع فاضي.
++    """
++    engine = _ALARM_ENGINE
++    if engine is None:
++        return True  # من غير قاعدة مفيش مطالبة ممكنة
++    try:
++        with engine.begin() as conn:
++            result = conn.execute(
++                text(
++                    "INSERT INTO sent_alerts (alert_hash, sent_at) VALUES (:h, :t) "
++                    "ON CONFLICT (alert_hash) DO NOTHING"
++                ),
++                {"h": "claim|" + key, "t": cairo_now().isoformat()},
++            )
++            return bool(result.rowcount)
++    except Exception as e:  # noqa: BLE001
++        # fail-open: تنبيه مرة زيادة أهون من تنبيه ضايع
++        logger.warning(f"تعذر المطالبة بمفتاح التنبيه ({type(e).__name__})")
++        return True
++
++
++def _stored_session_dates(stored_sessions) -> List[date]:
++    """تواريخ الجلسات المخزنة كـ date. اللي مش مقروء بيتجاهل (مش بيرمي)."""
++    dates = []
++    for value in stored_sessions or []:
++        try:
++            dates.append(datetime.strptime(str(value).strip(), "%d/%m/%Y").date())
++        except Exception:  # noqa: BLE001
++            continue
++    return dates
++
++
++def missed_auction_deadline_passed(now=None) -> bool:
++    """هل عدّينا 06:00 القاهرة من يوم العطاء اللي فات؟
++
++    الموعد بيتحسب من الساعة في الكود، مش من خانة cron: جدول جيت هب بيتأخر أو
++    بيسقط، فأي تشغيلة بعد الموعد بتاخد الفحص، واللي يشتغل الأول بياخد التنبيه.
++    """
++    now = now or cairo_now()
++    auction_day = last_passed_auction_day(now.date())
++    deadline = datetime.combine(
++        auction_day + timedelta(days=1), time(6, 0), tzinfo=now.tzinfo
++    )
++    return now >= deadline
++
++
++def missed_auction_alert(stored_sessions, now=None) -> Optional[str]:
++    """تاريخ العطاء الفايت من غير نتيجة، أو None لو مفيش تنبيه.
++
++    نفس قاعدة الشريط في ui/strips.py: التنبيه لما أحدث جلسة مخزنة أقدم من آخر
++    يوم عطاء عدّى، مش لما التاريخين متطابقين. المفتاح لكل يوم عطاء (مش لكل يوم)
++    فموقع واقف أسبوع بيبعت رسالة لكل عطاء فايت، مش رسالة كل يوم.
++    """
++    now = now or cairo_now()
++    if not missed_auction_deadline_passed(now):
++        return None
++    auction_day = last_passed_auction_day(now.date())
++    stored = _stored_session_dates(stored_sessions)
++    if stored and max(stored) >= auction_day:
++        return None
++    return auction_day.strftime("%d/%m/%Y")
++
++
+ def _telegram_alarm(kind: str, text: str, severity: str = "critical") -> bool:
+     """تنبيه عطل على تليجرام: مرة في اليوم لكل kind، ومبيرميش استثناء أبدًا."""
+     try:
+@@ -779,23 +848,84 @@ LAST_RESULT = "failed"
+ ALERT_SUMMARY = "لم يتم فحص التنبيهات"
+ 
+ 
++def _post_alarm_text(text: str) -> bool:
++    """إرسال نص تنبيه واحد. مبيرميش استثناء ومابيطبعش أي سر."""
++    token = os.environ.get("TELEGRAM_BOT_TOKEN")
++    chat_id = os.environ.get("TELEGRAM_CHAT_ID")
++    if not token or not chat_id:
++        return False
++    try:
++        return bool(_telegram_post(token, chat_id, f"⚠️ {escape(text)}"))
++    except Exception as e:  # noqa: BLE001
++        logger.warning(f"تعذر إرسال التنبيه ({type(e).__name__})")
++        return False
++
++
++def _handle_layout_changed(reason: str) -> None:
++    """شكل صفحة النتائج اتغير: تنبيه واحد في اليوم، والتشغيلة تفضل خضرا.
++
++    حمرا كانت هتضرب dead-man switch كفشل وتضاعف الضوضاء لنفس العطل الواحد.
++    """
++    logger.error(f"شكل صفحة النتائج اتغير: {reason}")
++    key = f"layout_changed:{cairo_now().date().isoformat()}"
++    if not claim_alert_key(key):
++        return
++    _post_alarm_text(
++        "صفحة نتائج البنك المركزي فيها محتوى مكان النتائج لكن مش مقروء. "
++        f"السبب: {reason}"
++    )
++
++
++def _check_missed_auction(db_adapter) -> None:
++    """عطاء فات من غير نتيجة: تنبيه واحد لكل يوم عطاء، مش لكل يوم."""
++    try:
++        latest = db_adapter.get_latest_session_date()
++    except Exception as e:  # noqa: BLE001
++        logger.warning(f"تعذر قراءة آخر جلسة لفحص العطاء الفايت ({type(e).__name__})")
++        return
++    if not latest:
++        # قاعدة فاضية: مسار «لا توجد بيانات بعد» بيغطيها، ومفيش عطاء ناقص نسميه
++        return
++    auction_date = missed_auction_alert([latest])
++    if not auction_date:
++        return
++    if not claim_alert_key(f"missed_auction:{auction_date}"):
++        return
++    _post_alarm_text(
++        f"عطاء يوم {auction_date} فات من غير ما تتحفظ نتيجته. "
++        f"آخر جلسة محفوظة: {latest or 'مفيش'}."
++    )
++
++
+ def _process_update_result_blocking(updated: Optional[bool], db_adapter):
+     """
+     معالجة نتائج التحديث — دالة متزامنة لأنها تتصل بقاعدة البيانات وتستخدم requests.
+     عند الاستخدام داخل الكود async يجب استدعاؤها عبر asyncio.to_thread(...)
+     """
+     global LAST_RESULT
++    if isinstance(updated, dict):
++        state = str(updated.get("state") or "")
++        reason = str(updated.get("reason") or "")
++        if state == "LAYOUT_CHANGED":
++            LAST_RESULT = "layout_changed"
++            _handle_layout_changed(reason)
++            return
++        updated = False  # NOT_PUBLISHED: عادي، بنسكت ونستنى التشغيلة اللي بعدها
+     LAST_RESULT = {True: "new_data", False: "no_new_data"}.get(updated, "failed")
+     try:
+         if updated is False:
+             latest_date = db_adapter.get_latest_session_date()
+             gaps = db_adapter.detect_data_gaps()
++            _check_missed_auction(db_adapter)
+             if latest_date:
+                 try:
+                     last_date = datetime.strptime(latest_date, "%d/%m/%Y")
+                 except Exception:
++                    # القيمة الخام مرة واحدة، عشان اللي يقرا اللوج يعرف إيه اللي اتخزن
+                     logger.warning(
+-                        "تعذر تحويل latest_date إلى datetime — تجاهل الحسابات المتعلقة بالزمن."
++                        "تعذر قراءة تاريخ آخر جلسة (القيمة المخزنة: %r) — "
++                        "الحسابات المتعلقة بالزمن متجاهلة في التشغيلة دي.",
++                        latest_date,
+                     )
+                     last_date = None
+ 
+@@ -810,7 +940,11 @@ def _process_update_result_blocking(updated: Optional[bool], db_adapter):
+                         f" | فجوات: {len(gaps)} فجوة، {total_missing} يوم مفقود"
+                     )
+ 
+-                if days_since_update == 0:
++                if last_date is None:
++                    # تاريخ مش مقروء = عطل قراءة، مش سوق قديم: من غير عدد أيام
++                    # ومن غير تنبيه «بيانات قديمة» عشان التنبيه يفضل معناه واضح.
++                    status, log_level = "تعذر قراءة تاريخ آخر جلسة", logging.WARNING
++                elif days_since_update == 0:
+                     status, log_level = "محدث اليوم", logging.INFO
+                 elif days_since_update is not None and days_since_update <= 7:
+                     status, log_level = (
+@@ -833,10 +967,11 @@ def _process_update_result_blocking(updated: Optional[bool], db_adapter):
+                     f"ℹ️ البيانات {status}{gap_status} | أحدث تاريخ: {latest_date}",
+                 )
+ 
+-                if log_level >= logging.WARNING and cairo_now().weekday() in [
+-                    3,
+-                    6,
+-                ]:  # الخميس والأحد فقط
++                if (
++                    last_date is not None
++                    and log_level >= logging.WARNING
++                    and cairo_now().weekday() in [3, 6]  # الخميس والأحد فقط
++                ):
+                     _send_alert(
+                         f"تحديث متأخر: البيانات محدثة حتى {latest_date} (مر {days_since_update} يوم دون تحديث){gap_status}",
+                         severity=(
+@@ -981,6 +1116,9 @@ async def main(force_refresh: bool):
+ 
+         updated = None
+         save_success = False
++        # حالة صفحة النتائج لما مفيش حفظ أصلًا (مش منشورة / الشكل اتغير):
++        # dict بنمرره للمعالجة بدل ما يقع في فرع الفشل ويعمل تشغيلة حمرا.
++        page_state = None
+ 
+         # منطق الحفظ المحسن - يحفظ فقط في قاعدة بيانات واحدة أولاً للتحقق من التكرار
+         # جرب أولاً مع أول قاعدة بيانات متاحة
+@@ -990,7 +1128,23 @@ async def main(force_refresh: bool):
+                 scraper_adapter, primary_adapter, force_refresh
+             )
+ 
+-            if updated_result is True:
++            if isinstance(updated_result, dict):
++                page_state = updated_result
++                state = str(page_state.get("state") or "")
++                reason = str(page_state.get("reason") or "")
++                if state == "LAYOUT_CHANGED":
++                    # الشكل اتغير = عطل يستاهل تنبيه واحد، لكن مش فشل حفظ:
++                    # التشغيلة تفضل خضرا والتنبيه بيطلع من المعالجة تحت.
++                    logger.error(f"⚠️ شكل صفحة النتائج اتغير: {reason}")
++                else:
++                    logger.info(
++                        "ℹ️ صفحة النتائج مش منشورة النهاردة (مفيش نتائج جديدة) — "
++                        "التشغيلة ناجحة، مش محتاجة تنبيه."
++                    )
++                updated = False
++                save_success = True
++
++            elif updated_result is True:
+                 logger.info(
+                     f"✅ تم تحديث البيانات بنجاح في {type(primary_adapter).__name__}."
+                 )
+@@ -1037,6 +1191,10 @@ async def main(force_refresh: bool):
+                 )
+                 save_success = False
+ 
++        except PartialScrapeError:
++            # الحارس بتاع السحب الناقص بعت تنبيه partial_scrape خلاص، ومش عاوزين
++            # رسالة update_failed تانية لنفس العطل. بنطلعها عشان الفشل يفضل واضح.
++            raise
+         except Exception as e:
+             logger.error(
+                 f"❌ فشل الحفظ في {type(primary_adapter).__name__}: {e}", exc_info=True
+@@ -1055,9 +1213,18 @@ async def main(force_refresh: bool):
+             # إذا لم يتم التحديث فعليًا (البيانات مكررة)، نستخدم أي محول متاح للتحقق
+             logger.info("ℹ️ البيانات لم تتغير - لا حاجة للتحديث")
+             await asyncio.to_thread(
+-                _process_update_result_blocking, updated, adapters[0]
++                _process_update_result_blocking,
++                page_state if page_state is not None else updated,
++                adapters[0],
+             )
+ 
++    except PartialScrapeError as e:
++        # تنبيه partial_scrape اتبعت من الحارس نفسه. رسالة update_failed هنا كانت
++        # بتخلي العطل الواحد يوصل مرتين على تليجرام، فبنسكت عنها والتشغيلة تفضل حمرا.
++        count = _increment_failure_count()
++        logger.critical(f"❗ سحب ناقص: الكتابة اتلغت (فشل متتالي رقم {count}): {e}")
++        _consecutive_failures_alert(count)
++        raise
+     except asyncio.TimeoutError as e:
+         logger.error(f"⏰ {str(e)}")
+         count = _increment_failure_count()
+diff --git a/update_runner.py b/update_runner.py
+index 592656a..25bd2e0 100644
+--- a/update_runner.py
++++ b/update_runner.py
+@@ -47,7 +47,7 @@ _state: dict = {
+     "stderr": "",
+     "run_id": 0,
+     # نتيجة التشغيل للواجهة:
+-    #   new_data | no_new_data | failed  (التحديث الشامل، من سطر BC_RESULT)
++    #   new_data | no_new_data | layout_changed | failed  (التحديث الشامل، من سطر BC_RESULT)
+     #   db_newer | db_same | db_empty   (التحديث السريع، من قراءة القاعدة)
+     "result": None,
+     # تفاصيل التحديث السريع (أحدث جلسة، وقت آخر حفظ، هل فيه أحدث) — الشامل مبيستخدمهاش
+@@ -62,7 +62,12 @@ def parse_result(stdout: Optional[str]) -> Optional[str]:
+         line = line.strip()
+         if line.startswith("BC_RESULT:"):
+             found = line.split(":", 1)[1].strip()
+-    return found if found in ("new_data", "no_new_data", "failed") else None
++    # layout_changed: الصفحة اتغير شكلها (التشغيلة نجحت والتنبيه اتبعت) — لازم توصل للواجهة
++    return (
++        found
++        if found in ("new_data", "no_new_data", "layout_changed", "failed")
++        else None
++    )
+ 
+ 
+ def _tail(text: Optional[str]) -> str:
+diff --git a/utils.py b/utils.py
+index 896e97a..f28f09e 100644
+--- a/utils.py
++++ b/utils.py
+@@ -3,11 +3,11 @@ Utility functions for the Treasury Bills Calculator application.
+ وظائف مساعدة لتطبيق حاسبة أذون الخزانة.
+ """
+ 
++import hashlib
+ import html
+ import logging
+ import os
+ import time
+-import uuid
+ from typing import Optional
+ 
+ import pandas as pd
+@@ -154,12 +154,22 @@ def notify(level: str, text, *, seconds=None) -> None:
+         lines[0] = f"{icon} {lines[0]}"
+     body = "".join(f"<p>{html.escape(ln)}</p>" for ln in lines)
+     kind = level if level in ("success", "error", "warning") else "info"
++    # المعرّف ثابت لكل (مستوى + نص): إعادة رسم الصفحة بتعمل نفس الرسالة تاني،
++    # ولو المعرّف اتغيّر كل مرة الكارت بيتكرر على الشاشة (اتشاف 4 كروت مرة واحدة،
++    # اتنين منهم لمدخلات قديمة). بنفس المعرّف، السكربت بيعرض الكارت مرة واحدة بس.
++    notice_id = hashlib.md5(f"{kind}|{text}".encode()).hexdigest()[:16]
+     st.html(
+-        f'<div class="bc-toast-src" data-id="{uuid.uuid4().hex}" data-level="{kind}" '
++        f'<div class="bc-toast-src" data-id="{notice_id}" data-level="{kind}" '
+         f'data-ms="{int(seconds) * 1000}">{body}</div>'
+     )
+ 
+ 
++def clear_notice(level: str) -> None:
++    """اقفل كارت الرسائل الحالي لمستوى معيّن (بيتنادى لما الحالة اللي أنتجته تتحل)."""
++    kind = level if level in ("success", "error", "warning") else "info"
++    st.html(f'<div class="bc-toast-src" data-clear="{kind}"></div>')
++
++
+ LIGHT_THEME_ATTR = "data-app-theme"
+ 
+ # يقرأ لون خلفية Streamlit الفعلي (مش إعداد الجهاز) ويكتب data-app-theme على <html>.
+@@ -245,7 +255,6 @@ _TOAST_JS = """
+ (function () {
+   if (window.__bcToastMgr) { return; }
+   window.__bcToastMgr = true;
+-  var seen = {};
+   function root() {
+     var r = document.getElementById('bc-toast-root');
+     if (!r) {
+@@ -257,15 +266,31 @@ _TOAST_JS = """
+     }
+     return r;
+   }
++  function cards() {
++    return [].slice.call(root().querySelectorAll('.bc-toast'));
++  }
++  function closeCard(card) {
++    if (!card.parentNode) { return; }
++    card.classList.add('bc-out');
++    setTimeout(function () { if (card.parentNode) { card.parentNode.removeChild(card); } }, 220);
++  }
++  function closeLevel(lvl) {
++    cards().forEach(function (c) {
++      if (c.getAttribute('data-level') === lvl) { closeCard(c); }
++    });
++  }
+   function show(src) {
+-    var id = src.getAttribute('data-id');
+-    if (!id || seen[id]) { return; }
+-    seen[id] = 1;
++    if (src.__bcShown) { return; }
++    src.__bcShown = true;
+     var lvl = src.getAttribute('data-level') || 'info';
++    // كارت واحد لكل مستوى: الرسالة السابقة بتتقفل قبل ما الجديدة تظهر،
++    // فمش بيتجمع على الشاشة أربع كروت لمدخلات قديمة.
++    closeLevel(lvl);
+     var ms = parseInt(src.getAttribute('data-ms') || '0', 10);
+     var card = document.createElement('div');
+     var cls = {success: 'bc-success', error: 'bc-error', warning: 'bc-warning'};
+     card.className = 'bc-toast ' + (cls[lvl] || 'bc-info');
++    card.setAttribute('data-level', lvl);
+     card.setAttribute('role', lvl === 'error' ? 'alert' : 'status');
+     var body = document.createElement('div');
+     body.className = 'bc-toast-body';
+@@ -275,20 +300,23 @@ _TOAST_JS = """
+     x.className = 'bc-toast-x';
+     x.setAttribute('aria-label', 'إغلاق');
+     x.textContent = '\\u00D7';
+-    function close() {
+-      if (!card.parentNode) { return; }
+-      card.classList.add('bc-out');
+-      setTimeout(function () { if (card.parentNode) { card.parentNode.removeChild(card); } }, 220);
+-    }
+-    x.addEventListener('click', close);
++    x.addEventListener('click', function () { closeCard(card); });
+     card.appendChild(body);
+     card.appendChild(x);
+     root().appendChild(card);
+-    if (ms > 0) { setTimeout(close, ms); }
++    if (ms > 0) { setTimeout(function () { closeCard(card); }, ms); }
+   }
+   function scan() {
+     var list = document.querySelectorAll('.bc-toast-src');
+-    for (var i = 0; i < list.length; i++) { show(list[i]); }
++    for (var i = 0; i < list.length; i++) {
++      var el = list[i];
++      var lvl = el.getAttribute('data-clear');
++      if (lvl) {
++        if (!el.__bcDone) { el.__bcDone = true; closeLevel(lvl); }
++        continue;
++      }
++      show(el);
++    }
+   }
+   new MutationObserver(scan).observe(document.body, {childList: true, subtree: true});
+   scan();
+@@ -679,6 +707,45 @@ def format_currency(value: Optional[float], currency_symbol: str = "جنيه") -
+         return str(value)
+ 
+ 
++# =============================================================================
++# حقل القيمة الاسمية: قراءة النص وتنسيقه
++# الحقل نصّي مش حقل أرقام، لأن حقل الأرقام بيعرض 250000 من غير فواصل آلاف،
++# فصفر زايد أو ناقص مش بيبان في الحقل نفسه.
++# =============================================================================
++_ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
++_AMOUNT_NOISE = str.maketrans(
++    {",": None, "٬": None, "\u00a0": None, "_": None, " ": None}
++)
++
++
++def parse_face_value(raw) -> Optional[float]:
++    """حوّل نص القيمة الاسمية لرقم، أو None لو مش رقم مفهوم.
++
++    بيقبل "25,000" و"٢٥٬٠٠٠" و"25000" والمسافات، وكمان العلامة العشرية العربية.
++    """
++    if raw is None or isinstance(raw, bool):
++        return None
++    if isinstance(raw, (int, float)):
++        value = float(raw)
++    else:
++        text = str(raw).translate(_ARABIC_DIGITS).translate(_AMOUNT_NOISE)
++        text = text.replace("٫", ".").strip()
++        if not text:
++            return None
++        try:
++            value = float(text)
++        except ValueError:
++            return None
++    if value != value or value in (float("inf"), float("-inf")):
++        return None
++    return value
++
++
++def format_face_value(value) -> str:
++    """القيمة الاسمية بفواصل الآلاف: 25000 → "25,000"."""
++    return f"{int(round(float(value))):,}"
++
++
+ def validate_face_value(value) -> Optional[str]:
+     """Return an Arabic error message if value is not a valid T-bill amount.
+ 
+@@ -691,12 +758,15 @@ def validate_face_value(value) -> Optional[str]:
+         amount = Decimal(str(value))
+         step = Decimal(str(C.T_BILL_AMOUNT_STEP))
+         minimum = Decimal(str(C.MIN_T_BILL_AMOUNT))
++        maximum = Decimal(str(C.MAX_T_BILL_AMOUNT))
+     except (InvalidOperation, TypeError, ValueError):
+         return "القيمة الاسمية غير صحيحة."
+     if not amount.is_finite():
+         return "القيمة الاسمية غير صحيحة."
+     if amount < minimum:
+         return f"أقل قيمة اسمية هي {int(minimum):,} جنيه."
++    if amount > maximum:
++        return f"أعلى قيمة اسمية هي {isolate_ltr(f'{int(maximum):,}')} جنيه."
+     if amount % step != 0:
+         # الأرقام معزولة LTR: من غير العزل الأقواس بتتقفل في الناحية الغلط في العربي
+         examples = " أو ".join(isolate_ltr(f"{int(step) * k:,}") for k in (1, 2, 3))
