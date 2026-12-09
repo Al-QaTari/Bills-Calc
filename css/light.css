@@ -229,3 +229,30 @@ div[data-testid="stExpander"] summary, div[data-testid="stExpander"] summary p {
     background: rgba(239, 68, 68, 0.04) !important;
     border-color: rgba(185, 28, 28, 0.22) !important;
 }
+
+/* --- جدول قاعدة البيانات في اللوحة (الوضع الفاتح) --- */
+.admin-db-table-wrap {
+    background: rgba(37, 99, 235, 0.03);
+    border-top-color: rgba(37, 99, 235, 0.14);
+}
+.admin-db-table thead th {
+    background: #eef2ff;
+    border-bottom-color: rgba(37, 99, 235, 0.16);
+}
+.admin-db-table tbody td {
+    border-bottom-color: rgba(37, 99, 235, 0.10);
+    color: #1e293b;
+}
+.admin-db-table tbody tr:nth-child(even) td {
+    background: rgba(37, 99, 235, 0.05);
+}
+.admin-db-table tbody tr:hover td {
+    background: rgba(37, 99, 235, 0.10);
+}
+.admin-db-yield {
+    color: #0f172a;
+}
+
+.admin-db-table thead th + th {
+    border-inline-start-color: rgba(37, 99, 235, 0.14);
+}

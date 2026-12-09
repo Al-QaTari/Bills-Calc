@@ -806,13 +806,14 @@ div[data-testid="stVerticalBlock"] .card,div[data-testid="stHorizontalBlock"] .c
         0 14px 44px rgba(59, 130, 246, 0.14);
 }
 
-/* جدول قاعدة البيانات: الشريط والتذييل بياخدوا عرض الكارت كله */
+/* جدول قاعدة البيانات: الشريط والتذييل بياخدوا عرض الكارت كله، والجدول
+   ملزوق في الشريط من فوق زي ماكيت التصميم */
 .st-key-admin_db_card .admin-statbar {
-    margin: -16px -18px 12px;
+    margin: -16px -18px 0;
     border-radius: 16px 16px 0 0;
 }
 .st-key-admin_db_footer {
-    margin: 8px -18px -16px;
+    margin: 0 -18px -16px;
     padding: 12px 18px;
     border-top: 1px solid rgba(148, 163, 184, 0.14);
 }

@@ -1,4 +1,5 @@
 import hashlib
+import html
 import json
 import logging
 import os
@@ -14,8 +15,8 @@ from argon2.exceptions import InvalidHashError, VerifyMismatchError
 
 import update_runner
 from tenors import yield_change_alerts
-from timeutil import cairo_now
-from utils import counted, format_date, format_datetime, notify, style_table_text
+from timeutil import cairo_now, cairo_tz
+from utils import counted, format_date, format_datetime, format_time, notify
 
 # تهيئة logger
 logging.basicConfig(
@@ -281,24 +282,32 @@ class AuthSystem:
             return False
 
 
-DB_COLUMN_LABELS = {
-    "session_date": ("تاريخ الجلسة", "session_date"),
-    "tenor": ("الأجل (يوم)", "tenor"),
-    "yield": ("العائد %", "yield"),
-    "scrape_date": ("تاريخ السحب", "scrape_date"),
-}
+# أعمدة جدول قاعدة البيانات بترتيبها من اليمين لليسار: (المفتاح، العنوان، الاسم التقني).
+# عمود actual_days مقصود إنه مش هنا: توحيد الآجال بيضيفه للحسابات كنسخة من الأجل،
+# وعرضه في الجدول كان بيكرر نفس الرقم في عمود خامس.
+DB_TABLE_COLUMNS = (
+    ("session_date", "تاريخ الجلسة", "session_date"),
+    ("tenor", "الأجل (يوم)", "tenor"),
+    ("yield", "العائد %", "yield"),
+    ("scrape_date", "تاريخ السحب", "scrape_date"),
+)
 
-
-# ترتيب الأعمدة في الشبكة (من الشمال لليمين): تاريخ الجلسة يظهر على اليمين
-TABLE_DISPLAY_ORDER = ("scrape_date", "yield", "tenor", "session_date")
+TABLE_EMPTY_CELL = "—"
 
 
 def _panel_date(value) -> str:
-    """تاريخ العرض في الجدول: يوم/شهر/سنة، وأي نص مش تاريخ بيرجع زي ما هو."""
+    """تاريخ العرض يوم/شهر/سنة، وأي نص مش تاريخ بيرجع زي ما هو.
+
+    التنسيق صريح زي باقي التطبيق (tenors._session_dt): استنتاج pandas الافتراضي
+    بيقرا «06/12/2026» شهر/يوم، فكان بيقلب اليوم والشهر في صمت لكل يوم <= 12.
+    """
     if value is None:
         return ""
     try:
-        stamp = pd.to_datetime(value, errors="coerce")
+        if isinstance(value, str):
+            stamp = pd.to_datetime(value.strip(), format="%d/%m/%Y", errors="coerce")
+        else:
+            stamp = pd.to_datetime(value, errors="coerce")
     except (TypeError, ValueError):
         return str(value)
     if stamp is None or pd.isna(stamp):
@@ -306,37 +315,76 @@ def _panel_date(value) -> str:
     return format_date(stamp)
 
 
-def _panel_table(df):
-    """الجدول اللي بيتعرض: تواريخ بصيغة واحدة، وباقي الأعمدة زي ما هي."""
-    shown = df.copy()
-    for column in ("session_date", "scrape_date"):
-        if column in shown.columns:
-            shown[column] = [_panel_date(value) for value in shown[column]]
-    # الشبكة بترسم الأعمدة من الشمال لليمين، فبنعكس الترتيب عشان تاريخ
-    # الجلسة يبقى أول عمود على اليمين زي باقي الواجهة العربية.
-    order = [c for c in TABLE_DISPLAY_ORDER if c in shown.columns]
-    if order:
-        shown = shown[order + [c for c in shown.columns if c not in order]]
-    return shown
+def _panel_stamp(value):
+    """تاريخ السحب وساعته: (التاريخ، الساعة) بتوقيت القاهرة.
+
+    المخزّن في القاعدة UTC، والمعروض بتوقيت القاهرة زي باقي التطبيق.
+    """
+    if value is None:
+        return ("", "")
+    try:
+        stamp = pd.to_datetime(value, errors="coerce", utc=True)
+    except (TypeError, ValueError):
+        return (str(value), "")
+    if stamp is None or pd.isna(stamp):
+        return (str(value), "")
+    local = stamp.tz_convert(cairo_tz())
+    return (format_date(local), format_time(local))
 
 
-def _panel_columns(df) -> dict:
-    """عناوين الأعمدة بالعربي، والاسم التقني في تلميح على العمود نفسه."""
-    config = {}
-    for column, (label, technical) in DB_COLUMN_LABELS.items():
-        if column not in df.columns:
-            continue
-        if column == "yield":
-            config[column] = st.column_config.NumberColumn(
-                label, help=technical, format="%.3f"
-            )
-        elif column == "tenor":
-            config[column] = st.column_config.NumberColumn(
-                label, help=technical, format="%d"
-            )
-        else:
-            config[column] = st.column_config.TextColumn(label, help=technical)
-    return config
+def _panel_text(column: str, value) -> str:
+    """نص خانة واحدة في جدول قاعدة البيانات."""
+    if value is None or (not isinstance(value, str) and pd.isna(value)):
+        return TABLE_EMPTY_CELL
+    if column == "tenor":
+        return f"{int(value)}"
+    if column == "yield":
+        return f"{float(value):.3f}"
+    if column == "session_date":
+        return _panel_date(value) or TABLE_EMPTY_CELL
+    return str(value)
+
+
+def _panel_table_html(df) -> str:
+    """جدول قاعدة البيانات كـ HTML: عنوان عربي وتحته الاسم التقني، وساعة السحب
+    تحت تاريخها.
+
+    شبكة Streamlit بتقبل عنوان واحد لكل عمود، فمفيش مكان للاسم التقني تحته،
+    ومفيش خانة بسطرين لتاريخ وساعة السحب. أي نص بيتحط في HTML بيتعمله escape
+    هنا عند نقطة الحقن.
+    """
+    heads = "".join(
+        f"<th scope='col'><span class='admin-db-head'>{html.escape(title)}</span>"
+        f"<span class='admin-db-key'>{html.escape(technical)}</span></th>"
+        for _, title, technical in DB_TABLE_COLUMNS
+    )
+    rows = []
+    for _, row in df.iterrows():
+        cells = []
+        for column, _, _ in DB_TABLE_COLUMNS:
+            value = row[column] if column in df.columns else None
+            if column == "scrape_date":
+                day, clock = _panel_stamp(value)
+                clock_html = (
+                    f"<span class='admin-db-time'>{html.escape(clock)}</span>"
+                    if clock
+                    else ""
+                )
+                cells.append(
+                    "<td class='admin-db-stamp'>"
+                    f"<span>{html.escape(day or TABLE_EMPTY_CELL)}</span>"
+                    f"{clock_html}</td>"
+                )
+                continue
+            css = " class='admin-db-yield'" if column == "yield" else ""
+            cells.append(f"<td{css}>{html.escape(_panel_text(column, value))}</td>")
+        rows.append("<tr>" + "".join(cells) + "</tr>")
+    return (
+        "<div class='admin-db-table-wrap'>"
+        "<table class='admin-db-table' dir='rtl'>"
+        f"<thead><tr>{heads}</tr></thead>"
+        f"<tbody>{''.join(rows)}</tbody></table></div>"
+    )
 
 
 class UIManager:
@@ -637,11 +685,9 @@ class SecretAdminPanel:
                 self.ui.render_stat_bar(stats)
 
                 if not data.empty:
-                    st.dataframe(
-                        style_table_text(_panel_table(data.head(50))),
-                        width="stretch",
-                        hide_index=True,
-                        column_config=_panel_columns(data),
+                    st.markdown(
+                        _panel_table_html(data.head(50)),
+                        unsafe_allow_html=True,
                     )
                     with st.container(key="admin_db_footer"):
                         csv = data.to_csv(index=False).encode("utf-8")
