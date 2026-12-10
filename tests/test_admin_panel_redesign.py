@@ -1,6 +1,8 @@
 """اختبارات إعادة تصميم لوحة الإدارة.
 
-- عدّاد «التنبيهات المخزنة» بيقرا من جدول sent_alerts لما تكون القاعدة موجودة.
+- تبويب تليجرام مابيعرضش عدّاد للتنبيهات المسجلة: الجدول سجل إرسال ومنع
+  تكرار، مش تنبيهات مستنية توصل، وعرض رقمه كان بيوحي بغير كده.
+- زرار مسح الذاكرة المؤقتة بيظهر بس لما يكون الملف المحلي فيه حاجة تتشال.
 - مسح الذاكرة المؤقتة بيمسح الملف المحلي بس ويرجّع عدد اللي اتشال؛
   صفوف sent_alerts سجل إرسال ومنع تكرار، ومابتتمسحش.
 - أيقونة الهيدر بتترسم مرة واحدة (مش جوّه نص العنوان كمان).
@@ -144,3 +146,38 @@ def test_panel_buttons_wrap_instead_of_cutting_the_label():
     body = rule.group(1)
     assert "white-space: normal" in body
     assert "text-overflow: clip" in body
+
+
+def test_the_telegram_tab_shows_no_stored_alert_counter():
+    """مفيش عدّاد على الشاشة، ومفيش رسالة بتقول «مفيش حاجة تمسحها»."""
+    source = _read("secret_admin_panel.py")
+    assert "التنبيهات المخزنة" not in source
+    assert "لا توجد ذاكرة مؤقتة لمسحها" not in source
+    # والعدد مابيتعرضش من stats جوه التبويب
+    tab = source.split("def _render_telegram_tab")[1].split("def ")[0]
+    assert "total_alerts" not in tab
+    assert "admin-headcount" not in tab
+
+
+def test_cache_alerts_counts_only_the_local_file(tmp_path, monkeypatch):
+    engine = _FakeEngine(rows=42)
+    empty = _manager(tmp_path, monkeypatch, engine=engine)
+    assert empty.get_stats()["cache_alerts"] == 0
+    assert empty.get_stats()["total_alerts"] == 42
+
+    filled = _manager(tmp_path, monkeypatch, engine=engine, alerts={"a": {}, "b": {}})
+    assert filled.get_stats()["cache_alerts"] == 2
+
+
+def test_the_clear_button_condition_is_the_local_cache_not_the_database():
+    """الشرط في الكود هو cache_alerts، مش total_alerts ولا وجود الملف."""
+    source = _read("secret_admin_panel.py")
+    tab = source.split("def _render_telegram_tab")[1].split("def ")[0]
+    assert 'if stats["cache_alerts"]:' in tab
+    assert "cache_file_exists" not in tab
+
+
+def test_forced_send_note_says_it_ignores_the_send_record():
+    source = _read("secret_admin_panel.py")
+    assert "سيتجاهل سجل الإرسال" in source
+    assert "سيتجاهل ذاكرة التخزين المؤقت" not in source
