@@ -17,6 +17,7 @@ import update_data as ud
 ROOT = os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 import alert_retry  # noqa: E402
+import sync_sqlite_copy  # noqa: E402
 import telegram_health  # noqa: E402
 
 yaml = pytest.importorskip("yaml")
@@ -51,6 +52,7 @@ def _apply(monkeypatch, env):
 def test_the_readers_agree(env, expected):
     assert C.alerts_enabled(env) is expected
     assert telegram_health.alerts_enabled(env) is expected
+    assert sync_sqlite_copy.alerts_enabled(env) is expected
 
 
 @pytest.mark.parametrize("env,expected", CASES)

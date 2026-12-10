@@ -509,7 +509,7 @@ class SecretAdminPanel:
                     remaining = MAX_LOGIN_ATTEMPTS - st.session_state.attempts
                     notify(
                         "error",
-                        f"خطأ! تبقّى {counted(remaining, 'attempt')}",
+                        f"خطأ! تبقّى لك {counted(remaining, 'attempt')}",
                     )
         return False
 
@@ -883,13 +883,13 @@ class SecretAdminPanel:
     def _send_test_message(self):
         """رسالة اختبار حقيقية (sendMessage، مش getMe بس): بترجّع (نجح؟، السبب). مفيش بيانات ولا توكن في الرسالة."""
         if not self.telegram_token or not self.telegram_chat_id:
-            return False, "TELEGRAM_BOT_TOKEN أو TELEGRAM_CHAT_ID مش مضبوط"
+            return False, "TELEGRAM_BOT_TOKEN أو TELEGRAM_CHAT_ID غير مضبوط"
         try:
             response = requests.post(
                 f"https://api.telegram.org/bot{self.telegram_token}/sendMessage",
                 json={
                     "chat_id": self.telegram_chat_id,
-                    "text": "✅ رسالة اختبار من حاسبة أذون الخزانة. لو وصلتك يبقى التنبيهات شغالة.",
+                    "text": "✅ رسالة اختبار من حاسبة أذون الخزانة. لو وصلتك، فالتنبيهات تعمل.",
                 },
                 timeout=10,
             )

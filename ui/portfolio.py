@@ -64,7 +64,7 @@ def render_save_to_ledger() -> None:
         return
 
     if st.button(
-        prepare_arabic_text("اشتريت هذا الأذن 🛒"),
+        prepare_arabic_text("تسجيل شراء هذا الإذن 🛒"),
         key="ledger_buy_button",
         width="stretch",
     ):
@@ -113,7 +113,7 @@ def render_save_to_ledger() -> None:
                     ),
                     step=10.0,
                     key=f"ledger_custody_fee_{int(calc['face_value'])}_{calc['tenor_days']}",
-                    help="0.02% سنويًا. لم يُتأكد بعد من خصمه فعليًا.",
+                    help="0.02% سنويًا. لم يُتحقق بعد من خصمه فعليًا.",
                 )
             purchase_fee = st.number_input(
                 "رسم الشراء (تقدير)",
@@ -220,7 +220,7 @@ def render_sale_to_ledger(inputs, result) -> None:
     if not inputs or result is None:
         return
     if st.button(
-        "بعت هذا الأذن (سجّله في المحفظة) 🛒",
+        "تسجيل بيع هذا الإذن في المحفظة 🛒",
         key="ledger_sell_button",
         width="stretch",
     ):
@@ -251,7 +251,7 @@ def render_sale_to_ledger(inputs, result) -> None:
             return
         by_id = {r["id"]: r for r in open_rows}
         sel = st.selectbox(
-            "أي أذن بعته؟",
+            "أي إذن تم بيعه؟",
             options=list(by_id),
             format_func=lambda i: (
                 f"#{ledger.display_no(by_id[i])} • {by_id[i]['face_value']:,.0f} • "
@@ -431,9 +431,9 @@ def render_timeline(rows) -> None:
         cmp_cls = cmp_["status"]
         cmp_line = f"<div class='tl-cmp tl-cmp-{cmp_cls}'>{mc.bill_line(cmp_)}</div>"
         if i["status"] == ledger.STATUS_SETTLED:
-            label = "نزلت الفلوس"
+            label = "تم استلام المبلغ"
         elif i["status"] == ledger.STATUS_SOLD:
-            label = "اتباع"
+            label = "تم البيع"
         else:
             label = ledger.countdown_html(i["maturity_date"], _now_ms())
         html.append(
@@ -449,7 +449,9 @@ def render_timeline(rows) -> None:
     html.append("</div>")
     st.markdown("".join(html), unsafe_allow_html=True)
     if hidden:
-        st.caption(f"مخفي {hidden} أذن قديم من الخط الزمني. كلهم في الجدول والـ CSV.")
+        st.caption(
+            f"مخفي {hidden} من الأذون القديمة في الخط الزمني. كلها في الجدول وفي ملف CSV."
+        )
 
 
 _CENTER_CSS = """
@@ -523,8 +525,8 @@ def _render_statement_confirmation(store, sel, r) -> None:
     تتأكد. الربح المحقق مابيتحسبش إلا لما كل القيم المطلوبة تتأكد.
     """
     st.caption(
-        "الأرقام هنا متعبية مقدمًا بالتقدير. قارنها بكشف حسابك، عدّلها لو مختلفة، "
-        "وبعدين اضغط «تأكيد القيمة» تحت كل رقم. الرقم مابيتحسبش من الكشف إلا بعد التأكيد."
+        "الأرقام هنا معبأة مقدمًا بالتقدير. قارنها بكشف حسابك، وعدّلها إن اختلفت، "
+        "ثم اضغط «تأكيد القيمة» تحت كل رقم. لا يُحتسب الرقم من الكشف إلا بعد التأكيد."
     )
     est_fees = ledger.known_fees_total(r)
     sale_proceeds = r["sale_price"] if ledger.is_sold(r) else None
@@ -569,7 +571,7 @@ def _render_statement_confirmation(store, sel, r) -> None:
                     else f"{saved:,.2f}"
                 )
                 st.warning(
-                    f"غيّرت الرقم بعد التأكيد. المؤكد المحفوظ لسه {shown}. "
+                    f"غيّرت الرقم بعد التأكيد. المؤكد المحفوظ ما زال {shown}. "
                     "اضغط «تأكيد القيمة» لحفظ القيمة الجديدة."
                 )
             else:
@@ -634,7 +636,8 @@ def render_portfolio() -> None:
 
     if not rows:
         st.info(
-            "الدفتر فارغ. احسب إذنًا من الحاسبة الأساسية ثم اضغط " "«اشتريت هذا الأذن»."
+            "الدفتر فارغ. احسب إذنًا من الحاسبة الأساسية ثم اضغط "
+            "«تسجيل شراء هذا الإذن»."
         )
         return
 

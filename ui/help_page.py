@@ -66,7 +66,7 @@ def render_help_page():
         st.markdown(
             dedent("""
             <ul>
-                <li><a href="https://mof.gov.eg/ar/archive/treasuryBills/general/%D8%A3%D8%B0%D9%88%D9%86%20%D8%A7%D9%84%D8%AE%D8%B2%D8%A7%D9%86%D8%A9" target="_blank" rel="noopener noreferrer">أسعار أذون الخزانة (وزارة المالية)</a></li>
+                <li><a href="https://mof.gov.eg/ar/financial-data/budget-agencies-debt-management/domestic-debt" target="_blank" rel="noopener noreferrer">أسعار أذون الخزانة (وزارة المالية)</a></li>
                 <li><a href="https://www.cbe.org.eg/ar/monetary-policy" target="_blank" rel="noopener noreferrer">السياسة النقدية للبنك المركزي</a></li>
                 <li><a href="https://www.cbe.org.eg/ar/monetary-policy/mpc-meetings-schedule" target="_blank" rel="noopener noreferrer">لجنة السياسة النقدية</a></li>
                 <li><a href="https://github.com/Al-QaTari/Bills-Calc" target="_blank" rel="noopener noreferrer">صفحة المشروع على GitHub</a></li>

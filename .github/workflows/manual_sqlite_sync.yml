@@ -2,6 +2,13 @@
 
 name: Manual SQLite Sync
 
+# زرار يدوي: بيعيد مزامنة data/cbe_historical_data.db من PostgreSQL بنفس السكربت
+# اللي بيشتغل تلقائيًا في scheduled_scrape.yml (scripts/sync_sqlite_copy.py).
+#
+# قبل كده الوظيفة دي كانت بتشغّل update_data.py من غير POSTGRES_URI، يعني بتسحب
+# من موقع البنك بـPlaywright عشان تبني الملف: مسار تاني بيقدر يفشل لوحده، وبيكتب
+# صفوف من غير تاريخ إصدار. دلوقتي فيه مسار واحد بس للكتابة في الملف، ومصدره
+# PostgreSQL زي التطبيق بالظبط.
 on:
   # هذا الإعداد يجعله قابلاً للتشغيل اليدوي فقط
   workflow_dispatch:
@@ -9,11 +16,12 @@ on:
       commit_message:
         description: 'رسالة الـ Commit (اختياري)'
         required: false
-        default: 'Manual Sync: Force update SQLite data [BOT]'
+        default: 'Manual sync: repo SQLite copy from PostgreSQL [BOT]'
 
 jobs:
   sync-sqlite:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     # نفس المجموعة للاتنين: بيكتبوا نفس ملف data/cbe_historical_data.db. بنستنى اللي شغال ومنلغيهوش
     concurrency: { group: data-commit, cancel-in-progress: false }
     permissions:
@@ -21,43 +29,43 @@ jobs:
       contents: write
 
     steps:
-      - name: Check out repository
+      - name: Check out the repo copy and the sync script
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          sparse-checkout: |
+            data/cbe_historical_data.db
+            scripts/sync_sqlite_copy.py
+          sparse-checkout-cone-mode: false
 
       - name: Set up Python
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.11'
 
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-      
-      - name: Install Playwright Browsers and dependencies
-        run: playwright install chromium --with-deps
+      - name: Install the PostgreSQL driver
+        run: python -m pip install --quiet "psycopg2-binary==2.9.9"
 
-      - name: Run script to force update SQLite only
-        # --- أهم جزء ---
-        # هنا نمرر متغيرات البيئة بدون قاعدة بيانات PostgreSQL
-        # هذا يجبر السكريبت على استخدام SQLite كقاعدة بيانات أساسية
+      # أي فشل بيخلّي التشغيلة حمرا: مفيش continue-on-error هنا بقصد.
+      - name: Sync the repo copy from PostgreSQL
+        id: sync
         env:
-          SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
-          AIVEN_REDIS_URI: ${{ secrets.AIVEN_REDIS_URI }}
-          SENTRY_ENVIRONMENT: ${{ secrets.SENTRY_ENVIRONMENT }}
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          # لاحظ أننا لم نضف POSTGRES_URI هنا بشكل مقصود
-        
-        # نشغل السكريبت مع معامل التحديث الإجباري
-        run: python update_data.py --force-refresh
+          POSTGRES_URI: ${{ secrets.POSTGRES_URI }}
+        run: python scripts/sync_sqlite_copy.py
 
-      # فترة انتظار لضمان تحرير قفل الملف قبل الحفظ
-      - name: Wait for file lock to release
-        run: sleep 5s
-
-      - name: Commit and push if data changed
+      - name: Commit the repo copy if it changed
+        if: steps.sync.outputs.changed == 'true'
         uses: stefanzweifel/git-auto-commit-action@b863ae1933cb653a53c021fe36dbb774e1fb9403 # v5.2.0
         with:
           commit_message: ${{ github.event.inputs.commit_message }}
           file_pattern: data/cbe_historical_data.db
+
+      - name: Tell him on Telegram if the sync failed
+        if: failure()
+        env:
+          POSTGRES_URI: ${{ secrets.POSTGRES_URI }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          ALERTS_ENABLED: ${{ secrets.ALERTS_ENABLED }}
+        run: |
+          python scripts/sync_sqlite_copy.py --notify-failure "فشل تحديث نسخة SQLite في المستودع (تشغيل يدوي)، افتح تبويب Actions" || \
+          curl -sS -m 20 --fail "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/sendMessage" -d chat_id="$TELEGRAM_CHAT_ID" --data-urlencode text="فشل تحديث نسخة SQLite في المستودع (تشغيل يدوي)، افتح تبويب Actions" >/dev/null || true

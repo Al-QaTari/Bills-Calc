@@ -704,12 +704,12 @@ def sale_matches_bill(inputs: Any, row: Dict[str, Any]) -> Optional[str]:
     if face is not None and row_face is not None and float(face) != float(row_face):
         return (
             f"الإذن المختار قيمته الاسمية {float(row_face):,.0f} جنيه، "
-            f"والحاسبة اتحسبت على {float(face):,.0f} جنيه."
+            f"والحاسبة حُسبت على {float(face):,.0f} جنيه."
         )
     if tenor is not None and row_tenor is not None and int(tenor) != int(row_tenor):
         return (
             f"الإذن المختار أجله {int(row_tenor)} يوم، "
-            f"والحاسبة اتحسبت على {int(tenor)} يوم."
+            f"والحاسبة حُسبت على {int(tenor)} يوم."
         )
     return None
 

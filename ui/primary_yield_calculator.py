@@ -78,7 +78,7 @@ def render_face_value_input() -> float:
             label="القيمة الاسمية",
             label_visibility="collapsed",
             key=FACE_VALUE_KEY,
-            placeholder=format_face_value(C.MIN_T_BILL_AMOUNT),
+            placeholder="",
         )
         st.button(
             "+",
@@ -281,7 +281,7 @@ def display_primary_results(
                 unsafe_allow_html=True,
             )
             st.markdown(
-                f"<div class='metric-caption'>لو سيبت الضريبة ({tax_txt}) في الحساب، المبلغ بيرجع لأصله ({face_txt})</div>",
+                f"<div class='metric-caption'>إذا تركت الضريبة ({tax_txt}) في الحساب، يعود المبلغ إلى أصله ({face_txt})</div>",
                 unsafe_allow_html=True,
             )
 

@@ -134,17 +134,25 @@ def load_css(file_path: str) -> None:
 
 # مدة ظهور رسالة النجاح (ثواني): أقل من حد الـ 15 ثانية
 TOAST_SUCCESS_SECONDS = 12
+# الخطأ بيفضل أطول من النجاح، لكن بيختفي لوحده كذلك: كارت ثابت مش بيتحرك
+# مع الصفحة، فلو فضل للأبد بيغطي المحتوى وانت بتتحرك لتحت
+TOAST_ERROR_SECONDS = 20
 
 
 def notify(level: str, text, *, seconds=None) -> None:
     """رسالة نتيجة بتظهر في كارت ثابت أعلى الشاشة (position:fixed)، فمبتزحزحش أي حاجة في التخطيط.
-    النجاح بيختفي لوحده بعد TOAST_SUCCESS_SECONDS. الخطأ/التحذير بيفضل ظاهر لحد ما تقفله بالـ X.
+    النجاح بيختفي لوحده بعد TOAST_SUCCESS_SECONDS، والخطأ/التحذير بعد TOAST_ERROR_SECONDS
+    (والاتنين ليهم زر X للإغلاق الفوري).
     أول سطر = العنوان، والباقي تفاصيل. الكارت بينعمل في المتصفح من _TOAST_JS.
     (st.toast مش مستخدم: Streamlit 1.65 بيتجاهل أي toast جديد طول ما toast قديم لسه ظاهر.)
     """
     icon = {"success": "✅", "error": "❌", "warning": "⚠️"}.get(level, "ℹ️")
     if seconds is None:
-        seconds = TOAST_SUCCESS_SECONDS if level in ("success", "info") else 0
+        seconds = (
+            TOAST_SUCCESS_SECONDS
+            if level in ("success", "info")
+            else TOAST_ERROR_SECONDS
+        )
     elif seconds == "infinite":
         seconds = 0
     lines = [ln.strip() for ln in str(text).strip().splitlines() if ln.strip()]
