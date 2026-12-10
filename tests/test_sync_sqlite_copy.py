@@ -707,7 +707,14 @@ class _FreshCursor:
 
     def execute(self, sql, params=None):
         text = " ".join(str(sql).split())
-        if text.upper().startswith("SELECT") and not self._conn.issue_ready:
+        upper = text.upper()
+        if upper.startswith("ALTER"):
+            if self._conn.alter_error is not None:
+                raise self._conn.alter_error
+            self._conn.statements.append(text)
+            self._conn.issue_ready = True  # العمود بقى موجود
+            return
+        if upper.startswith("SELECT") and not self._conn.issue_ready:
             raise _UndefinedColumn('column "issue_date" does not exist')
         self._conn.statements.append(text)
 
@@ -719,11 +726,12 @@ class _FreshCursor:
 
 
 class _FreshConn:
-    """اتصال مزيّف لقاعدة جديدة: أول SELECT بيرمي UndefinedColumn لحد ما المهاجرة تشتغل."""
+    """اتصال مزيّف لقاعدة جديدة: أول SELECT بيرمي UndefinedColumn لحد ما العمود يتضاف."""
 
-    def __init__(self, rows=()):
+    def __init__(self, rows=(), alter_error=None):
         self.rows = list(rows)
         self.issue_ready = False
+        self.alter_error = alter_error
         self.statements = []
         self.autocommit = False
         self.closed = False
@@ -754,16 +762,39 @@ def test_read_postgres_adds_the_missing_issue_column_with_the_app_migration():
     assert conn.closed is True
 
 
+def test_read_postgres_falls_back_to_alter_when_the_app_migration_is_unavailable():
+    """شكل job المزامنة في جيت هب: السكربت لوحده وpsycopg2 بس، فمفيش sqlalchemy.
+
+    المهاجرة بتفشل بـModuleNotFoundError، والمسار الاحتياطي بيضيف العمود بنفس
+    جملة الـALTER على نفس الاتصال، والقراءة بتنجح في نفس التشغيلة.
+    """
+    conn = _FreshConn(rows=[(182, 24.4, "10/12/2026", SCRAPE, None)])
+
+    def migrate(uri):
+        raise ModuleNotFoundError("No module named 'sqlalchemy'")
+
+    rows = ssc.read_postgres(
+        "postgres://x",
+        connect=lambda uri, connect_timeout=15: conn,
+        migrate=migrate,
+    )
+    assert [r.tenor for r in rows] == [182]
+    assert conn.issue_ready is True
+    alters = [s for s in conn.statements if s.upper().startswith("ALTER")]
+    assert alters == [ssc.ALTER_ISSUE_SQL]
+    assert "IF NOT EXISTS" in alters[0]
+
+
 def test_sync_fails_loudly_and_writes_nothing_when_the_column_cannot_be_added(
     tmp_path,
 ):
     copy = tmp_path / "copy.db"
     shutil.copy2(REAL_DB, copy)
     before = hashlib.sha256(copy.read_bytes()).hexdigest()
-    conn = _FreshConn()
+    conn = _FreshConn(alter_error=PermissionError("permission denied for table"))
 
     def migrate(uri):
-        raise RuntimeError("permission denied for table cbe_t_bills")
+        raise ModuleNotFoundError("No module named 'sqlalchemy'")
 
     result = ssc.sync(
         copy,
