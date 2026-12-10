@@ -764,7 +764,7 @@ async def safe_fetch_and_update(
 # ---------------------------
 def _check_required_env_vars():
     """
-    لا نفرض POSTGRES_URI لأن لدينا SQLite كفشل احتياطي.
+    لا نفرض POSTGRES_URI: من غير Postgres بنكتب في نسخة SQLite المحلية.
     إن وُجد SENTRY_DSN فمن المستحسن وضع SENTRY_ENVIRONMENT لكن لا نجبر عليه.
     """
     sentry_dsn = os.environ.get("SENTRY_DSN")
@@ -780,8 +780,10 @@ def _check_required_env_vars():
 def _initialize_services() -> List[Any]:
     """
     تهيئة مديري قواعد البيانات.
-    - يحاول تهيئة PostgreSQL كـ 'primary'
-    - يحاول تهيئة SQLite كـ 'fallback'
+    - PostgreSQL هو الكاتب الوحيد لما يكون POSTGRES_URI مضبوطًا.
+    - من غيره (تشغيل محلي بلا قاعدة) بنكتب في نسخة SQLite المحلية.
+    - فشل PostgreSQL مع وجود POSTGRES_URI مابيرجعش لـSQLite: بيرفع استثناء
+      فالتشغيلة تبقى حمرا بدل ما تنجح وبياناتها في ملف محلي.
     - يُرجع قائمة بالمديرين الذين تم تهيئتهم بنجاح.
     """
     # Sentry
@@ -811,12 +813,16 @@ def _initialize_services() -> List[Any]:
         except Exception as e:
             logger.warning(f"❌ فشل تهيئة PostgreSQL: {e}", exc_info=True)
 
-    # محاولة تهيئة SQLite كخيار احتياطي (مُتاح دائمًا)
-    if SQLiteDBManager is not None:
+    # نسخة SQLite المحلية بتُستخدم بس لما مفيش Postgres مضبوط أصلًا (تشغيل
+    # محلي). لما POSTGRES_URI موجود، الملف اللي في المستودع بيتكتب من وظيفة
+    # sqlite-sync وحدها، ومفيش كاتب تاني له في نفس التشغيلة.
+    if SQLiteDBManager is not None and not os.environ.get("POSTGRES_URI"):
         try:
             sqlite_adapter = SQLiteDBManager()
             adapters.append(sqlite_adapter)
-            logger.info("📊 استخدام قاعدة البيانات SQLite المحلية (احتياطي)")
+            logger.info(
+                "📊 استخدام قاعدة البيانات SQLite المحلية (مفيش PostgreSQL مضبوط)"
+            )
         except Exception as e:
             logger.error(f"❌ فشل تهيئة SQLiteDBManager: {e}", exc_info=True)
 
@@ -1151,7 +1157,10 @@ async def main(force_refresh: bool):
                 updated = True
                 save_success = True
 
-                # إذا تم التحديث بنجاح، احفظ في باقي قواعد البيانات
+                # الحفظ في أي قاعدة تانية بعد القاعدة الرئيسية. مفيش تانية
+                # دلوقتي: مع POSTGRES_URI مفيش غير Postgres، ومن غيره مفيش غير
+                # SQLite. الحلقة سايبينها لأنها المكان الوحيد اللي بيسجل فشل حفظ
+                # ثانوي لو رجعت قاعدة تانية يومًا ما.
                 for adapter in adapters[1:]:
                     name = type(adapter).__name__
                     try:
@@ -1320,7 +1329,7 @@ if __name__ == "__main__":
   python update_data.py                    # تحديث عادي
   python update_data.py --force-refresh    # تحديث مع تجاهل الكاش
 
-متغيرات البيئة (يمكن استخدام PostgreSQL أو SQLite كبديل):
+متغيرات البيئة (PostgreSQL لو POSTGRES_URI مضبوط، وإلا نسخة SQLite المحلية):
   POSTGRES_URI                 # (اختياري) رابط قاعدة البيانات PostgreSQL
   SENTRY_DSN                   # (اختياري) رابط Sentry للأخطاء
   SLACK_WEBHOOK_URL            # (اختياري) رابط Slack للتنبيهات

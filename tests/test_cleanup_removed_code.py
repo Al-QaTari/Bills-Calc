@@ -125,6 +125,15 @@ def test_requirements_dropped_unused_libraries():
             assert "mocker" not in [a.strip() for a in sig.split(",")], f
 
 
+def test_the_commit_message_helper_is_gone_with_its_only_caller():
+    """scripts/latest_session.py اتشال مع خطوة الكوميت اللي كانت بتستخدمه.
+
+    الكاتب الوحيد للملف بقى وظيفة sqlite-sync، وهي بتطبع أحدث جلسة بنفسها.
+    """
+    assert not (ROOT / "scripts" / "latest_session.py").exists()
+    assert not [p for p in SOURCES if "import latest_session" in _read(p)]
+
+
 def test_sqlite_temp_files_not_tracked_and_ignored():
     gi = _read(ROOT / ".gitignore")
     assert "*.db-shm" in gi and "*.db-wal" in gi
