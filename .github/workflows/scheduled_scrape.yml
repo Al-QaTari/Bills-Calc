@@ -152,11 +152,12 @@ jobs:
     # لكن التخطي الغلط = مزاد ضايع في صمت.
     if: ${{ !cancelled() && needs.gate.outputs.run != 'false' }}
     runs-on: ubuntu-latest
-    # نفس المجموعة للاتنين: بيكتبوا نفس ملف data/cbe_historical_data.db. بنستنى اللي شغال ومنلغيهوش
+    # نفس مجموعة وظيفة المزامنة: الملف ليه كاتب واحد بس (المزامنة)، والمجموعة
+    # دي بتضمن إن مزامنة يدوية ومزامنة مجدولة مبيحصلوش في نفس اللحظة.
     concurrency: { group: data-commit, cancel-in-progress: false }
+    # قراءة بس: الوظيفة دي مابقتش بتعمل كوميت (المزامنة هي اللي بتكتب الملف).
     permissions:
-      # هذا الإذن ضروري للسماح لـ git-auto-commit-action بالكتابة على المستودع
-      contents: write
+      contents: read
 
     steps:
       - name: Check out repository
@@ -256,24 +257,12 @@ jobs:
           POSTGRES_URI: ${{ secrets.POSTGRES_URI }}
         run: python backfill_history.py --apply --target postgres
 
-      # --- التعديل الثاني: إضافة فترة انتظار لمنع تضارب قفل الملف ---
-      - name: Wait for file lock to release
-        run: sleep 5s
+      # مفيش كوميت لملف SQLite من الوظيفة دي بقصد: الكاتب الوحيد للملف هو وظيفة
+      # sqlite-sync اللي بعدها. الكوميت من هنا كان بيلف على نفس الملف جوه نفس
+      # التشغيلة، وفي 10 ديسمبر 2026 حرّك الفرع تحت المزامنة فرفض جيت هب رفعها
+      # (تشغيلة حمرا والملف سليم في نفس الوقت).
 
-      # رسالة الكوميت بتقول أنهي جلسة اتكتبت فعلاً، بدل رسالة عامة.
-      - name: Read the stored session for the commit message
-        id: session
-        continue-on-error: true
-        run: echo "date=$(python scripts/latest_session.py 2>/dev/null || echo unknown)" >> "$GITHUB_OUTPUT"
-
-      - name: Commit and push if data changed
-        uses: stefanzweifel/git-auto-commit-action@b863ae1933cb653a53c021fe36dbb774e1fb9403 # v5.2.0
-        with:
-          commit_message: "Update CBE historical data [BOT] - session ${{ steps.session.outputs.date }}"
-          # هذا النمط يضمن أن الـ commit يحدث فقط إذا تغير ملف قاعدة البيانات
-          file_pattern: data/cbe_historical_data.db
-
-      # بعد الكوميت: لو فحص تليجرام فشل التشغيلة تبقى حمرا (جيت هب يبلّغ)، والبيانات اتحفظت.
+      # بعد الحفظ: لو فحص تليجرام فشل التشغيلة تبقى حمرا (جيت هب يبلّغ)، والبيانات اتحفظت.
       - name: Fail the job if the Telegram check failed
         if: steps.tgcheck.outcome == 'failure'
         run: |
@@ -319,6 +308,10 @@ jobs:
       - name: Check out the repo copy and the sync script
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          # طرف الفرع دلوقتي، مش الـsha اللي شغّل التشغيلة. الافتراضي كان بيقري
+          # نسخة قديمة من الملف لو حصل كوميت بعد بداية التشغيلة، والمزامنة كانت
+          # بتكتب كوميت والرفع بيترفض لأن الفرع اتحرك قبلها.
+          ref: ${{ github.ref_name }}
           sparse-checkout: |
             data/cbe_historical_data.db
             scripts/sync_sqlite_copy.py
@@ -344,6 +337,7 @@ jobs:
       # كوميت بس لما الملف يتغير فعلًا. لو متزامن السكربت مابيكتبش حاجة أصلًا،
       # فمفيش فرق في الشجرة ومفيش كوميت (ومفيش commit لكل تشغيلة).
       - name: Commit the repo copy if it changed
+        id: commit
         if: steps.sync.outputs.changed == 'true'
         uses: stefanzweifel/git-auto-commit-action@b863ae1933cb653a53c021fe36dbb774e1fb9403 # v5.2.0
         with:
@@ -360,6 +354,16 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           ALERTS_ENABLED: ${{ secrets.ALERTS_ENABLED }}
+          SYNC_OUTCOME: ${{ steps.sync.outcome }}
+          COMMIT_OUTCOME: ${{ steps.commit.outcome }}
         run: |
-          python scripts/sync_sqlite_copy.py --notify-failure "فشل تحديث نسخة SQLite في المستودع، افتح تبويب Actions" || \
-          curl -sS -m 20 --fail "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/sendMessage" -d chat_id="$TELEGRAM_CHAT_ID" --data-urlencode text="فشل تحديث نسخة SQLite في المستودع، افتح تبويب Actions" >/dev/null || true
+          # السبب بيقول اللي فشل فعلًا: رفض الرفع مش زي فشل المزامنة نفسها.
+          reason="فشل تحديث نسخة SQLite في المستودع، افتح تبويب Actions"
+          if [ "$COMMIT_OUTCOME" = "failure" ]; then
+            reason="الملف متزامن على القرص، لكن رُفض رفع التحديث إلى الفرع، فلم تتغيّر النسخة في المستودع"
+          fi
+          if [ "$SYNC_OUTCOME" = "failure" ]; then
+            reason="تعذّرت مزامنة نسخة SQLite من PostgreSQL"
+          fi
+          python scripts/sync_sqlite_copy.py --notify-failure "$reason" || \
+          curl -sS -m 20 --fail "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/sendMessage" -d chat_id="$TELEGRAM_CHAT_ID" --data-urlencode text="فشل تحديث نسخة SQLite في المستودع: $reason" >/dev/null || true

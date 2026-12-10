@@ -1,23 +1,20 @@
-"""Tests for the dead-man's switch, the Telegram health check and the
-commit-message helper, plus the workflow wiring that runs them."""
+"""Tests for the dead-man's switch, the Telegram health check, and the
+workflow wiring that runs them."""
 
 from __future__ import annotations
 
 import io
 import json
-import sqlite3
 import sys
 import urllib.error
 from pathlib import Path
 
-import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import heartbeat  # noqa: E402
-import latest_session  # noqa: E402
 import telegram_health  # noqa: E402
 
 # ------------------------------------------------------------ dead-man switch
@@ -196,49 +193,6 @@ def test_healthy_credentials_pass(capsys):
     assert "accepted" in capsys.readouterr().out
 
 
-# -------------------------------------------------------- commit message helper
-
-
-def test_latest_session_from_the_repo_copy():
-    """بيقري نسخة الريبو ويرجّع أحدث جلسة فيها.
-
-    الملف بيتحدّث مع كل جلسة جديدة، فالمقارنة بتتم مع أقصى تاريخ محسوب من نفس
-    الملف (بترتيب التواريخ) مش مع تاريخ مثبّت في الاختبار.
-    """
-    db = ROOT / "data" / "cbe_historical_data.db"
-    if not db.exists():
-        pytest.skip("repo sqlite not present")
-    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
-    try:
-        rows = con.execute(
-            "SELECT session_date FROM cbe_t_bills WHERE session_date IS NOT NULL"
-        ).fetchall()
-    finally:
-        con.close()
-    dates = [r[0] for r in rows if r[0]]
-    assert dates, "repo sqlite has no sessions"
-    newest = max(dates, key=lambda s: (s[6:10], s[3:5], s[0:2]))
-    assert latest_session.latest_session() == newest
-
-
-def test_latest_session_parses_dates_not_text(tmp_path):
-    db = tmp_path / "x.db"
-    con = sqlite3.connect(db)
-    con.execute("CREATE TABLE cbe_t_bills (session_date TEXT)")
-    con.executemany(
-        "INSERT INTO cbe_t_bills VALUES (?)",
-        [("31/08/2026",), ("29/11/2026",), ("26/11/2026",)],
-    )
-    con.commit()
-    con.close()
-    # a text MAX() would answer 31/08/2026
-    assert latest_session.latest_session(db) == "29/11/2026"
-
-
-def test_latest_session_missing_file(tmp_path):
-    assert latest_session.latest_session(tmp_path / "nope.db") == "unknown"
-
-
 # ------------------------------------------------------------ workflow wiring
 
 
@@ -278,10 +232,15 @@ def test_gate_pings_the_dead_man_even_when_it_fails():
     assert ping["env"]["JOB_STATUS"] == "${{ job.status }}"
 
 
-def test_commit_message_names_the_session():
+def test_the_scrape_job_does_not_commit_the_repo_copy():
+    """الكاتب الوحيد للملف وظيفة sqlite-sync، فمفيش كوميت من وظيفة السحب.
+
+    الكوميت من هنا كان بيلف على نفس الملف جوه نفس التشغيلة، وفي 10 ديسمبر 2026
+    حرّك الفرع تحت المزامنة فرفض جيت هب رفعها.
+    """
     steps = _workflow()["scrape"]["steps"]
-    commit = next(s for s in steps if s.get("name", "").startswith("Commit and push"))
-    assert "steps.session.outputs.date" in commit["with"]["commit_message"]
+    assert not [s for s in steps if s.get("name", "").startswith("Commit and push")]
+    assert not [s for s in steps if "latest_session" in (s.get("run") or "")]
 
 
 def test_a_broken_token_cannot_block_data_collection():

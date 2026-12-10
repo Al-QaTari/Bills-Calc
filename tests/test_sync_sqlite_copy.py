@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
 import os
 import shutil
@@ -156,10 +157,24 @@ def test_read_sqlite_treats_a_missing_file_as_empty(tmp_path):
 
 
 def test_read_sqlite_reads_the_real_repo_copy():
+    """القراءة بتطابق الملف نفسه، مش رقم مثبّت: الملف بيكبر مع كل جلسة جديدة."""
     rows = ssc.read_sqlite(REAL_DB)
-    assert len(rows) == 279
-    assert ssc.count_sessions(rows) == 138
-    assert ssc.newest_session(rows) == "29/11/2026"
+    con = sqlite3.connect(f"file:{REAL_DB}?mode=ro&immutable=1", uri=True)
+    try:
+        total = con.execute('SELECT COUNT(*) FROM "cbe_t_bills"').fetchone()[0]
+        sessions = [
+            row[0]
+            for row in con.execute(
+                'SELECT DISTINCT session_date FROM "cbe_t_bills" '
+                "WHERE session_date IS NOT NULL"
+            )
+        ]
+    finally:
+        con.close()
+    assert len(rows) == total > 0
+    assert ssc.count_sessions(rows) == len(set(sessions))
+    newest = max(dt.datetime.strptime(s, "%d/%m/%Y").date() for s in sessions)
+    assert ssc.newest_session(rows) == newest.strftime("%d/%m/%Y")
 
 
 def test_read_sqlite_handles_a_file_without_the_issue_column(tmp_path):
@@ -662,9 +677,9 @@ def test_the_real_repo_copy_rebuilds_to_the_same_content(tmp_path):
     path = _db(tmp_path, rows)
     assert ssc.verify_database(path, rows) == []
     rebuilt = ssc.read_sqlite(path)
-    assert len(rebuilt) == 279
-    assert ssc.count_sessions(rebuilt) == 138
-    assert ssc.newest_session(rebuilt) == "29/11/2026"
+    assert len(rebuilt) == len(rows)
+    assert ssc.count_sessions(rebuilt) == ssc.count_sessions(rows)
+    assert ssc.newest_session(rebuilt) == ssc.newest_session(rows)
     assert {r.key for r in rebuilt} == {r.key for r in rows}
 
 
@@ -672,17 +687,22 @@ def test_sync_updates_a_copy_of_the_real_file_with_one_new_session(tmp_path):
     copy = tmp_path / "real.db"
     shutil.copy2(REAL_DB, copy)
     rows = ssc.read_sqlite(copy)
+    # جلسة مش موجودة في الملف خالص: بعد أحدث جلسة بثلاثة أيام. تاريخ مثبّت كان
+    # بيبقى موجود في الملف بعد أول عطاء حقيقي، والاختبار كان بيرصد تعارضًا
+    # حقيقيًا بدل ما يختبر الإضافة.
+    newest = dt.datetime.strptime(ssc.newest_session(rows), "%d/%m/%Y").date()
+    session = (newest + dt.timedelta(days=3)).strftime("%d/%m/%Y")
     pg = rows + [
-        _row(91, 21.9, session="03/12/2026"),
-        _row(182, 22.4, session="03/12/2026"),
+        _row(91, 21.9, session=session),
+        _row(182, 22.4, session=session),
     ]
     connect, _conn = _pg([_tuple(r) for r in pg])
     result = ssc.sync(copy, "postgres://x", connect=connect)
     assert result.code == ssc.EXIT_OK
     assert result.changed is True
-    assert result.rows == 281
-    assert result.sessions == 139
-    assert result.newest == "03/12/2026"
+    assert result.rows == len(rows) + 2
+    assert result.sessions == ssc.count_sessions(rows) + 1
+    assert result.newest == session
     assert ssc.verify_database(copy, pg) == []
 
 

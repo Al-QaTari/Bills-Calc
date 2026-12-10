@@ -95,9 +95,9 @@ def test_scheduled_workflow_runs_backfill_insert_only_and_never_fails_the_scrape
     assert step.get("continue-on-error") is True
     assert "--apply" in step["run"]
     assert step["env"]["POSTGRES_URI"] == "${{ secrets.POSTGRES_URI }}"
-    # بعد التحديث وقبل الـ commit اللي بيحفظ نسخة SQLite
+    # بعد التحديث، وقبل خطوات إقفال التشغيلة اللي في آخر الوظيفة
     assert names.index("Run data update script") < index
-    assert index < names.index("Commit and push if data changed")
+    assert index < names.index("Fail the job if the Telegram check failed")
 
 
 def test_backfill_writes_postgres_only():
@@ -156,6 +156,41 @@ def test_the_sync_job_tells_him_on_telegram_when_it_fails():
     assert "secrets.TELEGRAM_CHAT_ID" in step["env"]["TELEGRAM_CHAT_ID"]
     # لو السكربت نفسه مش موجود، curl بيبعت برضه
     assert "curl" in step["run"]
+
+
+def test_the_scrape_job_no_longer_writes_or_commits_the_repo_copy():
+    """الكاتب الوحيد للملف هو وظيفة المزامنة.
+
+    الكوميت من وظيفة السحب كان بيلف على نفس الملف جوه نفس التشغيلة، وفي 10
+    ديسمبر 2026 حرّك الفرع تحت المزامنة فرفض جيت هب رفعها.
+    """
+    steps = _scheduled_workflow()["jobs"]["scrape"]["steps"]
+    uses = [s.get("uses") or "" for s in steps]
+    runs = [s.get("run") or "" for s in steps]
+    assert not any("git-auto-commit" in u for u in uses)
+    assert not any("latest_session" in r for r in runs)
+    assert not any("sleep 5s" in r for r in runs)
+    assert not any("cbe_historical_data.db" in str(s.get("with") or "") for s in steps)
+    # ومفيش إذن كتابة على المستودع بقى: مفيش كوميت من الوظيفة دي
+    assert _scheduled_workflow()["jobs"]["scrape"]["permissions"]["contents"] == "read"
+
+
+def test_the_sync_job_reads_the_branch_tip_not_the_trigger_sha():
+    """الافتراضي (sha اللي شغّل التشغيلة) بيقري نسخة قديمة لو الفرع اتحرك."""
+    steps = _scheduled_workflow()["jobs"]["sqlite-sync"]["steps"]
+    step = next(s for s in steps if "checkout" in (s.get("uses") or ""))
+    assert step["with"]["ref"] == "${{ github.ref_name }}"
+
+
+def test_the_failure_alert_says_what_actually_failed():
+    """رسالة الفشل كانت بتقول «الملف متأخر» حتى لما الفشل يكون في الرفع."""
+    steps = _scheduled_workflow()["jobs"]["sqlite-sync"]["steps"]
+    commit = next(s for s in steps if "git-auto-commit" in (s.get("uses") or ""))
+    assert commit["id"] == "commit"
+    step = next(s for s in steps if "--notify-failure" in (s.get("run") or ""))
+    assert step["env"]["SYNC_OUTCOME"] == "${{ steps.sync.outcome }}"
+    assert step["env"]["COMMIT_OUTCOME"] == "${{ steps.commit.outcome }}"
+    assert "الرفع" in step["run"]
 
 
 def test_the_manual_sync_runs_the_same_script():

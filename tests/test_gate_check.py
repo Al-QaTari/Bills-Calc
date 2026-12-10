@@ -382,14 +382,21 @@ def test_gate_result_is_written_to_github_output():
 
 
 def test_telegram_check_does_not_block_the_data_commit_but_stays_red():
+    """فحص تليجرام الفاشل مايوقفش الملء، لكن التشغيلة تبقى حمرا في الآخر.
+
+    مفيش كوميت لملف SQLite من وظيفة السحب بقى (وظيفة المزامنة هي اللي بتكتبه)،
+    فالمقصود بالترتيب هنا: الفحص بعد السحب، والملء بعده، والإقفال الأحمر آخر حاجة.
+    """
     _, data = _workflow()
     steps = data["jobs"]["scrape"]["steps"]
     names = [s.get("name", "") for s in steps]
     check = next(s for s in steps if s.get("id") == "tgcheck")
     assert check["continue-on-error"] is True
-    commit = next(i for i, n in enumerate(names) if n.startswith("Commit and push"))
+    update = names.index("Run data update script")
+    tg = names.index("Validate Telegram credentials")
+    backfill = next(i for i, n in enumerate(names) if n.startswith("Backfill"))
     fail = next(i for i, n in enumerate(names) if n.startswith("Fail the job"))
-    assert fail > commit
+    assert update < tg < backfill < fail
     assert steps[fail]["if"] == "steps.tgcheck.outcome == 'failure'"
     assert "exit 1" in steps[fail]["run"]
 
