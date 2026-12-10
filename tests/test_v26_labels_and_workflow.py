@@ -116,10 +116,17 @@ def test_backfill_writes_postgres_only():
 # ------------------------------------------------- وظيفة مزامنة نسخة SQLite
 
 
-def test_the_sync_job_runs_on_every_dispatch_regardless_of_the_gate():
-    """من غير needs: عشان تشتغل في التشغيلات اللي البوابة بتتخطى فيها السحب."""
+def test_the_sync_job_runs_on_every_dispatch_and_after_the_scrape():
+    """بتشتغل في كل dispatch (always) لكن بعد السحب بالظبط.
+
+    من غير needs كانت بتشتغل في نفس وقت السحب: concurrency واحدة بتسلسل ومش بتحدد
+    مين الأول، فكانت ممكن تقرا PostgreSQL قبل ما الجلسة الجديدة تتكتب ويتأخر
+    الملف تشغيلة كاملة وكل الوظايف تفضل خضرا. always() بتحافظ على إنها بتشتغل
+    حتى لما البوابة تتخطى السحب أو السحب يفشل.
+    """
     job = _scheduled_workflow()["jobs"]["sqlite-sync"]
-    assert "needs" not in job
+    assert job["needs"] == ["scrape"]
+    assert "always()" in job["if"]
     assert job["permissions"]["contents"] == "write"
     assert job["concurrency"]["group"] == "data-commit"
 

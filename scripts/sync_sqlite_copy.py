@@ -46,6 +46,10 @@ PROJECT_DIR = Path(__file__).resolve().parents[1]
 DEFAULT_DB_PATH = PROJECT_DIR / "data" / "cbe_historical_data.db"
 
 TABLE = "cbe_t_bills"
+# نفس العمود اللي backfill_history.ensure_issue_column بيضيفه (TEXT، NULL).
+# مستخدم كمسار احتياطي لما المهاجرة نفسها مش متاحة (مثلًا في job المزامنة في
+# جيت هب اللي بيشيك أوت السكربت لوحده)، وبنفس جملة الـIF NOT EXISTS فمكرر التنفيذ آمن.
+ALTER_ISSUE_SQL = f'ALTER TABLE "{TABLE}" ADD COLUMN IF NOT EXISTS "issue_date" TEXT'
 # نفس أعمدة الجدول اللي db_manager._init_db بينشئه، بنفس الترتيب.
 SELECT_SQL = (
     'SELECT "tenor", "yield", "session_date", "scrape_date", "issue_date" '
@@ -200,20 +204,42 @@ def _app_ensure_issue_column(uri: str) -> None:
 
 
 def ensure_issue_column(
-    uri: str, migrate: Optional[Callable[[str], None]] = None
+    uri: str,
+    cursor: Any = None,
+    migrate: Optional[Callable[[str], None]] = None,
 ) -> None:
-    """يضمن وجود عمود issue_date قبل القراءة. الفشل بيرفع SourceError برسالة واضحة."""
+    """يضمن وجود عمود issue_date قبل القراءة. الفشل بيرفع SourceError برسالة واضحة.
+
+    المحاولة الأولى: مهاجرة التطبيق نفسها (backfill_history) عشان مفيش DDL مكرر.
+    المحاولة التانية: نفس جملة الـALTER على الاتصال المفتوح أصلًا. السبب إن وظيفة
+    المزامنة في جيت هب بتشيك أوت السكربت والملف بس وبتثبت psycopg2 لوحده، فمفيش
+    sqlalchemy ولا backfill_history ولا pandas/pytz اللي بيسحبها معاه؛ من غير
+    المسار التاني العمود ماكنش هيتضاف في الـrunner أبدًا (ModuleNotFoundError).
+    """
     if migrate is None:
         migrate = _app_ensure_issue_column
     try:
         migrate(uri)
-    except Exception as exc:  # noqa: BLE001
-        raise SourceError(
-            "عمود issue_date مش موجود في جدول العوائد ومقدرناش نضيفه "
-            f"({type(exc).__name__}). المزامنة محتاجة العمود ده: شغّل "
-            "backfill_history.py مرة، أو امنح مستخدم القاعدة صلاحية ALTER على "
-            "الجدول. الملف لم يتغير."
-        ) from exc
+        return
+    except Exception as app_exc:  # noqa: BLE001
+        first_error = app_exc
+    if cursor is not None:
+        try:
+            cursor.execute(ALTER_ISSUE_SQL)
+            return
+        except Exception as exc:  # noqa: BLE001
+            raise SourceError(
+                "عمود issue_date مش موجود في جدول العوائد ومقدرناش نضيفه "
+                f"({type(exc).__name__}). المزامنة محتاجة العمود ده: شغّل "
+                "backfill_history.py مرة، أو امنح مستخدم القاعدة صلاحية ALTER على "
+                "الجدول. الملف لم يتغير."
+            ) from exc
+    raise SourceError(
+        "عمود issue_date مش موجود في جدول العوائد ومقدرناش نضيفه "
+        f"({type(first_error).__name__}). المزامنة محتاجة العمود ده: شغّل "
+        "backfill_history.py مرة، أو امنح مستخدم القاعدة صلاحية ALTER على "
+        "الجدول. الملف لم يتغير."
+    ) from first_error
 
 
 def read_postgres(
@@ -245,7 +271,7 @@ def read_postgres(
                     raise
                 # قاعدة جديدة لم يُشغَّل عليها backfill_history: نضيف العمود
                 # بمهاجرة التطبيق نفسها، وبعدين نقرا تاني على نفس الاتصال.
-                ensure_issue_column(uri, migrate=migrate)
+                ensure_issue_column(uri, cursor=cur, migrate=migrate)
                 cur.execute(SELECT_SQL)
                 raw = cur.fetchall()
     except SourceError:
