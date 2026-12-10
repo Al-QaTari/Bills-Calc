@@ -760,20 +760,6 @@ div[data-testid="stVerticalBlock"] .card,div[data-testid="stHorizontalBlock"] .c
     color: var(--color-danger-text);
 }
 
-/* عدّاد التنبيهات جنب العنوان */
-.admin-headcount {
-    font-size: 13px;
-    color: var(--text-muted);
-    text-align: end;
-    white-space: nowrap;
-}
-.admin-headcount b {
-    font-size: 15px;
-    font-weight: 800;
-    color: var(--text-primary);
-    font-variant-numeric: tabular-nums;
-}
-
 /* كروت التبويبات: إطار داخلي عشان الأبعاد ما تتغيرش */
 .st-key-admin_tests_card,
 .st-key-admin_update_card,

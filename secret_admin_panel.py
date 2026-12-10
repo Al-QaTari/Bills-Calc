@@ -235,6 +235,8 @@ class AlertManager:
                 logger.warning(f"تعذر قراءة عدد التنبيهات من القاعدة ({e})")
         return {
             "total_alerts": total,
+            # عدد اللي في الملف المحلي بس: اللي الزرار بيقدر يمسحه فعلًا.
+            "cache_alerts": len(self.cache.get("alerts", {})),
             "last_cleanup": self.cache.get("last_cleanup", "غير متوفر"),
             "cache_file_exists": os.path.exists(ALERT_CACHE_FILE),
         }
@@ -711,34 +713,28 @@ class SecretAdminPanel:
             return
         stats = self.alert_manager.get_stats()
 
-        title_col, util_col = st.columns([1.2, 1], vertical_alignment="center")
+        title_col, clear_col = st.columns([1.2, 1], vertical_alignment="center")
         with title_col:
             self.ui.render_header("تنبيهات تليجرام", "📱")
-        with util_col:
-            count_col, clear_col = st.columns([0.7, 1.5], vertical_alignment="center")
-            with count_col:
-                st.markdown(
-                    "<div class='admin-headcount'>التنبيهات المخزنة: "
-                    f"<b>{stats['total_alerts']}</b></div>",
-                    unsafe_allow_html=True,
-                )
-            with clear_col:
+        with clear_col:
+            # مفيش عدّاد للتنبيهات المسجلة: الجدول سجل إرسال ومنع تكرار، مش تنبيهات
+            # مستنية توصله، وعرض رقمه كان بيوهم بغير كده.
+            # والزرار بيظهر بس لما يكون فيه ذاكرة مؤقتة محلية فيها حاجة تتشال،
+            # عشان اللوحة ماتقولش له أبدًا «مفيش حاجة تمسحها».
+            if stats["cache_alerts"]:
                 if st.button(
-                    "مسح ذاكرة التنبيهات المؤقتة 🗑️",
+                    "مسح الذاكرة المؤقتة المحلية 🗑️",
                     key="admin_clear_alert_cache",
                 ):
                     cleared = self.alert_manager.clear_cache()
-                    # نقرا الكاش من جديد عشان العدّاد يتحدّث من غير rerun للصفحة كلها
                     self.alert_manager = AlertManager(
                         engine=getattr(self.data_store, "engine", None)
                     )
                     if cleared:
                         notify(
                             "success",
-                            f"تم مسح {counted(cleared, 'alert')} من الذاكرة المؤقتة.",
+                            f"تم مسح {counted(cleared, 'alert')} من الذاكرة المؤقتة المحلية.",
                         )
-                    else:
-                        notify("info", "لا توجد ذاكرة مؤقتة لمسحها.")
 
         self.ui.render_hairline()
 
@@ -806,7 +802,7 @@ class SecretAdminPanel:
                 st.markdown(
                     "<div class='admin-note admin-note-danger'>"
                     "<b>⚠️ إرسال إجباري:</b>"
-                    "<span>هذا الزر سيتجاهل ذاكرة التخزين المؤقت ويرسل جميع "
+                    "<span>هذا الزر سيتجاهل سجل الإرسال ويرسل جميع "
                     "التغييرات المكتشفة حاليًا، حتى لو تم إرسالها من قبل.</span>"
                     "</div>",
                     unsafe_allow_html=True,
