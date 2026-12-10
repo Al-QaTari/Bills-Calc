@@ -116,10 +116,10 @@ display_primary_results(r, face_value=25000, yield_rate=25.13, tenor=91, tax_rat
     assert "إجمالي المبلغ عند الاستحقاق" in body
     assert "25,000.00" in body
     # سطر الشرح: الضريبة اللي بتفضل في الحساب والقيمة الاسمية اللي بترجع
-    assert "لو سيبت الضريبة" in body
+    assert "إذا تركت الضريبة" in body
     assert "294.79" in body
     # الأرقام في السطر بأرقام مجردة، من غير كلمة "جنيه"
-    caption = [m.value for m in at.markdown if "لو سيبت الضريبة" in m.value][0]
+    caption = [m.value for m in at.markdown if "إذا تركت الضريبة" in m.value][0]
     assert "جنيه" not in caption
     assert "(294.79)" in caption
     assert "(25,000.00)" in caption
@@ -196,7 +196,7 @@ display_primary_results(r, face_value=100000, yield_rate=22.5, tenor=182, tax_ra
     )
     expected_tax = f"{float(r.tax_amount):,.2f}"
 
-    caption = [m.value for m in at.markdown if "لو سيبت الضريبة" in m.value][0]
+    caption = [m.value for m in at.markdown if "إذا تركت الضريبة" in m.value][0]
     assert f"({expected_tax})" in caption
     assert "(100,000.00)" in caption
     # أرقام المثال التاني مش ثابتة في السطر

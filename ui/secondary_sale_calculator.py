@@ -21,8 +21,10 @@ from ui.portfolio import render_sale_to_ledger
 from utils import (
     counted,
     format_currency,
+    format_face_value,
     isolate_ltr,
     notify,
+    parse_face_value,
     prepare_arabic_text,
     validate_face_value,
 )
@@ -137,14 +139,15 @@ def render_secondary_sale_calculator():
         # --- Input Fields ---
         row1_col1, row1_col2, row1_col3 = st.columns(3)
         with row1_col1:
-            face_value = st.number_input(
+            # حقل نصي منسّق زي الحاسبة الأساسية: 25,000 مش 25000، والفاصلة
+            # بتتشال عند القراءة قبل أي حساب
+            raw_face = st.text_input(
                 prepare_arabic_text("القيمة الاسمية (جنيه)"),
-                min_value=0.0,
-                value=25000.0,
-                step=C.T_BILL_AMOUNT_STEP,
-                format="%.0f",
+                value=format_face_value(C.MIN_T_BILL_AMOUNT),
                 key="sec_face_value",
             )
+            parsed_face = parse_face_value(raw_face)
+            face_value = float("nan") if parsed_face is None else parsed_face
         with row1_col3:
             original_tenor = st.selectbox(
                 prepare_arabic_text("أجل الإذن الأصلي"),
@@ -182,21 +185,31 @@ def render_secondary_sale_calculator():
         with row2_col1:
             tenor_days = calc_days(original_tenor, hist_df)
             max_holding = tenor_days - 1
+            # «أقل من الأجل» قاعدة عمل، فبتتفحص هنا برسالة عربية واضحة؛
+            # max_value بتاع Streamlit كان بيطلع رسالة إنجليزية مقصوصة جوه إطار الحقل
             holding_days = st.number_input(
                 prepare_arabic_text("عدد أيام الاحتفاظ"),
                 min_value=1,
-                max_value=max_holding,
                 value=min(30, max_holding),
                 step=1,
                 key="sec_holding",
             )
+            holding_error = (
+                prepare_arabic_text(
+                    "أيام الاحتفاظ يجب أن تكون أقل من أجل الإذن الأصلي."
+                )
+                if holding_days >= tenor_days
+                else None
+            )
+            if holding_error:
+                notify("error", holding_error)
         with row2_col2:
             tax_rate = st.number_input(
                 prepare_arabic_text("معدل الضريبة (%)"),
                 min_value=0.0,
                 value=C.DEFAULT_TAX_RATE_PERCENT,
                 step=0.1,
-                format="%.1f",
+                format="%.0f",
                 key="sec_tax",
             )
         with row2_col3:
@@ -241,19 +254,18 @@ def render_secondary_sale_calculator():
         unsafe_allow_html=True,
     )
     st.markdown(
-        "<div class='metric-caption'>لو وقع في عطلة، التحصيل أول يوم عمل</div>",
+        "<div class='metric-caption'>إذا وقع في عطلة، فالتحصيل أول يوم عمل</div>",
         unsafe_allow_html=True,
     )
 
     face_value_error = validate_face_value(face_value)
     if face_value_error:
         notify("error", prepare_arabic_text(face_value_error))
-
     calculate_button = st.button(
         "تحليل البيع الثانوي 💸",
         type="primary",
         width="stretch",
-        disabled=bool(face_value_error),
+        disabled=bool(face_value_error or holding_error),
     )
 
     result_to_display = None
@@ -305,7 +317,7 @@ def render_secondary_sale_calculator():
         )
 
         st.info(
-            "💡 **ملاحظة مهمة:** معادلة البيع الثانوي تحسب السعر الذي يجب بيعه به لتحقيق العائد المطلوب في السوق الثانوي. كلما زاد العائد الثانوي، انخفض سعر البيع."
+            "💡 **ملاحظة مهمة:** معادلة البيع الثانوي تحسب السعر الذي يجب أن يُباع به الإذن لتحقيق العائد المطلوب في السوق الثانوي. كلما زاد العائد الثانوي، انخفض سعر البيع."
         )
 
 

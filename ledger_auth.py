@@ -113,6 +113,10 @@ def require_auth(key: str) -> bool:
         )
         submitted = st.form_submit_button("دخول")
     if submitted:
+        # حقل فاضي مش محاولة خاطئة: رسالة واضحة، ومن غير ما تتحسب في العدّاد
+        if not (pwd or "").strip():
+            notify("error", "أدخل كلمة المرور أولًا.")
+            return False
         if check_password(pwd):
             st.session_state[_AUTH_KEY] = time.time() + C.LEDGER_SESSION_TIMEOUT_SECONDS
             st.session_state[_ATTEMPTS_KEY] = 0

@@ -872,7 +872,7 @@ def _handle_layout_changed(reason: str) -> None:
     if not claim_alert_key(key):
         return
     _post_alarm_text(
-        "صفحة نتائج البنك المركزي فيها محتوى مكان النتائج لكن مش مقروء. "
+        "صفحة نتائج البنك المركزي تحتوي محتوى في موضع النتائج لكنه غير مقروء. "
         f"السبب: {reason}"
     )
 
@@ -893,8 +893,8 @@ def _check_missed_auction(db_adapter) -> None:
     if not claim_alert_key(f"missed_auction:{auction_date}"):
         return
     _post_alarm_text(
-        f"عطاء يوم {auction_date} فات من غير ما تتحفظ نتيجته. "
-        f"آخر جلسة محفوظة: {latest or 'مفيش'}."
+        f"عطاء يوم {auction_date} انقضى دون حفظ نتيجته. "
+        f"آخر جلسة محفوظة: {latest or 'لا يوجد'}."
     )
 
 
@@ -1025,7 +1025,7 @@ def _check_and_send_telegram_alerts_blocking(db_adapter):
         ALERT_SUMMARY = "التنبيهات معطلة (ALERTS_ENABLED)"
         return
 
-    logger.info("ℹ️ بدء فحص تغييرات العائد لإرسال تنبيجرام...")
+    logger.info("ℹ️ بدء فحص تغييرات العائد لإرسال تنبيهات تليجرام...")
     try:
         manager = AlertManager(engine=getattr(db_adapter, "engine", None))
         threshold = float(os.environ.get("ALERTS_THRESHOLD", "0.5"))
@@ -1041,7 +1041,7 @@ def _check_and_send_telegram_alerts_blocking(db_adapter):
         new_alerts = [a for a in alerts if not manager.is_duplicate(a)]
         if not new_alerts:
             logger.info("ℹ️ التغييرات المكتشفة تم إرسالها من قبل.")
-            ALERT_SUMMARY = f"اتبعت قبل كده ({len(alerts)} تغيير)، مفيش تنبيه جديد"
+            ALERT_SUMMARY = f"أُرسل سابقًا ({len(alerts)} تغيير)، لا يوجد تنبيه جديد"
             return
 
         logger.info(f"🔔 يوجد {len(new_alerts)} تنبيه جديد سيتم إرساله...")
@@ -1138,8 +1138,8 @@ async def main(force_refresh: bool):
                     logger.error(f"⚠️ شكل صفحة النتائج اتغير: {reason}")
                 else:
                     logger.info(
-                        "ℹ️ صفحة النتائج مش منشورة النهاردة (مفيش نتائج جديدة) — "
-                        "التشغيلة ناجحة، مش محتاجة تنبيه."
+                        "ℹ️ صفحة النتائج غير منشورة اليوم (لا توجد نتائج جديدة) — "
+                        "التشغيل ناجح ولا يحتاج تنبيهًا."
                     )
                 updated = False
                 save_success = True

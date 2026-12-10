@@ -466,7 +466,7 @@ def get_db_manager(
         except Exception as e:
             logger.warning(
                 f"⚠️ فشل الاتصال بقاعدة بيانات PostgreSQL: {e}. "
-                "سيتم استخدام SQLite للطلب ده فقط، والطلب التالي سيعيد المحاولة."
+                "سيتم استخدام SQLite لهذا الطلب فقط، والطلب التالي سيعيد المحاولة."
             )
 
     # 2. في حالة عدم وجود POSTGRES_URI أو فشل الاتصال، يتم استخدام SQLite

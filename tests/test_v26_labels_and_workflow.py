@@ -70,6 +70,17 @@ def _workflow_steps(text):
     return [step for job in doc["jobs"].values() for step in job.get("steps", [])]
 
 
+def _workflow(path):
+    return yaml.safe_load(path.read_text(encoding="utf-8"))
+
+
+def _scheduled_workflow():
+    return _workflow(
+        Path(__file__).resolve().parent.parent
+        / ".github/workflows/scheduled_scrape.yml"
+    )
+
+
 def test_scheduled_workflow_runs_backfill_insert_only_and_never_fails_the_scrape():
     path = (
         Path(__file__).resolve().parent.parent
@@ -83,8 +94,72 @@ def test_scheduled_workflow_runs_backfill_insert_only_and_never_fails_the_scrape
     step = steps[index]
     assert step.get("continue-on-error") is True
     assert "--apply" in step["run"]
-    assert "sqlite:data/cbe_historical_data.db" in step["run"]
     assert step["env"]["POSTGRES_URI"] == "${{ secrets.POSTGRES_URI }}"
     # بعد التحديث وقبل الـ commit اللي بيحفظ نسخة SQLite
     assert names.index("Run data update script") < index
     assert index < names.index("Commit and push if data changed")
+
+
+def test_backfill_writes_postgres_only():
+    """نسخة SQLite مابقتش شغل الملء التاريخي: ليها وظيفة لوحدها بتشتغل دايمًا."""
+    steps = _workflow_steps(
+        (
+            Path(__file__).resolve().parent.parent
+            / ".github/workflows/scheduled_scrape.yml"
+        ).read_text(encoding="utf-8")
+    )
+    step = next(s for s in steps if "backfill_history.py" in (s.get("run") or ""))
+    assert "--target postgres" in step["run"]
+    assert "sqlite:" not in step["run"]
+
+
+# ------------------------------------------------- وظيفة مزامنة نسخة SQLite
+
+
+def test_the_sync_job_runs_on_every_dispatch_regardless_of_the_gate():
+    """من غير needs: عشان تشتغل في التشغيلات اللي البوابة بتتخطى فيها السحب."""
+    job = _scheduled_workflow()["jobs"]["sqlite-sync"]
+    assert "needs" not in job
+    assert job["permissions"]["contents"] == "write"
+    assert job["concurrency"]["group"] == "data-commit"
+
+
+def test_the_sync_job_runs_the_script_and_never_hides_a_failure():
+    steps = _scheduled_workflow()["jobs"]["sqlite-sync"]["steps"]
+    step = next(s for s in steps if "sync_sqlite_copy.py" in (s.get("run") or ""))
+    assert step["id"] == "sync"
+    # من غير continue-on-error: أي فشل بيخلّي التشغيلة حمرا
+    assert "continue-on-error" not in step
+    assert step["env"]["POSTGRES_URI"] == "${{ secrets.POSTGRES_URI }}"
+
+
+def test_the_sync_job_commits_only_that_file_and_only_when_it_changed():
+    steps = _scheduled_workflow()["jobs"]["sqlite-sync"]["steps"]
+    step = next(s for s in steps if "git-auto-commit-action" in (s.get("uses") or ""))
+    assert step["with"]["file_pattern"] == "data/cbe_historical_data.db"
+    assert step["if"] == "steps.sync.outputs.changed == 'true'"
+    assert "steps.sync.outputs.newest" in step["with"]["commit_message"]
+
+
+def test_the_sync_job_tells_him_on_telegram_when_it_fails():
+    steps = _scheduled_workflow()["jobs"]["sqlite-sync"]["steps"]
+    step = next(s for s in steps if "--notify-failure" in (s.get("run") or ""))
+    assert step["if"] == "failure()"
+    assert "secrets.TELEGRAM_BOT_TOKEN" in step["env"]["TELEGRAM_BOT_TOKEN"]
+    assert "secrets.TELEGRAM_CHAT_ID" in step["env"]["TELEGRAM_CHAT_ID"]
+    # لو السكربت نفسه مش موجود، curl بيبعت برضه
+    assert "curl" in step["run"]
+
+
+def test_the_manual_sync_runs_the_same_script():
+    """مسار واحد للكتابة في الملف: السكربت، مش update_data من غير قاعدة."""
+    doc = _workflow(
+        Path(__file__).resolve().parent.parent
+        / ".github/workflows/manual_sqlite_sync.yml"
+    )
+    steps = doc["jobs"]["sync-sqlite"]["steps"]
+    runs = [s.get("run") or "" for s in steps]
+    assert any("sync_sqlite_copy.py" in run for run in runs)
+    assert not any("update_data.py" in run for run in runs)
+    assert not any("playwright" in run.lower() for run in runs)
+    assert doc["jobs"]["sync-sqlite"]["concurrency"]["group"] == "data-commit"

@@ -563,7 +563,7 @@ def test_update_progress_poller_renders_nothing(monkeypatch):
     )
 
 
-def test_notify_success_auto_dismisses_error_persists(monkeypatch):
+def test_notify_success_and_error_both_auto_dismiss(monkeypatch):
     import utils
 
     calls = []
@@ -575,7 +575,9 @@ def test_notify_success_auto_dismisses_error_persists(monkeypatch):
     ms = lambda h: int(h.split('data-ms="')[1].split('"')[0])  # noqa: E731
     assert ms(calls[0]) == utils.TOAST_SUCCESS_SECONDS * 1000 <= 15000
     assert ms(calls[1]) == utils.TOAST_SUCCESS_SECONDS * 1000
-    assert ms(calls[2]) == 0 and ms(calls[3]) == 0  # الخطأ/التحذير مبيختفوش لوحدهم
+    # الأخطاء والتحذيرات بقت بتختفي لوحدها بعد مدة أطول من رسائل النجاح
+    assert ms(calls[2]) == utils.TOAST_ERROR_SECONDS * 1000 == 20000
+    assert ms(calls[3]) == utils.TOAST_ERROR_SECONDS * 1000
     assert 'data-level="error"' in calls[2] and 'data-level="warning"' in calls[3]
     assert (
         "&lt;b&gt;" in calls[2] and "<b>" not in calls[2]

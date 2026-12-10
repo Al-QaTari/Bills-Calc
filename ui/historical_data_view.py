@@ -15,6 +15,9 @@ from state_manager import StateManager
 from tenors import normalize_tenor_column, tenor_color
 from utils import counted, prepare_arabic_text
 
+# عمود التاريخ المشتق اللي بيغذّي الرسم والتصفية (تاريخ الجلسة، مش وقت السحب)
+DATE_AXIS = "_session_date_dt"
+
 # نص العرض بس. القيم نفسها ثابتة عشان مقارنات الفلترة وحالة الجلسة ما تتأثرش.
 _DATE_FILTER_LABELS = {
     "فترة محددة": "فترة محددة",
@@ -47,12 +50,30 @@ def render_historical_data_view():
         st.error(prepare_arabic_text("⚠️ لا توجد بيانات تاريخية متاحة."))
         return
 
-    df[C.DATE_COLUMN_NAME] = pd.to_datetime(df[C.DATE_COLUMN_NAME])
-    df = df.sort_values(by=C.DATE_COLUMN_NAME)
+    # محور التاريخ في الواجهة هو تاريخ الجلسة (العطاء) نفسه، مش وقت السحب:
+    # scrape_date بيتسجل 22:00 UTC ليلة العطاء، فكان الرسم وحدود التصفية بيظهروا
+    # يومًا قبل تاريخ الجلسة اللي في الكروت والشريط. عمود مشتق هنا فقط،
+    # والبيانات المخزنة ما بتتغيرش.
+    df[DATE_AXIS] = pd.to_datetime(
+        df[C.SESSION_DATE_COLUMN_NAME], format="%d/%m/%Y", errors="coerce"
+    )
+    # بعض المصادر بتكتب التاريخ ISO (YYYY-MM-DD)؛ بنقراه كمان بدل ما السطر يضيع
+    iso_rows = df[DATE_AXIS].isna()
+    if iso_rows.any():
+        df.loc[iso_rows, DATE_AXIS] = pd.to_datetime(
+            df.loc[iso_rows, C.SESSION_DATE_COLUMN_NAME],
+            format="%Y-%m-%d",
+            errors="coerce",
+        )
+    df = df.dropna(subset=[DATE_AXIS])
+    if df.empty:
+        st.error(prepare_arabic_text("⚠️ لا توجد بيانات تاريخية متاحة."))
+        return
+    df = df.sort_values(by=DATE_AXIS)
 
     all_tenors = sorted(df[C.TENOR_COLUMN_NAME].unique())
-    min_date = df[C.DATE_COLUMN_NAME].min().date()
-    max_date = df[C.DATE_COLUMN_NAME].max().date()
+    min_date = df[DATE_AXIS].min().date()
+    max_date = df[DATE_AXIS].max().date()
 
     # نفس لوحة ألوان الآجال في الكروت: المفتاح لازم يطابق نص المحور/الأسطورة نفسه
     # (counted)، وإلا اللون يضيع بصمت
@@ -86,6 +107,8 @@ def render_historical_data_view():
                 format_func=lambda v: _DATE_FILTER_LABELS[v],
             )
 
+            # كل وضع بيحدد الطرفين بنفسه: قبل كده سلسلة else كانت بتكتب فوق
+            # تاريخ البداية اللي اختاره المستخدم في وضع «فترة محددة».
             if date_filter_type == "فترة محددة":
                 start_date = st.date_input(
                     "تاريخ البداية",
@@ -96,16 +119,17 @@ def render_historical_data_view():
                 end_date = st.date_input(
                     "تاريخ النهاية", max_date, min_value=min_date, max_value=max_date
                 )
-            else:
+            elif date_filter_type == "آخر 30 يوم":
                 end_date = max_date
-
-            if date_filter_type == "آخر 30 يوم":
                 start_date = max(min_date, (max_date - timedelta(days=30)))
             elif date_filter_type == "آخر 90 يوم":
+                end_date = max_date
                 start_date = max(min_date, (max_date - timedelta(days=90)))
             elif date_filter_type == "آخر سنة":
+                end_date = max_date
                 start_date = max(min_date, (max_date - timedelta(days=365)))
-            else:
+            else:  # كل البيانات
+                end_date = max_date
                 start_date = min_date
 
         with col2:
@@ -121,8 +145,8 @@ def render_historical_data_view():
 
     filtered_df = df[
         (df[C.TENOR_COLUMN_NAME].isin(selected_tenors))
-        & (df[C.DATE_COLUMN_NAME].dt.date >= start_date)
-        & (df[C.DATE_COLUMN_NAME].dt.date <= end_date)
+        & (df[DATE_AXIS].dt.date >= start_date)
+        & (df[DATE_AXIS].dt.date <= end_date)
     ].copy()  # إنشاء نسخة لتجنب SettingWithCopyWarning
 
     if filtered_df.empty:
@@ -139,12 +163,12 @@ def render_historical_data_view():
         counted(t, "day") for t in filtered_df[C.TENOR_COLUMN_NAME]
     ]
     # ترتيب الآجال تصاعديًا عشان الأسطورة وترتيب الخطوط يطلعوا مرتبين
-    filtered_df = filtered_df.sort_values([C.TENOR_COLUMN_NAME, C.DATE_COLUMN_NAME])
+    filtered_df = filtered_df.sort_values([C.TENOR_COLUMN_NAME, DATE_AXIS])
 
     if chart_type == "خط متصل":
         fig = px.line(
             filtered_df,
-            x=C.DATE_COLUMN_NAME,
+            x=DATE_AXIS,
             y=C.YIELD_COLUMN_NAME,
             color="tenor_label",
             labels={"tenor_label": "أجل الاستحقاق"},
@@ -162,7 +186,7 @@ def render_historical_data_view():
     elif chart_type == "نقاط":
         fig = px.scatter(
             filtered_df,
-            x=C.DATE_COLUMN_NAME,
+            x=DATE_AXIS,
             y=C.YIELD_COLUMN_NAME,
             color="tenor_label",
             labels={"tenor_label": "أجل الاستحقاق"},
@@ -192,8 +216,13 @@ def render_historical_data_view():
         fig.update_layout(
             xaxis_title="أجل الاستحقاق",
         )
-        # توحيد سمك ونوع حدود الأعمدة
-        fig.update_traces(marker_line_width=2, marker_line_color="#333")
+        # توحيد سمك ونوع حدود الأعمدة، والقيمة بنسبة مئوية زي باقي الرسوم
+        fig.update_traces(
+            marker_line_width=2,
+            marker_line_color="#333",
+            texttemplate="%{y:.2f}%",
+            textposition="outside",
+        )
 
     # إضافة تنسيق إضافي للرسم البياني
     fig.update_layout(

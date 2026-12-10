@@ -23,7 +23,7 @@ def test_holiday_landing_date_is_not_shifted():
 
 
 def test_caption_under_the_date_cards_explains_holiday_collection():
-    assert "لو وقع في عطلة، التحصيل أول يوم عمل" in SRC
+    assert "إذا وقع في عطلة، فالتحصيل أول يوم عمل" in SRC
     # السطر تحت كروت التواريخ، ومفيش أي إزاحة لأول يوم عمل في الكود
     assert "maturity_date_for(sale_date, remaining_days)" in SRC
     for banned in ("BDay", "business_day", "CustomBusinessDay", "bdate_range"):
