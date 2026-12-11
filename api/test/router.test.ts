@@ -31,6 +31,35 @@ describe('health', () => {
   });
 });
 
+describe('no response may be stored by a shared cache', () => {
+  it('marks an error private and names Authorization in Vary', async () => {
+    const res = await call('/v1/me');
+    expect(res.status).toBe(401);
+    expect(res.headers.get('cache-control')).toContain('no-store');
+    expect(res.headers.get('cache-control')).toContain('private');
+    expect((res.headers.get('vary') ?? '').toLowerCase()).toContain('authorization');
+  });
+
+  it('does the same for a 404, a 400 and a preflight', async () => {
+    const notFound = await call('/v1/nope');
+    expect(notFound.headers.get('cache-control')).toContain('no-store');
+
+    const badBody = await call('/v1/auth/google', { method: 'POST', body: 'x' });
+    expect(badBody.headers.get('cache-control')).toContain('no-store');
+
+    const preflight = await call('/v1/snapshot', {
+      method: 'OPTIONS',
+      headers: { origin: 'https://al-qatari.github.io' },
+    });
+    expect(preflight.headers.get('cache-control')).toContain('no-store');
+  });
+
+  it('does not leave health cacheable either', async () => {
+    const res = await call('/v1/health');
+    expect(res.headers.get('cache-control')).toContain('no-store');
+  });
+});
+
 describe('CORS', () => {
   it('answers a preflight from the Pages origin', async () => {
     const res = await call('/v1/auth/google', {
@@ -69,25 +98,57 @@ describe('routing and errors', () => {
     expect(await res.json()).toMatchObject({ error: { code: 'session_missing' } });
   });
 
-  it('asks for a session before the code flow will talk', async () => {
+  it('guards the code claim like every other signed-in route', async () => {
     const res = await jsonPost('/v1/auth/code', { code: '123456' });
     expect(res.status).toBe(401);
     expect(await res.json()).toMatchObject({ error: { code: 'session_missing' } });
   });
 
-  it('routes a bill path to the ledger, not to the 404', async () => {
-    const res = await call('/v1/ledger/bills/12', {
-      method: 'PATCH',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ version: 1 }),
-    });
-    // No session: refused before anything touches the database.
+  it('says plainly that the Telegram reminder is not built yet', async () => {
+    const res = await jsonPost('/v1/admin/accounts/11111111-1111-1111-1111-111111111111/remind', {});
     expect(res.status).toBe(401);
   });
 
-  it('hides the verify probe unless it is switched on', async () => {
+  it('has no route for an admin path that does not exist', async () => {
+    const res = await jsonPost('/v1/admin/nonsense', {});
+    expect(res.status).toBe(404);
+  });
+
+  it('guards every data route before touching the database', async () => {
+    for (const [path, method] of [
+      ['/v1/snapshot', 'GET'],
+      ['/v1/ledger/preview', 'POST'],
+      ['/v1/ledger/bills', 'POST'],
+      ['/v1/ledger/bills/11111111-1111-1111-1111-111111111111', 'PATCH'],
+      ['/v1/ledger/bills/11111111-1111-1111-1111-111111111111', 'DELETE'],
+      ['/v1/ledger/bills/11111111-1111-1111-1111-111111111111/confirm', 'POST'],
+      ['/v1/admin/db', 'GET'],
+    ] as const) {
+      const res = await call(path, {
+        method,
+        headers: { 'content-type': 'application/json' },
+        body: method === 'GET' ? undefined : '{}',
+      });
+      expect(res.status, `${method} ${path}`).toBe(401);
+      expect(await res.json()).toMatchObject({ error: { code: 'session_missing' } });
+    }
+  });
+
+  it('treats a trailing slash as the same path', async () => {
+    const res = await call('/v1/snapshot/');
+    expect(res.status).toBe(401);
+  });
+
+  it('has no debug probe at all any more', async () => {
     const res = await jsonPost('/v1/auth/verify', { idToken: 'x' });
     expect(res.status).toBe(404);
+  });
+
+  it('guards account deletion and notification marking', async () => {
+    for (const path of ['/v1/account/delete', '/v1/notifications/read']) {
+      const res = await jsonPost(path, {});
+      expect(res.status, path).toBe(401);
+    }
   });
 
   it('reports a missing database instead of crashing', async () => {

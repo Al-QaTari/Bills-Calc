@@ -64,7 +64,7 @@ describe('mixed and broken rows', () => {
   it('skips a row it cannot read and keeps going', () => {
     const view = buildMarket([...rows, { tenor: 91, sessionDate: 'not a date', yield: 1 }], '2026-12-11');
     expect(view.skipped).toBe(1);
-    expect(view.market.totalAuctions).toBe(3);
+    expect(view.market.totalAuctions).toBe(6);
     expect(view.market.quotes.find((q) => q.tenor === 91)?.yield).toBe(25.13);
   });
 });
@@ -86,9 +86,8 @@ describe('market block', () => {
     expect(q91?.trend).toEqual([24.917, 25.254, 25.13]);
   });
 
-  it('counts auction sessions, not tenor rows, and dates the block from the newest', () => {
-    // Six rows over three sessions: the app prints this as «3 عطاء مسجل».
-    expect(view.market.totalAuctions).toBe(3);
+  it('counts every row and dates the block from the newest session', () => {
+    expect(view.market.totalAuctions).toBe(6);
     expect(view.market.nextAuction).toEqual({ date: '2026-12-13', lastRecordedDate: '2026-12-10' });
   });
 

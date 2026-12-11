@@ -1,92 +1,231 @@
+import { db, withAccount } from '../db';
 import { ApiError } from '../errors';
-import { json } from '../http';
-import { db } from '../db';
-import { requireSession } from './auth';
-import type { Session, SessionDeps } from './auth';
-import { assertMultiAccountEnabled } from '../accounts';
-import { assertPending, postgresCodes } from '../codes_store';
-import type { CodeStore } from '../codes';
-import type { Sql } from '../db';
+import { json, readJson } from '../http';
 import type { Env } from '../env';
+import { assertMultiAccountEnabled } from '../accounts';
+import { CODE_TTL_HOURS, generateCode, hashCode } from '../codes';
+import { requireSession, type Session } from './auth';
 
-export interface AdminStore {
-  reject(accountId: string): Promise<void>;
-}
-
-export function postgresAdmin(sql: Sql): AdminStore {
-  return {
-    async reject(accountId) {
-      // Blocked, not deleted: the row is the record that this signup was
-      // turned down, and the email stays blocked from signing up again.
-      await sql`
-        update accounts set state = 'blocked'
-        where id = ${accountId}::uuid and state = 'pendingApproval'`;
-    },
-  };
-}
-
-export interface AdminDeps extends SessionDeps {
-  codes?: CodeStore;
-  admin?: AdminStore;
-}
+/**
+ * Admin actions. He is the only admin, and every action that could create or
+ * activate a second account goes through assertMultiAccountEnabled, which is
+ * refused until MULTI_ACCOUNT_ENABLED is "1".
+ */
 
 function requireAdmin(session: Session): void {
   if (!session.account.isAdmin) {
-    throw new ApiError(403, 'not_admin', 'هذا الإجراء للإدارة فقط.');
+    throw new ApiError(403, 'not_admin', 'هذا الإجراء للمدير فقط.');
   }
 }
 
-function accountId(value: string | undefined): string {
-  const id = String(value ?? '');
-  if (!/^[0-9a-f-]{36}$/i.test(id)) {
-    throw new ApiError(404, 'account_not_found', 'هذا الحساب غير موجود.');
+function uuidParam(value: string): string {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)) {
+    throw new ApiError(404, 'account_not_found', 'الحساب غير موجود.');
   }
-  return id;
+  return value;
+}
+
+async function issueCode(env: Env, accountId: string): Promise<{ code: string; expiresAt: string }> {
+  const code = generateCode();
+  const hash = await hashCode(code, accountId, env.SESSION_SECRET);
+  const result = await withAccount(db(env), accountId, async (tx) => {
+    await tx.unsafe(
+      `update access_codes set revoked_at = now()
+        where account_id = $1::uuid and used_at is null and revoked_at is null`,
+      [accountId],
+    );
+    const rows = await tx.unsafe<{ expires_at: string }[]>(
+      `insert into access_codes (account_id, code_hash, expires_at)
+       values ($1::uuid, $2, now() + ($3 || ' hours')::interval)
+       returning expires_at::text as expires_at`,
+      [accountId, hash, String(CODE_TTL_HOURS)],
+    );
+    const row = rows[0];
+    if (!row) throw new ApiError(500, 'code_issue_failed', 'تعذّر إصدار الكود.');
+    return row;
+  });
+  return { code, expiresAt: result.expires_at };
+}
+
+/** POST /v1/admin/requests/{id}/approve: approve a pending signup and issue its code. */
+export async function postApprove(request: Request, env: Env, id: string): Promise<Response> {
+  const session = await requireSession(request, env);
+  requireAdmin(session);
+  assertMultiAccountEnabled(env);
+  const accountId = uuidParam(id);
+
+  const state = await withAccount(db(env), accountId, async (tx) => {
+    const rows = await tx.unsafe<{ state: string }[]>(
+      `select state from accounts where id = $1::uuid`,
+      [accountId],
+    );
+    return rows[0]?.state ?? null;
+  });
+  if (state === null) throw new ApiError(404, 'account_not_found', 'الحساب غير موجود.');
+  if (state !== 'pendingApproval') {
+    throw new ApiError(409, 'not_pending', 'هذا الحساب ليس في قائمة الانتظار.');
+  }
+
+  const issued = await issueCode(env, accountId);
+  return json({ accountId, code: issued.code, expiresAt: issued.expiresAt });
+}
+
+/** POST /v1/admin/requests/{id}/reject */
+export async function postReject(request: Request, env: Env, id: string): Promise<Response> {
+  const session = await requireSession(request, env);
+  requireAdmin(session);
+  const accountId = uuidParam(id);
+
+  const changed = await withAccount(db(env), accountId, async (tx) => {
+    const rows = await tx.unsafe<{ id: string }[]>(
+      `update accounts set state = 'blocked', blocked = true
+        where id = $1::uuid and state = 'pendingApproval'
+        returning id::text as id`,
+      [accountId],
+    );
+    return rows.length > 0;
+  });
+  if (!changed) throw new ApiError(404, 'request_not_found', 'لا يوجد طلب بهذا الرقم.');
+  return json({ ok: true });
+}
+
+/** POST /v1/admin/accounts/{id}/code: reissue a code (the old one dies). */
+export async function postIssueCode(request: Request, env: Env, id: string): Promise<Response> {
+  const session = await requireSession(request, env);
+  requireAdmin(session);
+  assertMultiAccountEnabled(env);
+  const accountId = uuidParam(id);
+  const issued = await issueCode(env, accountId);
+  return json({ accountId, code: issued.code, expiresAt: issued.expiresAt });
+}
+
+/** POST /v1/admin/accounts/{id}/suspend */
+export async function postSuspend(request: Request, env: Env, id: string): Promise<Response> {
+  const session = await requireSession(request, env);
+  requireAdmin(session);
+  const accountId = uuidParam(id);
+  if (accountId === session.account.id) {
+    throw new ApiError(400, 'cannot_suspend_self', 'لا يمكن إيقاف حسابك أنت.');
+  }
+
+  const rows = await withAccount(db(env), accountId, async (tx) =>
+    tx.unsafe<{ id: string }[]>(
+      `update accounts
+          set state = 'suspended', session_version = session_version + 1
+        where id = $1::uuid and state <> 'blocked'
+        returning id::text as id`,
+      [accountId],
+    ),
+  );
+  if (rows.length === 0) throw new ApiError(404, 'account_not_found', 'الحساب غير موجود.');
+  return json({ ok: true });
+}
+
+/** POST /v1/admin/accounts/{id}/resume */
+export async function postResume(request: Request, env: Env, id: string): Promise<Response> {
+  const session = await requireSession(request, env);
+  requireAdmin(session);
+  const accountId = uuidParam(id);
+
+  const rows = await withAccount(db(env), accountId, async (tx) =>
+    tx.unsafe<{ id: string }[]>(
+      `update accounts
+          set state = case when paid_until is null or paid_until >= current_date then 'active' else 'expired' end
+        where id = $1::uuid and state = 'suspended'
+        returning id::text as id`,
+      [accountId],
+    ),
+  );
+  if (rows.length === 0) throw new ApiError(404, 'account_not_found', 'الحساب غير موجود أو ليس موقوفًا.');
+  return json({ ok: true });
+}
+
+/** PATCH /v1/admin/accounts/{id}/subscription */
+export async function patchSubscription(request: Request, env: Env, id: string): Promise<Response> {
+  const session = await requireSession(request, env);
+  requireAdmin(session);
+  const accountId = uuidParam(id);
+  const body = await readJson<{ paidUntil?: string | null }>(request);
+
+  let paidUntil: string | null = null;
+  if (body.paidUntil !== null && body.paidUntil !== undefined) {
+    if (typeof body.paidUntil !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(body.paidUntil)) {
+      throw new ApiError(400, 'invalid_input', 'تاريخ الاشتراك غير صالح.');
+    }
+    paidUntil = body.paidUntil;
+  }
+
+  const rows = await withAccount(db(env), accountId, async (tx) =>
+    tx.unsafe<{ id: string }[]>(
+      `update accounts
+          set paid_until = $2::date,
+              state = case
+                        when state = 'blocked' then 'blocked'
+                        when state = 'suspended' then 'suspended'
+                        when $2::date is null or $2::date >= current_date then 'active'
+                        else 'expired'
+                      end
+        where id = $1::uuid
+        returning id::text as id`,
+      [accountId, paidUntil],
+    ),
+  );
+  if (rows.length === 0) throw new ApiError(404, 'account_not_found', 'الحساب غير موجود.');
+  return json({ ok: true, paidUntil });
+}
+
+/** POST /v1/admin/accounts/{id}/remind: Telegram reminder, phase 2. */
+export async function postRemind(request: Request, env: Env, id: string): Promise<Response> {
+  const session = await requireSession(request, env);
+  requireAdmin(session);
+  uuidParam(id);
+  throw new ApiError(501, 'not_implemented', 'تنبيهات تيليجرام لم تُبنَ بعد.');
 }
 
 /**
- * POST /v1/admin/requests/{accountId}/approve
+ * GET /v1/admin/db: which database role the Worker is actually using, and
+ * whether row-level security is really on for it.
  *
- * Approving a signup is the one admin action that can create a second active
- * account, so it is refused outright while MULTI_ACCOUNT_ENABLED is off. The
- * code is returned in clear exactly once: only its hash is stored.
+ * This exists because the isolation guarantee depends on the connection string
+ * belonging to `bills_api` and not to the table owner, and that is not something
+ * to take on trust from a dashboard field. Read-only, admin only, no customer data.
  */
-export async function approveRequest(
-  request: Request,
-  env: Env,
-  id: string | undefined,
-  deps: AdminDeps = {},
-): Promise<Response> {
-  const session = await requireSession(request, env, deps);
+export async function getDbDiagnostics(request: Request, env: Env): Promise<Response> {
+  const session = await requireSession(request, env);
   requireAdmin(session);
-  assertMultiAccountEnabled(env);
 
-  const target = accountId(id);
-  const account = await session.store.getById(target);
-  if (!account) throw new ApiError(404, 'account_not_found', 'هذا الحساب غير موجود.');
-  assertPending(account.state);
+  const rows = await withAccount(db(env), session.account.id, async (tx) =>
+    tx.unsafe<
+      {
+        role: string;
+        session_role: string;
+        row_security: string;
+        rls_enabled: boolean | null;
+        rls_forced: boolean | null;
+        visible_bills: number;
+        accounts: number;
+      }[]
+    >(
+      `select current_user as role,
+              session_user as session_role,
+              current_setting('row_security') as row_security,
+              (select relrowsecurity from pg_class where relname = 'tbill_purchases') as rls_enabled,
+              (select relforcerowsecurity from pg_class where relname = 'tbill_purchases') as rls_forced,
+              (select count(*)::int from tbill_purchases) as visible_bills,
+              (select count(*)::int from accounts) as accounts`,
+    ),
+  );
 
-  const codes = deps.codes ?? postgresCodes(db(env));
-  const issued = await codes.issue(target);
-  return json({ ok: true, code: issued.code, expiresAt: issued.expiresAt });
-}
-
-/** POST /v1/admin/requests/{accountId}/reject */
-export async function rejectRequest(
-  request: Request,
-  env: Env,
-  id: string | undefined,
-  deps: AdminDeps = {},
-): Promise<Response> {
-  const session = await requireSession(request, env, deps);
-  requireAdmin(session);
-  assertMultiAccountEnabled(env);
-
-  const target = accountId(id);
-  const account = await session.store.getById(target);
-  if (!account) throw new ApiError(404, 'account_not_found', 'هذا الحساب غير موجود.');
-  assertPending(account.state);
-
-  await (deps.admin ?? postgresAdmin(db(env))).reject(target);
-  return json({ ok: true });
+  const row = rows[0];
+  if (!row) throw new ApiError(500, 'db_probe_failed', 'تعذّر قراءة حالة القاعدة.');
+  return json({
+    role: row.role,
+    sessionRole: row.session_role,
+    rowSecurity: row.row_security,
+    rlsEnabled: row.rls_enabled,
+    rlsForced: row.rls_forced,
+    visibleBills: row.visible_bills,
+    accounts: row.accounts,
+    isolationEnforced: row.role === 'bills_api' && row.rls_enabled === true,
+  });
 }

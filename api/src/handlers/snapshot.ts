@@ -1,62 +1,336 @@
-import { json } from '../http';
-import { db } from '../db';
-import { requireActive, requireSession } from './auth';
-import type { SessionDeps } from './auth';
-import { cairoToday } from '../market';
-import { buildSnapshot } from '../snapshot';
-import { postgresSnapshotStore } from '../stores';
-import type { SnapshotStore } from '../stores';
+import { db, withAccount, type Sql } from '../db';
 import type { Env } from '../env';
+import { buildMarket, cairoToday, type AuctionRowInput } from '../market';
+import { ISO_TIMESTAMP_SQL, cairoClock, groupThousands } from '../format';
+import { walletView, type BillRow } from '../ledgerView';
+import { accountSummary } from '../accounts';
 import type { Account } from '../accounts';
-
-export interface SnapshotDeps extends SessionDeps {
-  snapshotStore?: SnapshotStore;
-}
+import { requireActive, requireSession } from './auth';
 
 /**
- * GET /v1/snapshot
+ * The one call the app makes to fill every screen.
  *
- * Everything the app renders, in one call and one database wake: the market
- * from the scraped CBE rows, the wallet from his bills, the notification
- * centre, and the admin block for his account only.
+ * Everything here runs inside a single transaction whose session variable is the
+ * account id, so row-level security has already decided which bills exist before
+ * any of this code sees them.
  */
-export async function getSnapshot(
-  request: Request,
-  env: Env,
-  deps: SnapshotDeps = {},
-): Promise<Response> {
-  const session = await requireSession(request, env, deps);
-  const account = requireActive(session);
-  return json(await loadSnapshotBody(account, env, deps));
+
+const BILL_COLUMNS = `
+  id::text as id,
+  created_on::text as created_at,
+  ${ISO_TIMESTAMP_SQL('coalesce(updated_at, created_on::timestamp)')} as updated_at,
+  face_value::float8 as face_value,
+  yield_rate::float8 as yield_rate,
+  tenor_days,
+  tax_rate::float8 as tax_rate,
+  purchase_price::float8 as purchase_price,
+  gross_return::float8 as gross_return,
+  tax_amount::float8 as tax_amount,
+  issue_date::text as issue_date,
+  maturity_date::text as maturity_date,
+  purchase_fee::float8 as purchase_fee,
+  redemption_fee::float8 as redemption_fee,
+  custody_fee::float8 as custody_fee,
+  coalesce(fees_confirmed, false) as fees_confirmed,
+  actual_purchase_debit_date::text as actual_purchase_debit_date,
+  actual_purchase_debit::float8 as actual_purchase_debit,
+  actual_credit_date::text as actual_credit_date,
+  actual_tax_debit::float8 as actual_tax_debit,
+  actual_fees::float8 as actual_fees,
+  note,
+  sold_on::text as sold_on,
+  sale_price::float8 as sale_price,
+  sale_tax::float8 as sale_tax,
+  sale_net::float8 as sale_net,
+  actual_proceeds::float8 as actual_proceeds,
+  confirmed_fields,
+  coalesce(version, 1) as version`;
+
+interface RawBill {
+  id: string;
+  created_at: string;
+  updated_at: string;
+  face_value: number;
+  yield_rate: number;
+  tenor_days: number;
+  tax_rate: number;
+  purchase_price: number;
+  gross_return: number;
+  tax_amount: number;
+  issue_date: string;
+  maturity_date: string;
+  purchase_fee: number | null;
+  redemption_fee: number | null;
+  custody_fee: number | null;
+  fees_confirmed: boolean;
+  actual_purchase_debit_date: string | null;
+  actual_purchase_debit: number | null;
+  actual_credit_date: string | null;
+  actual_tax_debit: number | null;
+  actual_fees: number | null;
+  note: string | null;
+  sold_on: string | null;
+  sale_price: number | null;
+  sale_tax: number | null;
+  sale_net: number | null;
+  actual_proceeds: number | null;
+  confirmed_fields: string | null;
+  version: number;
+}
+
+export function toBillRow(raw: RawBill): BillRow {
+  return {
+    id: raw.id,
+    createdAt: raw.created_at,
+    updatedAt: raw.updated_at,
+    faceValue: raw.face_value,
+    yieldRate: raw.yield_rate,
+    tenorDays: raw.tenor_days,
+    taxRate: raw.tax_rate,
+    purchasePrice: raw.purchase_price,
+    grossReturn: raw.gross_return,
+    taxAmount: raw.tax_amount,
+    issueDate: raw.issue_date,
+    maturityDate: raw.maturity_date,
+    purchaseFee: raw.purchase_fee,
+    redemptionFee: raw.redemption_fee,
+    custodyFee: raw.custody_fee,
+    feesConfirmed: raw.fees_confirmed,
+    actualPurchaseDebitDate: raw.actual_purchase_debit_date,
+    actualPurchaseDebit: raw.actual_purchase_debit,
+    actualCreditDate: raw.actual_credit_date,
+    actualTaxDebit: raw.actual_tax_debit,
+    actualFees: raw.actual_fees,
+    note: raw.note,
+    soldOn: raw.sold_on,
+    salePrice: raw.sale_price,
+    saleTax: raw.sale_tax,
+    saleNet: raw.sale_net,
+    actualProceeds: raw.actual_proceeds,
+    confirmedFields: raw.confirmed_fields,
+    version: raw.version,
+  };
+}
+
+export async function loadBills(tx: Sql, accountId: string): Promise<BillRow[]> {
+  const rows = await tx.unsafe<RawBill[]>(
+    `select ${BILL_COLUMNS} from tbill_purchases
+      where account_id = $1::uuid
+      order by issue_date desc, created_on desc
+      limit 20000`,
+    [accountId],
+  );
+  return rows.map(toBillRow);
+}
+
+export async function loadMarketRows(tx: Sql): Promise<AuctionRowInput[]> {
+  const rows = await tx.unsafe<{ tenor: number; session_date: string; yield: number }[]>(
+    `select tenor, session_date, "yield"::float8 as yield from cbe_t_bills limit 20000`,
+  );
+  return rows.map((row) => ({ tenor: row.tenor, sessionDate: row.session_date, yield: row.yield }));
+}
+
+export interface SnapshotBody {
+  account: Record<string, unknown>;
+  market: unknown;
+  auctionRows: unknown;
+  yieldSeries: unknown;
+  wallet: unknown;
+  notifications: unknown;
+  admin: unknown;
+  dataUpdatedAt: string;
+  dataSource: 'live' | 'snapshot';
+  writesEnabled: boolean;
+}
+
+interface RawNotification {
+  category: string;
+  title: string;
+  subtitle: string;
+  created_at: string;
+  read_at: string | null;
+}
+
+async function notificationsBlock(tx: Sql, account: Account) {
+  const rows = await tx.unsafe<RawNotification[]>(
+    `select category, title, subtitle,
+            ${ISO_TIMESTAMP_SQL('created_at')} as created_at,
+            ${ISO_TIMESTAMP_SQL('read_at')} as read_at
+       from notifications
+      where account_id = $1::uuid
+      order by created_at desc
+      limit 50`,
+    [account.id],
+  );
+
+  const sessionRows = await tx.unsafe<{ devices: number; previous_login: string | null }[]>(
+    `select count(*)::int as devices,
+            (select ${ISO_TIMESTAMP_SQL('created_at')} from sessions
+              where account_id = $1::uuid
+              order by created_at desc offset 1 limit 1) as previous_login
+       from sessions
+      where account_id = $1::uuid and last_seen_at > now() - interval '7 days'`,
+    [account.id],
+  );
+
+  const items = rows.map((row) => ({
+    category: row.category,
+    title: row.title,
+    subtitle: row.subtitle,
+    tone: row.read_at ? 'read' : 'unread',
+    createdAt: row.created_at,
+  }));
+
+  const lastLoginAt = sessionRows[0]?.previous_login ?? null;
+  return {
+    telegramStatus: account.telegramChatId ? 'مفعّل' : 'متوقف',
+    lastLoginAt,
+    // Legacy alias: the older client renders a ready string.
+    lastLogin: lastLoginAt ? cairoClock(lastLoginAt) : '',
+    devicesCount: sessionRows[0]?.devices ?? 0,
+    phoneAlertsEnabled: false,
+    unreadCount: items.filter((item) => item.tone === 'unread').length,
+    items,
+  };
+}
+
+interface RawAdminAccount {
+  id: string;
+  name: string;
+  state: string;
+  is_admin: boolean;
+  paid_until: string | null;
+  created_at: string;
+}
+
+interface RawStats {
+  account_id: string;
+  bills: number;
+  nominal: number;
+}
+
+async function adminBlock(tx: Sql, account: Account) {
+  if (!account.isAdmin) return null;
+
+  const [accounts, stats, codes] = await Promise.all([
+    tx.unsafe<RawAdminAccount[]>(
+      `select id::text as id, name, state, is_admin, paid_until::text as paid_until,
+              ${ISO_TIMESTAMP_SQL('created_at')} as created_at
+         from accounts
+        order by is_admin desc, created_at`,
+    ),
+    // A security-definer function that returns aggregates only, never a customer's
+    // bill rows. His rule: he sees their totals, not their portfolios.
+    tx.unsafe<RawStats[]>(`select account_id::text as account_id, bills, nominal from admin_client_stats()`),
+    tx.unsafe<{ name: string; issued_at: string; expires_at: string }[]>(
+      `select a.name,
+              ${ISO_TIMESTAMP_SQL('c.issued_at')} as issued_at,
+              ${ISO_TIMESTAMP_SQL('c.expires_at')} as expires_at
+         from access_codes c join accounts a on a.id = c.account_id
+        where c.used_at is null and c.revoked_at is null and c.expires_at > now()
+        order by c.issued_at desc limit 1`,
+    ),
+  ]);
+
+  const byId = new Map(stats.map((row) => [row.account_id, row]));
+
+  return {
+    pendingRequests: accounts
+      .filter((row) => row.state === 'pendingApproval')
+      .map((row) => ({ accountId: row.id, clientName: row.name, requestedAt: row.created_at })),
+    // The plain code is shown once, when it is issued; only its hash is stored.
+    code: codes[0]
+      ? { clientName: codes[0].name, issuedAt: codes[0].issued_at, expiresAt: codes[0].expires_at }
+      : null,
+    clients: accounts.map((row) => {
+      const stats = byId.get(row.id);
+      const billsCount = stats?.bills ?? 0;
+      const nominal = stats?.nominal ?? 0;
+      // `state` is the truth; `status` is the older client's three-value vocabulary.
+      const status =
+        row.state === 'active'
+          ? 'active'
+          : row.state === 'pendingApproval'
+            ? 'codeIssued'
+            : 'suspended';
+      return {
+        accountId: row.id,
+        name: row.name,
+        state: row.state,
+        status,
+        detail: row.is_admin
+          ? `أدمن · ${groupThousands(nominal)} اسمي`
+          : `${groupThousands(nominal)} اسمي · ${billsCount} أذون`,
+        isAdmin: row.is_admin,
+        isMe: row.id === account.id,
+        paidUntil: row.paid_until,
+        billsCount,
+        nominal,
+        canSuspend: !row.is_admin && row.state === 'active',
+      };
+    }),
+  };
+}
+
+export async function assemble(tx: Sql, account: Account): Promise<SnapshotBody> {
+  const today = cairoToday();
+  const [bills, marketRows, notifications, admin] = await Promise.all([
+    loadBills(tx, account.id),
+    loadMarketRows(tx),
+    notificationsBlock(tx, account),
+    adminBlock(tx, account),
+  ]);
+  const market = buildMarket(marketRows, today);
+  const wallet = walletView(bills, today);
+
+  return {
+    account: accountSummary(account),
+    market: market.market,
+    auctionRows: market.auctionRows,
+    yieldSeries: market.yieldSeries,
+    wallet,
+    notifications,
+    admin,
+    dataUpdatedAt: new Date().toISOString(),
+    dataSource: 'live',
+    writesEnabled: true,
+  };
 }
 
 /**
- * The snapshot body on its own, so every mutation can answer with a fresh one
- * in the same shape and the client never merges its own cache.
+ * The validator is scoped to the account as well as the body, so a 304 can only
+ * ever confirm a copy that was issued to the same account.
  */
-export async function loadSnapshotBody(
-  account: Account,
-  env: Env,
-  deps: SnapshotDeps = {},
-) {
-  const store = deps.snapshotStore ?? postgresSnapshotStore(db(env));
-  const pieces = await store.load(account);
+export async function etagFor(accountId: string, body: unknown): Promise<string> {
+  const bytes = new TextEncoder().encode(`${accountId}:${JSON.stringify(body)}`);
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  let binary = '';
+  for (const byte of new Uint8Array(digest)) binary += String.fromCharCode(byte);
+  return `W/"${btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '').slice(0, 27)}"`;
+}
 
-  return buildSnapshot({
-      account: {
-        name: account.name,
-        email: account.email,
-        isAdmin: account.isAdmin,
-        paidUntil: account.paidUntil,
-        state: account.state,
-      },
-      marketRows: pieces.marketRows,
-      bills: pieces.bills,
-      notifications: pieces.notifications,
-      notificationMeta: pieces.notificationMeta,
-      admin: pieces.admin,
-      todayIso: cairoToday(),
-      dataUpdatedAt: pieces.latestScrapeAt,
-      dataSource: 'live',
-    });
+export async function getSnapshot(request: Request, env: Env): Promise<Response> {
+  const session = await requireSession(request, env);
+  const account = requireActive(session);
+
+  const body = await withAccount(db(env), account.id, async (tx) => {
+    // Keep the device list honest without a write on every request: one touch an hour.
+    await tx.unsafe(
+      `update sessions set last_seen_at = now()
+        where id = $1::uuid and last_seen_at < now() - interval '1 hour'`,
+      [session.claims.sid],
+    );
+    return assemble(tx, account);
+  });
+  const etag = await etagFor(account.id, body);
+
+  if (request.headers.get('if-none-match') === etag) {
+    return new Response(null, { status: 304, headers: { ETag: etag } });
+  }
+  return Response.json(body, { headers: { ETag: etag } });
+}
+
+/** Used after a mutation, inside the same transaction that made the change. */
+export async function snapshotAfter(tx: Sql, account: Account): Promise<SnapshotBody> {
+  return assemble(tx, account);
 }

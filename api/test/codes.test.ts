@@ -1,222 +1,101 @@
 import { describe, expect, it } from 'vitest';
-import { signSession } from '../src/session';
-import { postCode } from '../src/handlers/code';
-import { approveRequest, rejectRequest } from '../src/handlers/admin';
-import { assertCodeShape, hashCode, randomCode } from '../src/codes';
-import type { ClaimResult, CodeStore } from '../src/codes';
-import type { Account } from '../src/accounts';
-import type { Env } from '../src/env';
+import { CODE_MAX_ATTEMPTS, claimCode, codeState, generateCode, hashCode, type CodeRow } from '../src/codes';
 
-const baseEnv = {
-  GOOGLE_CLIENT_ID: 'test-client-id',
-  ALLOWED_ORIGINS: 'https://al-qatari.github.io',
-  SESSION_SECRET: 'test-secret-not-the-real-one-0123456789',
-  ADMIN_GOOGLE_SUB: 'admin-sub',
-} as unknown as Env;
+const SECRET = 'test-secret-not-the-real-one-0123456789';
+const ACCOUNT = '11111111-1111-1111-1111-111111111111';
+const NOW = new Date('2026-12-11T09:00:00Z');
 
-const envOff = { ...baseEnv, MULTI_ACCOUNT_ENABLED: '0' } as Env;
-const envOn = { ...baseEnv, MULTI_ACCOUNT_ENABLED: '1' } as Env;
-
-const admin: Account = {
-  id: '11111111-1111-4111-8111-111111111111',
-  googleSub: 'admin-sub',
-  email: 'm@example.com',
-  name: 'محمد',
-  state: 'active',
-  paidUntil: '2027-01-01',
-  isAdmin: true,
-  sessionVersion: 1,
-  telegramChatId: null,
-};
-
-const pending: Account = {
-  ...admin,
-  id: '33333333-3333-4333-8333-333333333333',
-  googleSub: 'customer-sub',
-  email: 'c@example.com',
-  name: 'عميل',
-  state: 'pendingApproval',
-  paidUntil: null,
-  isAdmin: false,
-};
-
-function stores(account: Account) {
-  const activated: string[] = [];
-  const rejected: string[] = [];
-  const codes: CodeStore = {
-    async issue() {
-      return { code: '123456', expiresAt: '2026-12-12T09:00:00Z' };
-    },
-    async claim() {
-      return 'ok';
-    },
-    async activate(id) {
-      activated.push(id);
-    },
-  };
+async function row(overrides: Partial<CodeRow> = {}): Promise<CodeRow> {
   return {
-    activated,
-    rejected,
-    deps: {
-      store: {
-        async findByGoogleSub() {
-          return account;
-        },
-        async getById(id: string) {
-          if (id === account.id) return account;
-          if (id === admin.id) return admin;
-          if (id === pending.id) return pending;
-          return null;
-        },
-        async createFromGoogle() {
-          throw new Error('not used');
-        },
-        async recordSession() {},
-        async bumpSessionVersion() {
-          return 2;
-        },
-      },
-      codes,
-      admin: {
-        async reject(id: string) {
-          rejected.push(id);
-        },
-      },
-    },
+    id: 'c1',
+    accountId: ACCOUNT,
+    codeHash: await hashCode('123456', ACCOUNT, SECRET),
+    issuedAt: '2026-12-10T09:00:00Z',
+    expiresAt: '2026-12-12T09:00:00Z',
+    usedAt: null,
+    revokedAt: null,
+    attempts: 0,
+    ...overrides,
   };
 }
 
-async function request(
-  path: string,
-  body?: unknown,
-  subject: string = admin.id,
-): Promise<Request> {
-  const { token } = await signSession(
-    { sub: subject, sid: '22222222-2222-4222-8222-222222222222', sv: 1 },
-    baseEnv.SESSION_SECRET,
-  );
-  return new Request(`https://api.example.com${path}`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  });
-}
-
-describe('the code itself', () => {
-  it('is six digits', () => {
-    for (let i = 0; i < 50; i += 1) {
-      expect(randomCode()).toMatch(/^\d{6}$/);
+describe('code generation', () => {
+  it('is always six digits, never starting with zero', () => {
+    for (let i = 0; i < 200; i += 1) {
+      const code = generateCode();
+      expect(code).toMatch(/^\d{6}$/);
+      expect(Number(code)).toBeGreaterThanOrEqual(100000);
     }
   });
 
-  it('hashes with the account id, so the same code differs per account', async () => {
-    const a = await hashCode('account-a', '123456');
-    const b = await hashCode('account-b', '123456');
-    expect(a).not.toBe(b);
-    expect(a).toHaveLength(64);
-    expect(await hashCode('account-a', '123456')).toBe(a);
-  });
-
-  it('refuses anything that is not six digits', () => {
-    expect(() => assertCodeShape('12345')).toThrowError(/الكود/);
-    expect(() => assertCodeShape('abcdef')).toThrowError(/الكود/);
-    expect(assertCodeShape(' 123456 ')).toBe('123456');
+  it('does not repeat itself over a few thousand draws', () => {
+    const seen = new Set<string>();
+    for (let i = 0; i < 2000; i += 1) seen.add(generateCode());
+    expect(seen.size).toBeGreaterThan(1900);
   });
 });
 
-describe('claiming the code', () => {
-  it('activates the pending account', async () => {
-    const world = stores(pending);
-    const res = await postCode(
-      await request('/v1/auth/code', { code: '123456' }, pending.id),
-      envOff,
-      world.deps,
-    );
-    expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ ok: true, state: 'active' });
-    expect(world.activated).toEqual([pending.id]);
+describe('code hashing', () => {
+  it('is stable for the same account and code', async () => {
+    expect(await hashCode('123456', ACCOUNT, SECRET)).toBe(await hashCode('123456', ACCOUNT, SECRET));
   });
 
-  it('says why a claim failed, with the right status', async () => {
-    for (const [result, status, code] of [
-      ['invalid', 400, 'code_invalid'],
-      ['expired', 409, 'code_expired'],
-      ['used', 409, 'code_used'],
-      ['too_many', 429, 'code_attempts'],
-    ] as Array<[ClaimResult, number, string]>) {
-      const world = stores(pending);
-      world.deps.codes.claim = async () => result;
-      await expect(
-        postCode(
-          await request('/v1/auth/code', { code: '123456' }, pending.id),
-          envOff,
-          world.deps,
-        ),
-      ).rejects.toMatchObject({ status, code });
-    }
+  it('differs for another account, so a code cannot be replayed', async () => {
+    const other = await hashCode('123456', '22222222-2222-2222-2222-222222222222', SECRET);
+    expect(other).not.toBe(await hashCode('123456', ACCOUNT, SECRET));
   });
 
-  it('refuses an account that is not pending', async () => {
-    const world = stores(admin);
-    await expect(
-      postCode(await request('/v1/auth/code', { code: '123456' }, admin.id), envOff, world.deps),
-    ).rejects.toMatchObject({ status: 409, code: 'account_not_pending' });
+  it('never stores the code itself', async () => {
+    const hash = await hashCode('123456', ACCOUNT, SECRET);
+    expect(hash).not.toContain('123456');
+    expect(hash).toMatch(/^[0-9a-f]{64}$/);
   });
 });
 
-describe('approving and rejecting', () => {
-  it('refuses to approve while multi-account is off', async () => {
-    const world = stores(admin);
-    await expect(
-      approveRequest(await request(`/v1/admin/requests/${pending.id}/approve`), envOff, pending.id, world.deps),
-    ).rejects.toMatchObject({ status: 403, code: 'multi_account_disabled' });
+describe('claiming', () => {
+  it('accepts the right code', async () => {
+    expect(await claimCode(await row(), '123456', SECRET, NOW)).toEqual({ ok: true });
   });
 
-  it('issues a code when multi-account is on', async () => {
-    const world = stores(admin);
-    const res = await approveRequest(
-      await request(`/v1/admin/requests/${pending.id}/approve`),
-      envOn,
-      pending.id,
-      world.deps,
-    );
-    expect(res.status).toBe(200);
-    expect(await res.json()).toMatchObject({ ok: true, code: '123456' });
+  it('rejects a wrong code and counts the attempt', async () => {
+    const result = await claimCode(await row(), '654321', SECRET, NOW);
+    expect(result).toMatchObject({ ok: false, code: 'code_invalid', burn: false });
   });
 
-  it('is for the admin only', async () => {
-    const world = stores(pending);
-    await expect(
-      approveRequest(
-        await request(`/v1/admin/requests/${pending.id}/approve`, undefined, pending.id),
-        envOn,
-        pending.id,
-        world.deps,
-      ),
-    ).rejects.toMatchObject({ status: 403, code: 'not_admin' });
+  it('burns the code on the fifth wrong guess', async () => {
+    const result = await claimCode(await row({ attempts: CODE_MAX_ATTEMPTS - 1 }), '000000', SECRET, NOW);
+    expect(result).toMatchObject({ ok: false, code: 'code_invalid', burn: true });
   });
 
-  it('rejects a signup by blocking it', async () => {
-    const world = stores(admin);
-    const res = await rejectRequest(
-      await request(`/v1/admin/requests/${pending.id}/reject`),
-      envOn,
-      pending.id,
-      world.deps,
-    );
-    expect(res.status).toBe(200);
-    expect(world.rejected).toEqual([pending.id]);
+  it('refuses a burned code even when the right digits arrive', async () => {
+    const result = await claimCode(await row({ attempts: CODE_MAX_ATTEMPTS }), '123456', SECRET, NOW);
+    expect(result).toMatchObject({ ok: false, code: 'too_many_attempts' });
   });
 
-  it('refuses an account that does not exist', async () => {
-    const world = stores(admin);
-    await expect(
-      rejectRequest(
-        await request('/v1/admin/requests/99999999-9999-4999-8999-999999999999/reject'),
-        envOn,
-        '99999999-9999-4999-8999-999999999999',
-        world.deps,
-      ),
-    ).rejects.toMatchObject({ status: 404, code: 'account_not_found' });
+  it('refuses an expired code', async () => {
+    const result = await claimCode(await row({ expiresAt: '2026-12-11T08:59:00Z' }), '123456', SECRET, NOW);
+    expect(result).toMatchObject({ ok: false, code: 'code_expired' });
+  });
+
+  it('refuses a code that was already used', async () => {
+    const result = await claimCode(await row({ usedAt: '2026-12-11T08:00:00Z' }), '123456', SECRET, NOW);
+    expect(result).toMatchObject({ ok: false, code: 'code_used' });
+  });
+
+  it('refuses a revoked code', async () => {
+    const result = await claimCode(await row({ revokedAt: '2026-12-11T08:00:00Z' }), '123456', SECRET, NOW);
+    expect(result).toMatchObject({ ok: false, code: 'code_revoked' });
+  });
+
+  it('says so when there is no code at all', async () => {
+    expect(await claimCode(null, '123456', SECRET, NOW)).toMatchObject({ ok: false, code: 'code_missing' });
+  });
+
+  it('reports state plainly', async () => {
+    expect(codeState(await row(), NOW)).toBe('active');
+    expect(codeState(await row({ usedAt: '2026-12-11T08:00:00Z' }), NOW)).toBe('used');
+    expect(codeState(await row({ revokedAt: '2026-12-11T08:00:00Z' }), NOW)).toBe('revoked');
+    expect(codeState(await row({ expiresAt: '2026-12-11T08:59:00Z' }), NOW)).toBe('expired');
+    expect(codeState(await row({ attempts: 5 }), NOW)).toBe('burned');
   });
 });
