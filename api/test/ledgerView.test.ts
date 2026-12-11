@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { expectedNet, netAtMaturity, walletView, type BillRow } from '../src/ledgerView';
+import { billStatus, expectedNet, netAtMaturity, walletBill, walletView, type BillRow } from '../src/ledgerView';
 
 const TODAY = '2026-12-11';
 
@@ -125,5 +125,46 @@ describe('wallet block', () => {
     const w = walletView([settled], TODAY);
     expect(w.summary.nominal).toBe(0);
     expect(w.upcoming).toBeNull();
+  });
+});
+
+describe('the bills array the app edits and sells from', () => {
+  it('says open, sold or settled itself, so the app never reads a null', () => {
+    expect(billStatus(bill())).toBe('open');
+    expect(billStatus(bill({ soldOn: '2027-01-20', saleNet: 5000 }))).toBe('sold');
+    expect(billStatus(bill({ actualCreditDate: '2027-03-11' }))).toBe('settled');
+    // A bill past its maturity date that has not been credited is still open.
+    expect(billStatus(bill({ maturityDate: '2026-01-01' }))).toBe('open');
+    // Sold wins over credited: it left the wallet on the sale, not at maturity.
+    expect(billStatus(bill({ soldOn: '2027-01-20', actualCreditDate: '2027-03-11' }))).toBe('sold');
+  });
+
+  it('carries the version, so PATCH and DELETE have something to send', () => {
+    expect(walletBill(bill({ version: 7 })).version).toBe(7);
+  });
+
+  it('carries the server own expected net, fees included', () => {
+    expect(walletBill(bill()).expectedNet).toBe(23046.15);
+    const sold = walletBill(bill({ soldOn: '2027-01-20', saleNet: 5000, salePrice: 480000 }));
+    expect(sold.expectedNet).toBe(4962.57);
+    expect(sold.saleNet).toBe(5000);
+    expect(sold.status).toBe('sold');
+  });
+
+  it('lists every bill in the wallet block, alongside the movements', () => {
+    const view = walletView([bill(), bill({ id: 'b2', version: 3 })], TODAY);
+    expect(view.bills).toHaveLength(2);
+    expect(view.bills.map((row) => row.id)).toEqual(['b1', 'b2']);
+    expect(view.bills[1]!.version).toBe(3);
+    // The old fields are untouched.
+    expect(view.billsCount).toBe(2);
+    expect(view.entries.length).toBeGreaterThan(0);
+    expect(view.summary.nominal).toBe(1_000_000);
+  });
+
+  it('says whether a bill is still held, next to the status', () => {
+    expect(walletBill(bill()).isHeld).toBe(true);
+    expect(walletBill(bill({ actualCreditDate: '2027-03-11' })).isHeld).toBe(false);
+    expect(walletBill(bill({ soldOn: '2027-01-20' })).isHeld).toBe(false);
   });
 });

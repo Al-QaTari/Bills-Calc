@@ -57,10 +57,65 @@ export interface LedgerEntryView {
   daysLeft: number;
 }
 
+/**
+ * One bill as the app needs it to edit, sell or delete: the row's identity, its
+ * version for the optimistic check, and the numbers it may show. `status` is
+ * decided here so the app never infers "sold" or "settled" from a null field.
+ */
+export interface WalletBillView {
+  id: string;
+  version: number;
+  faceValue: number;
+  tenorDays: number;
+  yieldRate: number;
+  taxRate: number;
+  issueDate: string;
+  maturityDate: string;
+  status: 'open' | 'sold' | 'settled';
+  /** Server-computed, fees included. The app never does this arithmetic. */
+  expectedNet: number;
+  saleNet: number | null;
+  actualCreditDate: string | null;
+  isHeld: boolean;
+}
+
+export type BillStatus = WalletBillView['status'];
+
+/**
+ * sold: it went on the secondary market, whatever else is true.
+ * settled: the money was credited at maturity.
+ * open: still held, whether or not its maturity date has passed.
+ */
+export function billStatus(row: BillRow): BillStatus {
+  if (isSold(row)) return 'sold';
+  if (row.actualCreditDate !== null) return 'settled';
+  return 'open';
+}
+
+export function walletBill(row: BillRow): WalletBillView {
+  return {
+    id: row.id,
+    version: row.version,
+    faceValue: row.faceValue,
+    tenorDays: row.tenorDays,
+    yieldRate: row.yieldRate,
+    taxRate: row.taxRate,
+    issueDate: row.issueDate,
+    maturityDate: row.maturityDate,
+    status: billStatus(row),
+    expectedNet: expectedNet(row),
+    saleNet: row.saleNet,
+    actualCreditDate: row.actualCreditDate,
+    isHeld: isHeld(row),
+  };
+}
+
 export interface WalletView {
   summary: { nominal: number; expectedNetProfit: number };
   upcoming: { tenor: number; netAmount: number; date: string; daysLeft: number } | null;
   entries: LedgerEntryView[];
+  /** One entry per bill, so the app can list, edit, sell and delete without a second call. */
+  bills: WalletBillView[];
   dataUpdatedAt: string;
   billsCount: number;
 }
@@ -215,6 +270,7 @@ export function walletView(rows: BillRow[], todayIso: string): WalletView {
         }
       : null,
     entries,
+    bills: rows.map(walletBill),
     dataUpdatedAt: newest ?? new Date().toISOString(),
     billsCount: rows.length,
   };

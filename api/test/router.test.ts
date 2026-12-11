@@ -162,3 +162,13 @@ describe('routing and errors', () => {
     expect(await res.json()).toMatchObject({ error: { code: 'db_not_configured' } });
   });
 });
+
+describe('the admin refresh routes', () => {
+  it('refuses both without a session, rather than 404', async () => {
+    for (const path of ['/v1/admin/refresh', '/v1/admin/scrape']) {
+      const res = await jsonPost(path, {});
+      expect(res.status).toBe(401);
+      expect(await res.json()).toMatchObject({ error: { code: 'session_missing' } });
+    }
+  });
+});

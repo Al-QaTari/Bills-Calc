@@ -44,3 +44,56 @@ export function cairoClock(iso: string): string {
 /** Postgres timestamptz as ISO 8601, which is what the app's parser accepts. */
 export const ISO_TIMESTAMP_SQL = (column: string): string =>
   `to_char(${column} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')`;
+
+function isoDateParts(iso: string): { year: number; month: number; day: number } | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso.trim());
+  if (!match) return null;
+  return { year: Number(match[1]), month: Number(match[2]), day: Number(match[3]) };
+}
+
+/**
+ * Whole days from one calendar date to another, on the calendar and not on the
+ * clock: "2026-12-11" to "2026-12-20" is 9, whatever the hour or the daylight
+ * saving. Used for `paid_until`, which is a date and not an instant.
+ */
+export function daysBetweenDates(fromIso: string, toIso: string): number | null {
+  const from = isoDateParts(fromIso);
+  const to = isoDateParts(toIso);
+  if (!from || !to) return null;
+  const millis =
+    Date.UTC(to.year, to.month - 1, to.day) - Date.UTC(from.year, from.month - 1, from.day);
+  return Math.round(millis / 86_400_000);
+}
+
+/**
+ * Days left before an instant, rounded up: 23 hours left is 1 day, 25 hours is 2.
+ * Zero or negative once it has passed. Null when there is no instant.
+ *
+ * The app shows this next to a code and next to a subscription, and rounding down
+ * would show "0 days" for a code that still works for another hour.
+ */
+export function daysLeft(instantIso: string | null | undefined, now: Date = new Date()): number | null {
+  const target = instantIso ? new Date(instantIso).getTime() : Number.NaN;
+  if (Number.isNaN(target)) return null;
+  return Math.ceil((target - now.getTime()) / 86_400_000);
+}
+
+/** Hours left before an instant, rounded up. The finer number, for "18 hours left". */
+export function hoursLeft(instantIso: string | null | undefined, now: Date = new Date()): number | null {
+  const target = instantIso ? new Date(instantIso).getTime() : Number.NaN;
+  if (Number.isNaN(target)) return null;
+  return Math.ceil((target - now.getTime()) / 3_600_000);
+}
+
+/** An ISO instant -> "12/12/2026 · 9:12 م" on the Cairo clock, ready to show. */
+export function cairoStamp(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  const day = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Africa/Cairo',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(date);
+  return `${dmy(day)} · ${cairoClock(iso)}`;
+}

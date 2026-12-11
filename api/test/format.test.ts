@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { daysBetweenDates, daysLeft, hoursLeft } from '../src/format';
 import { ISO_TIMESTAMP_SQL, cairoClock, dmy, groupThousands } from '../src/format';
 
 describe('numbers the app renders verbatim', () => {
@@ -37,5 +38,34 @@ describe('timestamps on the wire', () => {
     expect(ISO_TIMESTAMP_SQL('created_at')).toBe(
       `to_char(created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')`,
     );
+  });
+});
+
+describe('days left', () => {
+  const NOW = new Date('2026-12-11T12:00:00Z');
+
+  it('counts calendar dates, not hours', () => {
+    expect(daysBetweenDates('2026-12-11', '2026-12-20')).toBe(9);
+    expect(daysBetweenDates('2026-12-11', '2026-12-11')).toBe(0);
+    expect(daysBetweenDates('2026-12-20', '2026-12-11')).toBe(-9);
+    // Across a month boundary and a year boundary.
+    expect(daysBetweenDates('2026-12-31', '2027-01-01')).toBe(1);
+    expect(daysBetweenDates('2026-02-27', '2026-03-01')).toBe(2);
+    expect(daysBetweenDates('not-a-date', '2026-12-20')).toBeNull();
+  });
+
+  it('rounds a partial day up, because a code that works for an hour has a day left', () => {
+    expect(daysLeft('2026-12-12T11:00:00Z', NOW)).toBe(1);
+    expect(daysLeft('2026-12-12T13:00:00Z', NOW)).toBe(2);
+    expect(daysLeft('2026-12-11T12:00:00Z', NOW)).toBe(0);
+    expect(daysLeft('2026-12-10T12:00:00Z', NOW)).toBe(-1);
+    expect(daysLeft(null, NOW)).toBeNull();
+    expect(daysLeft('rubbish', NOW)).toBeNull();
+  });
+
+  it('reports hours for the last stretch', () => {
+    expect(hoursLeft('2026-12-11T18:00:00Z', NOW)).toBe(6);
+    expect(hoursLeft('2026-12-11T18:30:00Z', NOW)).toBe(7);
+    expect(hoursLeft(null, NOW)).toBeNull();
   });
 });

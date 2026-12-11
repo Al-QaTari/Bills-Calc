@@ -1,4 +1,6 @@
 import { ApiError } from './errors';
+import { daysBetweenDates } from './format';
+import { cairoToday } from './market';
 import type { Sql } from './db';
 import type { Env } from './env';
 import type { GoogleIdentity } from './google';
@@ -84,12 +86,31 @@ export function postgresAccounts(sql: Sql): AccountStore {
       await sql`
         insert into sessions (id, account_id, user_agent, last_seen_at)
         values (${sessionId}::uuid, ${accountId}::uuid, ${userAgent}, now())`;
+      // The account carries the last login as well, so it survives pruning.
+      await sql`update accounts set last_login_at = now() where id = ${accountId}::uuid`;
+      // Prune, bounded and on a write: this account only, at most 500 rows, and
+      // only rows that are already dead - past the session lifetime, or revoked
+      // more than a day ago. No cron, no scheduled job.
+      await sql`
+        delete from sessions
+         where id in (
+           select id from sessions
+            where account_id = ${accountId}::uuid
+              and (created_at < now() - interval '7 days'
+                   or (revoked_at is not null and created_at < now() - interval '1 day'))
+            limit 500)`;
     },
     async bumpSessionVersion(accountId) {
       const rows = await sql<{ session_version: number }[]>`
         update accounts set session_version = session_version + 1
         where id = ${accountId}::uuid
         returning session_version`;
+      // Every session row for this account is void the moment the version moves:
+      // the tokens carry the old version and requireSession refuses them. Mark the
+      // rows too, so the device list stops counting sign-ins that cannot be used.
+      await sql`
+        update sessions set revoked_at = now()
+        where account_id = ${accountId}::uuid and revoked_at is null`;
       return Number(rows[0]?.session_version ?? 0);
     },
   };
@@ -127,6 +148,10 @@ export function accountSummary(account: Account): Record<string, unknown> {
     email: account.email,
     isAdmin: account.isAdmin,
     paidUntil: account.paidUntil,
+    // Whole days left on the subscription, counted on the Cairo calendar, because
+    // `paid_until` is a date: today is 0, tomorrow is 1, none is null. The app
+    // shows it without having to do date arithmetic on a timestamp.
+    paidDaysLeft: account.paidUntil ? daysBetweenDates(cairoToday(), account.paidUntil) : null,
     state: account.state,
   };
 }
