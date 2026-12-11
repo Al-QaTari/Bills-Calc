@@ -11,8 +11,13 @@ const env = {
   SERVICE_VERSION: 'test',
 } as unknown as Env;
 
+const executionCtx = {
+  waitUntil: () => {},
+  passThroughOnException: () => {},
+} as unknown as ExecutionContext;
+
 const call = (path: string, init: RequestInit = {}) =>
-  worker.fetch(new Request(`https://api.example.com${path}`, init), env);
+  worker.fetch(new Request(`https://api.example.com${path}`, init), env, executionCtx);
 
 const jsonPost = (path: string, body: unknown, headers: Record<string, string> = {}) =>
   call(path, {

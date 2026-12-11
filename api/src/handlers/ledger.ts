@@ -1,7 +1,8 @@
-import { db, withAccount, type Sql } from '../db';
+import { withAccount, type Sql } from '../db';
 import { ApiError } from '../errors';
 import { json, readJson } from '../http';
 import type { Env } from '../env';
+import type { RequestContext } from '../request-context';
 import { cairoToday } from '../market';
 import { maturityDate, primaryYield, round2 } from '../money';
 import { feesFor } from '../ledgerView';
@@ -85,22 +86,22 @@ function computeBill(input: BillInput) {
 }
 
 /** POST /v1/ledger/preview: the confirm card's numbers, nothing stored. */
-export async function postPreview(request: Request, env: Env): Promise<Response> {
-  const session = await requireSession(request, env);
+export async function postPreview(request: Request, env: Env, ctx: RequestContext): Promise<Response> {
+  const session = await requireSession(request, env, ctx);
   requireActive(session);
   const body = await readJson<BillInput>(request);
   return json(computeBill(body));
 }
 
 /** POST /v1/ledger/bills */
-export async function postBill(request: Request, env: Env): Promise<Response> {
-  const session = await requireSession(request, env);
+export async function postBill(request: Request, env: Env, ctx: RequestContext): Promise<Response> {
+  const session = await requireSession(request, env, ctx);
   const account = requireActive(session);
   const body = await readJson<BillInput>(request);
   const computed = computeBill(body);
   const text = note(body.note);
 
-  const result = await withAccount(db(env), account.id, async (tx) => {
+  const result = await withAccount(ctx.db(), account.id, async (tx) => {
     const count = await tx.unsafe<{ n: number }[]>(
       `select count(*)::int as n from tbill_purchases where account_id = $1::uuid`,
       [account.id],
@@ -176,8 +177,8 @@ function uuid(value: string): string {
 }
 
 /** PATCH /v1/ledger/bills/{id}: every field carries the version the client last saw. */
-export async function patchBill(request: Request, env: Env, id: string): Promise<Response> {
-  const session = await requireSession(request, env);
+export async function patchBill(request: Request, env: Env, id: string, ctx: RequestContext): Promise<Response> {
+  const session = await requireSession(request, env, ctx);
   const account = requireActive(session);
   const billId = uuid(id);
 
@@ -206,7 +207,7 @@ export async function patchBill(request: Request, env: Env, id: string): Promise
 
   if (sets.length === 0) throw new ApiError(400, 'nothing_to_update', 'لا يوجد ما يُعدّل.');
 
-  const result = await withAccount(db(env), account.id, async (tx) => {
+  const result = await withAccount(ctx.db(), account.id, async (tx) => {
     if (recomputeMaturity) {
       const current = await tx.unsafe<{ tenor_days: number; issue_date: string }[]>(
         `select tenor_days, issue_date::text as issue_date from tbill_purchases
@@ -248,8 +249,8 @@ export async function patchBill(request: Request, env: Env, id: string): Promise
 }
 
 /** POST /v1/ledger/bills/{id}/confirm: one field from the bank statement at a time. */
-export async function postConfirm(request: Request, env: Env, id: string): Promise<Response> {
-  const session = await requireSession(request, env);
+export async function postConfirm(request: Request, env: Env, id: string, ctx: RequestContext): Promise<Response> {
+  const session = await requireSession(request, env, ctx);
   const account = requireActive(session);
   const billId = uuid(id);
 
@@ -267,7 +268,7 @@ export async function postConfirm(request: Request, env: Env, id: string): Promi
 
   const params: (string | number | null)[] = [value, field, billId, account.id, version];
 
-  const result = await withAccount(db(env), account.id, async (tx) => {
+  const result = await withAccount(ctx.db(), account.id, async (tx) => {
     const updated = await tx.unsafe<{ id: string }[]>(
       `update tbill_purchases
           set ${column} = $1,
@@ -297,8 +298,8 @@ export async function postConfirm(request: Request, env: Env, id: string): Promi
 }
 
 /** DELETE /v1/ledger/bills/{id}?version=N */
-export async function deleteBill(request: Request, env: Env, id: string): Promise<Response> {
-  const session = await requireSession(request, env);
+export async function deleteBill(request: Request, env: Env, id: string, ctx: RequestContext): Promise<Response> {
+  const session = await requireSession(request, env, ctx);
   const account = requireActive(session);
   const billId = uuid(id);
 
@@ -308,7 +309,7 @@ export async function deleteBill(request: Request, env: Env, id: string): Promis
     throw new ApiError(400, 'version_required', 'النسخة مطلوبة للحذف.');
   }
 
-  const result = await withAccount(db(env), account.id, async (tx) => {
+  const result = await withAccount(ctx.db(), account.id, async (tx) => {
     const deleted = await tx.unsafe<{ id: string }[]>(
       `delete from tbill_purchases
         where id = $1::uuid and account_id = $2::uuid and version = $3

@@ -182,6 +182,12 @@ resume, subscription). The two actions that could create or activate a second ac
 server-side while `MULTI_ACCOUNT_ENABLED` is `"0"`.
 Not built yet: the Telegram link and webhook, `/admin/accounts/{id}/remind` (501), CSV export.
 
+Connection failures: a request whose transaction loses its database connection is retried once **only
+when the work is safe to run twice** (reads, and the snapshot's idempotent session touch). A write is
+never replayed; it answers `503 db_connection_lost` with an Arabic sentence telling the user to check
+the wallet before repeating. The app should treat that code like a transient outage and let the user
+retry, not as a validation error.
+
 Three places where the build settled a detail this document left open:
 
 1. `wallet.upcoming` is **nullable**: null when nothing is held. The app must render without it.

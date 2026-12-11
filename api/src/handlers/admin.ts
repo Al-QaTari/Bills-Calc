@@ -1,7 +1,8 @@
-import { db, withAccount } from '../db';
+import { withAccount } from '../db';
 import { ApiError } from '../errors';
 import { json, readJson } from '../http';
 import type { Env } from '../env';
+import type { RequestContext } from '../request-context';
 import { assertMultiAccountEnabled } from '../accounts';
 import { CODE_TTL_HOURS, generateCode, hashCode } from '../codes';
 import { requireSession, type Session } from './auth';
@@ -25,10 +26,14 @@ function uuidParam(value: string): string {
   return value;
 }
 
-async function issueCode(env: Env, accountId: string): Promise<{ code: string; expiresAt: string }> {
+async function issueCode(
+  env: Env,
+  accountId: string,
+  ctx: RequestContext,
+): Promise<{ code: string; expiresAt: string }> {
   const code = generateCode();
   const hash = await hashCode(code, accountId, env.SESSION_SECRET);
-  const result = await withAccount(db(env), accountId, async (tx) => {
+  const result = await withAccount(ctx.db(), accountId, async (tx) => {
     await tx.unsafe(
       `update access_codes set revoked_at = now()
         where account_id = $1::uuid and used_at is null and revoked_at is null`,
@@ -48,13 +53,13 @@ async function issueCode(env: Env, accountId: string): Promise<{ code: string; e
 }
 
 /** POST /v1/admin/requests/{id}/approve: approve a pending signup and issue its code. */
-export async function postApprove(request: Request, env: Env, id: string): Promise<Response> {
-  const session = await requireSession(request, env);
+export async function postApprove(request: Request, env: Env, id: string, ctx: RequestContext): Promise<Response> {
+  const session = await requireSession(request, env, ctx);
   requireAdmin(session);
   assertMultiAccountEnabled(env);
   const accountId = uuidParam(id);
 
-  const state = await withAccount(db(env), accountId, async (tx) => {
+  const state = await withAccount(ctx.db(), accountId, async (tx) => {
     const rows = await tx.unsafe<{ state: string }[]>(
       `select state from accounts where id = $1::uuid`,
       [accountId],
@@ -66,17 +71,17 @@ export async function postApprove(request: Request, env: Env, id: string): Promi
     throw new ApiError(409, 'not_pending', 'هذا الحساب ليس في قائمة الانتظار.');
   }
 
-  const issued = await issueCode(env, accountId);
+  const issued = await issueCode(env, accountId, ctx);
   return json({ accountId, code: issued.code, expiresAt: issued.expiresAt });
 }
 
 /** POST /v1/admin/requests/{id}/reject */
-export async function postReject(request: Request, env: Env, id: string): Promise<Response> {
-  const session = await requireSession(request, env);
+export async function postReject(request: Request, env: Env, id: string, ctx: RequestContext): Promise<Response> {
+  const session = await requireSession(request, env, ctx);
   requireAdmin(session);
   const accountId = uuidParam(id);
 
-  const changed = await withAccount(db(env), accountId, async (tx) => {
+  const changed = await withAccount(ctx.db(), accountId, async (tx) => {
     const rows = await tx.unsafe<{ id: string }[]>(
       `update accounts set state = 'blocked', blocked = true
         where id = $1::uuid and state = 'pendingApproval'
@@ -90,25 +95,25 @@ export async function postReject(request: Request, env: Env, id: string): Promis
 }
 
 /** POST /v1/admin/accounts/{id}/code: reissue a code (the old one dies). */
-export async function postIssueCode(request: Request, env: Env, id: string): Promise<Response> {
-  const session = await requireSession(request, env);
+export async function postIssueCode(request: Request, env: Env, id: string, ctx: RequestContext): Promise<Response> {
+  const session = await requireSession(request, env, ctx);
   requireAdmin(session);
   assertMultiAccountEnabled(env);
   const accountId = uuidParam(id);
-  const issued = await issueCode(env, accountId);
+  const issued = await issueCode(env, accountId, ctx);
   return json({ accountId, code: issued.code, expiresAt: issued.expiresAt });
 }
 
 /** POST /v1/admin/accounts/{id}/suspend */
-export async function postSuspend(request: Request, env: Env, id: string): Promise<Response> {
-  const session = await requireSession(request, env);
+export async function postSuspend(request: Request, env: Env, id: string, ctx: RequestContext): Promise<Response> {
+  const session = await requireSession(request, env, ctx);
   requireAdmin(session);
   const accountId = uuidParam(id);
   if (accountId === session.account.id) {
     throw new ApiError(400, 'cannot_suspend_self', 'لا يمكن إيقاف حسابك أنت.');
   }
 
-  const rows = await withAccount(db(env), accountId, async (tx) =>
+  const rows = await withAccount(ctx.db(), accountId, async (tx) =>
     tx.unsafe<{ id: string }[]>(
       `update accounts
           set state = 'suspended', session_version = session_version + 1
@@ -122,12 +127,12 @@ export async function postSuspend(request: Request, env: Env, id: string): Promi
 }
 
 /** POST /v1/admin/accounts/{id}/resume */
-export async function postResume(request: Request, env: Env, id: string): Promise<Response> {
-  const session = await requireSession(request, env);
+export async function postResume(request: Request, env: Env, id: string, ctx: RequestContext): Promise<Response> {
+  const session = await requireSession(request, env, ctx);
   requireAdmin(session);
   const accountId = uuidParam(id);
 
-  const rows = await withAccount(db(env), accountId, async (tx) =>
+  const rows = await withAccount(ctx.db(), accountId, async (tx) =>
     tx.unsafe<{ id: string }[]>(
       `update accounts
           set state = case when paid_until is null or paid_until >= current_date then 'active' else 'expired' end
@@ -141,8 +146,8 @@ export async function postResume(request: Request, env: Env, id: string): Promis
 }
 
 /** PATCH /v1/admin/accounts/{id}/subscription */
-export async function patchSubscription(request: Request, env: Env, id: string): Promise<Response> {
-  const session = await requireSession(request, env);
+export async function patchSubscription(request: Request, env: Env, id: string, ctx: RequestContext): Promise<Response> {
+  const session = await requireSession(request, env, ctx);
   requireAdmin(session);
   const accountId = uuidParam(id);
   const body = await readJson<{ paidUntil?: string | null }>(request);
@@ -155,7 +160,7 @@ export async function patchSubscription(request: Request, env: Env, id: string):
     paidUntil = body.paidUntil;
   }
 
-  const rows = await withAccount(db(env), accountId, async (tx) =>
+  const rows = await withAccount(ctx.db(), accountId, async (tx) =>
     tx.unsafe<{ id: string }[]>(
       `update accounts
           set paid_until = $2::date,
@@ -175,8 +180,8 @@ export async function patchSubscription(request: Request, env: Env, id: string):
 }
 
 /** POST /v1/admin/accounts/{id}/remind: Telegram reminder, phase 2. */
-export async function postRemind(request: Request, env: Env, id: string): Promise<Response> {
-  const session = await requireSession(request, env);
+export async function postRemind(request: Request, env: Env, id: string, ctx: RequestContext): Promise<Response> {
+  const session = await requireSession(request, env, ctx);
   requireAdmin(session);
   uuidParam(id);
   throw new ApiError(501, 'not_implemented', 'تنبيهات تيليجرام لم تُبنَ بعد.');
@@ -190,11 +195,11 @@ export async function postRemind(request: Request, env: Env, id: string): Promis
  * belonging to `bills_api` and not to the table owner, and that is not something
  * to take on trust from a dashboard field. Read-only, admin only, no customer data.
  */
-export async function getDbDiagnostics(request: Request, env: Env): Promise<Response> {
-  const session = await requireSession(request, env);
+export async function getDbDiagnostics(request: Request, env: Env, ctx: RequestContext): Promise<Response> {
+  const session = await requireSession(request, env, ctx);
   requireAdmin(session);
 
-  const rows = await withAccount(db(env), session.account.id, async (tx) =>
+  const rows = await withAccount(ctx.db(), session.account.id, async (tx) =>
     tx.unsafe<
       {
         role: string;

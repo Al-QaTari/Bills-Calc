@@ -1,6 +1,6 @@
 import { ApiError } from '../errors';
 import { json, readJson } from '../http';
-import { db, withAccount } from '../db';
+import { withAccount } from '../db';
 import { snapshotAfter } from './snapshot';
 import { accountSummary, mayCreateAccount, postgresAccounts } from '../accounts';
 import type { Account, AccountStore } from '../accounts';
@@ -9,6 +9,7 @@ import { signSession, verifySession } from '../session';
 import { assertCodeShape, claimCode, type CodeRow } from '../codes';
 import type { SessionClaims } from '../session';
 import type { Env } from '../env';
+import type { RequestContext } from '../request-context';
 
 export interface Session {
   claims: SessionClaims;
@@ -16,14 +17,14 @@ export interface Session {
   store: AccountStore;
 }
 
-export async function requireSession(request: Request, env: Env): Promise<Session> {
+export async function requireSession(request: Request, env: Env, ctx: RequestContext): Promise<Session> {
   const header = request.headers.get('authorization') ?? '';
   const [scheme, token] = header.split(' ');
   if (!scheme || scheme.toLowerCase() !== 'bearer' || !token) {
     throw new ApiError(401, 'session_missing', 'سجّل الدخول أولًا.');
   }
   const claims = await verifySession(token, env.SESSION_SECRET);
-  const store = postgresAccounts(db(env));
+  const store = postgresAccounts(ctx.db());
   const account = await store.getById(claims.sub);
   if (!account) throw new ApiError(401, 'session_invalid', 'الجلسة غير صالحة.');
   if (account.sessionVersion !== claims.sv) {
@@ -70,13 +71,13 @@ export function provisioningError(env: Env, identity: { sub: string }): ApiError
   );
 }
 
-export async function postGoogle(request: Request, env: Env): Promise<Response> {
+export async function postGoogle(request: Request, env: Env, ctx: RequestContext): Promise<Response> {
   const body = await readJson<{ idToken?: string }>(request);
   if (!body.idToken) throw new ApiError(400, 'id_token_missing', 'رمز تسجيل الدخول مطلوب.');
 
   // Bind the store first: a deployment without a database should say so at once,
   // rather than after a round trip to Google.
-  const store = postgresAccounts(db(env));
+  const store = postgresAccounts(ctx.db());
   const identity = await verifyGoogleIdToken(body.idToken, { clientId: env.GOOGLE_CLIENT_ID });
 
   let account = await store.findByGoogleSub(identity.sub);
@@ -100,16 +101,16 @@ export async function postGoogle(request: Request, env: Env): Promise<Response> 
   return json({ sessionToken: token, expiresAt, account: accountSummary(account) });
 }
 
-export async function getMe(request: Request, env: Env): Promise<Response> {
-  const session = await requireSession(request, env);
+export async function getMe(request: Request, env: Env, ctx: RequestContext): Promise<Response> {
+  const session = await requireSession(request, env, ctx);
   return json({
     account: accountSummary(session.account),
     permissions: { canWriteLedger: session.account.state === 'active' },
   });
 }
 
-export async function postLogout(request: Request, env: Env): Promise<Response> {
-  const session = await requireSession(request, env);
+export async function postLogout(request: Request, env: Env, ctx: RequestContext): Promise<Response> {
+  const session = await requireSession(request, env, ctx);
   let body: { allDevices?: boolean } = {};
   if ((request.headers.get('content-length') ?? '0') !== '0') {
     body = await readJson<{ allDevices?: boolean }>(request).catch(() => ({}));
@@ -149,15 +150,15 @@ function toCodeRow(raw: RawCode): CodeRow {
  * POST /v1/auth/code: the customer types the code he issued.
  * Five wrong guesses burn the code; a used or expired one says so plainly.
  */
-export async function postClaimCode(request: Request, env: Env): Promise<Response> {
-  const session = await requireSession(request, env);
+export async function postClaimCode(request: Request, env: Env, ctx: RequestContext): Promise<Response> {
+  const session = await requireSession(request, env, ctx);
   if (session.account.state !== 'pendingApproval') {
     throw new ApiError(400, 'already_active', 'هذا الحساب مفعّل بالفعل.');
   }
   const body = await readJson<{ code?: string }>(request);
   const submitted = assertCodeShape(body.code);
 
-  const result = await withAccount(db(env), session.account.id, async (tx) => {
+  const result = await withAccount(ctx.db(), session.account.id, async (tx) => {
     const rows = await tx.unsafe<RawCode[]>(
       `select id::text as id, account_id::text as account_id, code_hash,
               issued_at::text as issued_at, expires_at::text as expires_at,
