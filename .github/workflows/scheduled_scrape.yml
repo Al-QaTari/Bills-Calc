@@ -313,7 +313,10 @@ jobs:
           # بتكتب كوميت والرفع بيترفض لأن الفرع اتحرك قبلها.
           ref: ${{ github.ref_name }}
           sparse-checkout: |
+            constants.py
+            data/app_feed.json
             data/cbe_historical_data.db
+            scripts/export_app_feed.py
             scripts/sync_sqlite_copy.py
           sparse-checkout-cone-mode: false
 
@@ -334,15 +337,24 @@ jobs:
           POSTGRES_URI: ${{ secrets.POSTGRES_URI }}
         run: python scripts/sync_sqlite_copy.py
 
-      # كوميت بس لما الملف يتغير فعلًا. لو متزامن السكربت مابيكتبش حاجة أصلًا،
-      # فمفيش فرق في الشجرة ومفيش كوميت (ومفيش commit لكل تشغيلة).
+      # ملف بيانات تطبيق الموبايل: نفس القاعدة، ملف JSON ثابت. بيتكتب قبل
+      # الكوميت عشان يتحفظ مع نسخة SQLite في نفس الكوميت ونفس الرفع.
+      # مفيش continue-on-error: فشله بيسقّط التشغيلة، والملف القديم بيفضل مكانه.
+      - name: Build the app feed from PostgreSQL
+        id: export
+        env:
+          POSTGRES_URI: ${{ secrets.POSTGRES_URI }}
+        run: python scripts/export_app_feed.py
+
+      # كوميت بس لما حاجة اتغيرت فعلًا: نسخة SQLite أو ملف التطبيق. لو الاتنين
+      # متزامنين مفيش كتابة أصلًا، فمفيش فرق في الشجرة ومفيش كوميت.
       - name: Commit the repo copy if it changed
         id: commit
-        if: steps.sync.outputs.changed == 'true'
+        if: steps.sync.outputs.changed == 'true' || steps.export.outputs.changed == 'true'
         uses: stefanzweifel/git-auto-commit-action@b863ae1933cb653a53c021fe36dbb774e1fb9403 # v5.2.0
         with:
           commit_message: "Update CBE historical data [BOT] - session ${{ steps.sync.outputs.newest }}"
-          file_pattern: data/cbe_historical_data.db
+          file_pattern: 'data/cbe_historical_data.db,data/app_feed.json'
 
       # رسالة واحدة في اليوم لكل نوع، بنفس آلية تنبيهات التطبيق (صف ثابت في
       # sent_alerts). ولو السكربت نفسه مش موجود (فشل checkout) بنبعت بـcurl عشان
@@ -355,12 +367,16 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           ALERTS_ENABLED: ${{ secrets.ALERTS_ENABLED }}
           SYNC_OUTCOME: ${{ steps.sync.outcome }}
+          EXPORT_OUTCOME: ${{ steps.export.outcome }}
           COMMIT_OUTCOME: ${{ steps.commit.outcome }}
         run: |
           # السبب بيقول اللي فشل فعلًا: رفض الرفع مش زي فشل المزامنة نفسها.
           reason="فشل تحديث نسخة SQLite في المستودع، افتح تبويب Actions"
           if [ "$COMMIT_OUTCOME" = "failure" ]; then
             reason="الملف متزامن على القرص، لكن رُفض رفع التحديث إلى الفرع، فلم تتغيّر النسخة في المستودع"
+          fi
+          if [ "$EXPORT_OUTCOME" = "failure" ]; then
+            reason="تعذّر بناء ملف بيانات التطبيق من قاعدة البيانات"
           fi
           if [ "$SYNC_OUTCOME" = "failure" ]; then
             reason="تعذّرت مزامنة نسخة SQLite من PostgreSQL"

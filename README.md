@@ -205,6 +205,12 @@ POSTGRES_URI=postgresql://user:pass@localhost:5432/testdb pytest tests/test_post
 
 <div dir="rtl">
 
+> **ملف بيانات تطبيق الموبايل:** وظيفة `sqlite-sync` تبني `data/app_feed.json` من PostgreSQL في كل تشغيلة، ويُحفظ مع نسخة SQLite في الكوميت نفسه، فيقرأه التطبيق من `raw.githubusercontent.com` بلا أي بيانات اعتماد لقاعدة البيانات. الشكل: `schema` (نسخة الشكل)، و`generated_at` (وقت آخر سحب من موقع البنك، لا وقت بناء الملف)، و`data_as_of` (أحدث جلسة محفوظة)، و`basis_days` (365، أساس الحساب السنوي)، و`next_auction` (العطاء القادم بعد آخر سحب)، و`tenors` (أحدث جلسة لكل أجل وتغيّرها عن جلسته السابقة في `change_pp` بالنقاط المئوية)، و`sessions` (أحدث 400 جلسة، الأحدث أولًا). الملف دالة في البيانات: لا يتغيّر إلا إذا تغيّرت القاعدة، فلا كوميت من غير تغيير حقيقي. ولا يحتوي أي بيانات عن محفظة المستخدم: يُبنى من جدول العوائد وحده. والتطبيق يعرف أن البيانات قديمة بمقارنة `data_as_of` بآخر يوم عطاء مرّ، لا بوقت بناء الملف.
+
+</div>
+
+<div dir="rtl">
+
 > أسرار GitHub المستخدمة: `POSTGRES_URI`، `TELEGRAM_BOT_TOKEN`، `TELEGRAM_CHAT_ID`، `ALERTS_ENABLED`، `ALERTS_THRESHOLD`، `SENTRY_DSN`، `SENTRY_ENVIRONMENT`، `BACKUP_PASSPHRASE`، `BACKUP_REPO`، `BACKUP_REPO_TOKEN`، `DEADMAN_URL`، و`AIVEN_REDIS_URI` (الاسم قديم لكنه يشير إلى أي Redis مثل Upstash. وتغييره يُعطّل الكاش بصمت). ويوجد متغيّر مستودع واحد (Variable وليس Secret) باسم `LEDGER_ALERTS_ENABLED`: القيمة `1` تُفعّل تنبيهات استحقاق الدفتر، وأي قيمة أخرى تعني dry-run.
 
 ### 🩺 آخر تشغيل في شريط الحالة
