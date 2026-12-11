@@ -7,6 +7,7 @@ import { cairoToday } from '../market';
 import { maturityDate, primaryYield, round2 } from '../money';
 import { feesFor } from '../ledgerView';
 import { billsCsvBytes } from '../csv';
+import { insertBill } from '../bills';
 import { requireActive, requireSession, type Session } from './auth';
 import { snapshotAfter, loadBills } from './snapshot';
 
@@ -111,35 +112,24 @@ export async function postBill(request: Request, env: Env, ctx: RequestContext):
       throw new ApiError(400, 'too_many_bills', 'وصلت المحفظة إلى الحد الأقصى لعدد الأذون.');
     }
 
-    const inserted = await tx.unsafe<{ id: string }[]>(
-      `insert into tbill_purchases
-         (account_id, created_on, face_value, yield_rate, tenor_days, tax_rate,
-          purchase_price, gross_return, tax_amount, issue_date, maturity_date,
-          purchase_fee, redemption_fee, custody_fee, note, version, updated_at)
-       values ($1::uuid, $2::date, $3, $4, $5, $6, $7, $8, $9, $10::date, $11::date,
-               $12, $13, $14, $15, 1, now())
-       returning id::text as id`,
-      [
-        account.id,
-        cairoToday(),
-        Number(body.faceValue),
-        Number(body.yieldRate),
-        computed.tenorDays,
-        Number(body.taxRate),
-        computed.purchasePrice,
-        computed.grossReturn,
-        computed.taxAmount,
-        computed.issueDate,
-        computed.maturityDate,
-        computed.fees.purchase,
-        computed.fees.redemption,
-        computed.fees.custody,
-        text,
-      ],
-    );
+    const id = await insertBill(tx, {
+      accountId: account.id,
+      createdOn: cairoToday(),
+      faceValue: Number(body.faceValue),
+      yieldRate: Number(body.yieldRate),
+      tenorDays: computed.tenorDays,
+      taxRate: Number(body.taxRate),
+      purchasePrice: computed.purchasePrice,
+      grossReturn: computed.grossReturn,
+      taxAmount: computed.taxAmount,
+      issueDate: computed.issueDate,
+      maturityDate: computed.maturityDate,
+      purchaseFee: computed.fees.purchase,
+      redemptionFee: computed.fees.redemption,
+      custodyFee: computed.fees.custody,
+      note: text,
+    });
 
-    const id = inserted[0]?.id;
-    if (!id) throw new ApiError(500, 'insert_failed', 'تعذّر حفظ الإذن.');
     return { id, snapshot: await snapshotAfter(tx, account) };
   });
 
@@ -170,18 +160,30 @@ const CONFIRM_COLUMNS: Record<string, string> = {
   fees: 'actual_fees',
 };
 
-function uuid(value: string): string {
-  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)) {
+/**
+ * A bill id from the path.
+ *
+ * `tbill_purchases.id` is an integer, not a uuid: the app receives it as text from
+ * the snapshot and sends it back, so it arrives as digits. Validated here and cast
+ * to int in the statements, which is also what keeps a nonsense id a 404 instead
+ * of a database error.
+ */
+export function parseBillId(value: string): number {
+  if (!/^\d{1,10}$/.test(value)) {
     throw new ApiError(404, 'bill_not_found', 'الإذن غير موجود.');
   }
-  return value;
+  const id = Number(value);
+  if (!Number.isSafeInteger(id) || id <= 0 || id > 2_147_483_647) {
+    throw new ApiError(404, 'bill_not_found', 'الإذن غير موجود.');
+  }
+  return id;
 }
 
 /** PATCH /v1/ledger/bills/{id}: every field carries the version the client last saw. */
 export async function patchBill(request: Request, env: Env, id: string, ctx: RequestContext): Promise<Response> {
   const session = await requireSession(request, env, ctx);
   const account = requireActive(session);
-  const billId = uuid(id);
+  const billId = parseBillId(id);
 
   const body = await readJson<BillInput & Record<string, unknown>>(request);
   const version = Number(body.version);
@@ -212,7 +214,7 @@ export async function patchBill(request: Request, env: Env, id: string, ctx: Req
     if (recomputeMaturity) {
       const current = await tx.unsafe<{ tenor_days: number; issue_date: string }[]>(
         `select tenor_days, issue_date::text as issue_date from tbill_purchases
-          where id = $1::uuid and account_id = $2::uuid`,
+          where id = $1::int and account_id = $2::uuid`,
         [billId, account.id],
       );
       const row = current[0];
@@ -227,7 +229,7 @@ export async function patchBill(request: Request, env: Env, id: string, ctx: Req
     const updated = await tx.unsafe<{ id: string }[]>(
       `update tbill_purchases
           set ${sets.join(', ')}, version = version + 1, updated_at = now()
-        where id = $${params.length - 2}::uuid
+        where id = $${params.length - 2}::int
           and account_id = $${params.length - 1}::uuid
           and version = $${params.length}
         returning id::text as id`,
@@ -236,7 +238,7 @@ export async function patchBill(request: Request, env: Env, id: string, ctx: Req
 
     if (updated.length === 0) {
       const exists = await tx.unsafe<{ n: number }[]>(
-        `select count(*)::int as n from tbill_purchases where id = $1::uuid and account_id = $2::uuid`,
+        `select count(*)::int as n from tbill_purchases where id = $1::int and account_id = $2::uuid`,
         [billId, account.id],
       );
       if ((exists[0]?.n ?? 0) === 0) throw new ApiError(404, 'bill_not_found', 'الإذن غير موجود.');
@@ -253,7 +255,7 @@ export async function patchBill(request: Request, env: Env, id: string, ctx: Req
 export async function postConfirm(request: Request, env: Env, id: string, ctx: RequestContext): Promise<Response> {
   const session = await requireSession(request, env, ctx);
   const account = requireActive(session);
-  const billId = uuid(id);
+  const billId = parseBillId(id);
 
   const body = await readJson<{ field?: string; value?: unknown; version?: number }>(request);
   const field = body.field ?? '';
@@ -278,14 +280,14 @@ export async function postConfirm(request: Request, env: Env, id: string, ctx: R
               fees_confirmed = case when $2 = 'fees' then true else fees_confirmed end,
               version = version + 1,
               updated_at = now()
-        where id = $3::uuid and account_id = $4::uuid and version = $5
+        where id = $3::int and account_id = $4::uuid and version = $5
         returning id::text as id`,
       params,
     );
 
     if (updated.length === 0) {
       const exists = await tx.unsafe<{ n: number }[]>(
-        `select count(*)::int as n from tbill_purchases where id = $1::uuid and account_id = $2::uuid`,
+        `select count(*)::int as n from tbill_purchases where id = $1::int and account_id = $2::uuid`,
         [billId, account.id],
       );
       if ((exists[0]?.n ?? 0) === 0) throw new ApiError(404, 'bill_not_found', 'الإذن غير موجود.');
@@ -302,7 +304,7 @@ export async function postConfirm(request: Request, env: Env, id: string, ctx: R
 export async function deleteBill(request: Request, env: Env, id: string, ctx: RequestContext): Promise<Response> {
   const session = await requireSession(request, env, ctx);
   const account = requireActive(session);
-  const billId = uuid(id);
+  const billId = parseBillId(id);
 
   const url = new URL(request.url);
   const version = Number(url.searchParams.get('version'));
@@ -313,13 +315,13 @@ export async function deleteBill(request: Request, env: Env, id: string, ctx: Re
   const result = await withAccount(ctx.db(), account.id, async (tx) => {
     const deleted = await tx.unsafe<{ id: string }[]>(
       `delete from tbill_purchases
-        where id = $1::uuid and account_id = $2::uuid and version = $3
+        where id = $1::int and account_id = $2::uuid and version = $3
         returning id::text as id`,
       [billId, account.id, version],
     );
     if (deleted.length === 0) {
       const exists = await tx.unsafe<{ n: number }[]>(
-        `select count(*)::int as n from tbill_purchases where id = $1::uuid and account_id = $2::uuid`,
+        `select count(*)::int as n from tbill_purchases where id = $1::int and account_id = $2::uuid`,
         [billId, account.id],
       );
       if ((exists[0]?.n ?? 0) === 0) throw new ApiError(404, 'bill_not_found', 'الإذن غير موجود.');

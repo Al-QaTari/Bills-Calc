@@ -51,7 +51,7 @@ not ISO. Sorted as text, 10/12/2026 comes before 06/12/2026. The module parses i
 cd api
 npm install
 npm run typecheck   # tsc --noEmit
-npm test            # 162 tests, no network, no database
+npm test            # 169 tests, no network, no database
 npm test            # +4 more against a wasm Postgres if @electric-sql/pglite is installed
 npm run dev         # local Workers runtime on http://127.0.0.1:8787
 ```
@@ -199,8 +199,8 @@ api/src/market.ts       market block from cbe_t_bills
 api/src/money.ts        the money formulas, ported from treasury_core and ledger.py
 api/src/ledgerView.ts   the wallet block: expected net, timeline, upcoming maturity
 api/src/handlers/       health, auth, snapshot, ledger, admin
-api/test/               162 tests: session, sessions, accounts, scrape, csv, google, guard, codes, cache, db, router, market, money, ledger view, format
-                        pglite.snapshot.test.ts runs six more against a real Postgres in wasm: it
+api/test/               169 tests: session, sessions, accounts, bills, scrape, csv, google, guard, codes, cache, db, router, market, money, ledger view, format
+                        pglite.snapshot.test.ts runs nine more against a real Postgres in wasm: it
                         applies sql/001 and sql/003 and checks the snapshot it produces. Optional,
                         skipped unless `npm i --no-save @electric-sql/pglite`.
 api/sql/                migrations

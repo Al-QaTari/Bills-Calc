@@ -1,4 +1,4 @@
-import { ApiError, jsonError } from './errors';
+import { ApiError, jsonError, mapDatabaseError } from './errors';
 import { allowedOrigins, corsHeaders, withCors } from './cors';
 import { applyCachePolicy } from './cache';
 import { createContext, type RequestContext } from './request-context';
@@ -134,6 +134,11 @@ export default {
     } catch (error) {
       if (error instanceof ApiError) {
         response = jsonError(error);
+      } else if (mapDatabaseError(error)) {
+        // A schema mismatch or a duplicate key: say which, rather than "unexpected".
+        const mapped = mapDatabaseError(error)!;
+        console.error('database rejected the statement', error);
+        response = jsonError(mapped);
       } else if (isConnectionError(error)) {
         // A query that ran outside a transaction (the account lookups) lost its
         // connection. That is an outage, not a bug: say so as a 503.

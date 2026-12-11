@@ -4,6 +4,8 @@ import sessionsSql from '../sql/003_sessions_devices.sql?raw';
 import { assemble } from '../src/handlers/snapshot';
 import { postgresAccounts } from '../src/accounts';
 import { insertCode } from '../src/codes';
+import { insertBill, type NewBill } from '../src/bills';
+import { mapDatabaseError } from '../src/errors';
 import type { Account } from '../src/accounts';
 import type { Sql } from '../src/db';
 
@@ -21,6 +23,7 @@ const PGLITE = '@electric-sql/pglite';
 type PGliteLike = {
   exec(sql: string): Promise<unknown>;
   query<T>(sql: string, params?: unknown[]): Promise<{ rows: T[] }>;
+  transaction<T>(fn: (tx: unknown) => Promise<T>): Promise<T>;
   close(): Promise<void>;
 };
 const module_ = (await import(/* @vite-ignore */ PGLITE).catch(() => null)) as
@@ -38,19 +41,42 @@ async function migrated(): Promise<PGliteLike> {
   await db.exec(sessionsSql);
   await db.exec(`
     create table cbe_t_bills (tenor int, session_date text, "yield" numeric);
+    -- The real tbill_purchases, column for column, from information_schema on his
+    -- Neon database. An integer id with no usable default, and fees_confirmed NOT
+    -- NULL, are exactly what the insert used to miss.
     create table tbill_purchases (
-      id uuid primary key default gen_random_uuid(),
+      id integer not null primary key,
+      created_on date not null,
+      face_value double precision not null,
+      yield_rate double precision not null,
+      tenor_days integer not null,
+      tax_rate double precision not null,
+      purchase_price double precision not null,
+      gross_return double precision not null,
+      tax_amount double precision not null,
+      issue_date date not null,
+      maturity_date date not null,
+      purchase_fee double precision,
+      redemption_fee double precision,
+      custody_fee double precision,
+      fees_confirmed boolean not null,
+      actual_purchase_debit_date date,
+      actual_purchase_debit double precision,
+      actual_credit_date date,
+      actual_tax_debit double precision,
+      actual_fees double precision,
+      note varchar,
+      sold_on date,
+      sale_price double precision,
+      sale_tax double precision,
+      sale_net double precision,
+      actual_proceeds double precision,
+      alerted_on date,
+      confirmed_fields varchar,
+      alert_stage integer,
+      version integer not null,
       account_id uuid,
-      created_on date default current_date,
-      updated_at timestamptz default now(),
-      face_value numeric default 0, yield_rate numeric default 0, tenor_days int default 91,
-      tax_rate numeric default 0, purchase_price numeric default 0, gross_return numeric default 0,
-      tax_amount numeric default 0, issue_date date, maturity_date date,
-      purchase_fee numeric, redemption_fee numeric, custody_fee numeric, fees_confirmed boolean,
-      actual_purchase_debit_date date, actual_purchase_debit numeric, actual_credit_date date,
-      actual_tax_debit numeric, actual_fees numeric, note text, sold_on date,
-      sale_price numeric, sale_tax numeric, sale_net numeric, actual_proceeds numeric,
-      confirmed_fields text, version int default 1
+      updated_at timestamptz not null
     );
     create function admin_client_stats()
     returns table (account_id uuid, bills int, nominal numeric)
@@ -75,6 +101,16 @@ function shim(db: PGliteLike) {
   (tag as unknown as { unsafe: unknown }).unsafe = (text: string, values: unknown[] = []) =>
     db.query(text, values).then((result) => result.rows as unknown[]);
   return tag;
+}
+
+/**
+ * A save exactly as the API performs it: inside a transaction, because the bill
+ * number is allocated under a table lock and Postgres only allows that inside one.
+ */
+async function insertOne(db: PGliteLike, bill: NewBill): Promise<string> {
+  return db.transaction(async (tx) =>
+    insertBill(shim(tx as PGliteLike), bill),
+  );
 }
 
 const ADMIN = '11111111-1111-1111-1111-111111111111';
@@ -112,11 +148,7 @@ async function seeded() {
      values ($1::uuid, 'security', 'دخول جديد', 'من جهاز')`,
     [ADMIN],
   );
-  await db.query(
-    `insert into tbill_purchases (account_id, face_value, issue_date, maturity_date)
-     values ($1::uuid, 500000, current_date, current_date + 91)`,
-    [ADMIN],
-  );
+  await insertOne(db, newBill(500000));
   return db;
 }
 
@@ -127,6 +159,28 @@ function cairoDayPlus(days: number): string {
   }).format(new Date());
   const [year, month, day] = today.split('-').map(Number) as [number, number, number];
   return new Date(Date.UTC(year, month - 1, day + days)).toISOString().slice(0, 10);
+}
+
+/** A bill exactly as POST /v1/ledger/bills builds one. */
+function newBill(faceValue: number, overrides: Partial<NewBill> = {}): NewBill {
+  return {
+    accountId: ADMIN,
+    createdOn: cairoDayPlus(0),
+    faceValue,
+    yieldRate: 25.13,
+    tenorDays: 91,
+    taxRate: 20,
+    purchasePrice: faceValue * 0.941,
+    grossReturn: faceValue * 0.0589,
+    taxAmount: faceValue * 0.0118,
+    issueDate: cairoDayPlus(0),
+    maturityDate: cairoDayPlus(91),
+    purchaseFee: 12.5,
+    redemptionFee: 500,
+    custodyFee: 24.93,
+    note: null,
+    ...overrides,
+  };
 }
 
 function account(overrides: Partial<Account> = {}): Account {
@@ -283,14 +337,82 @@ live('the snapshot, against a real Postgres', () => {
     });
 
     // And a bill credited at maturity reads as settled, not as a null field.
+    const creditedId = await insertOne(db, newBill(250000));
     await db.query(
-      `insert into tbill_purchases (account_id, face_value, issue_date, maturity_date, actual_credit_date, version)
-       values ($1::uuid, 250000, current_date - 100, current_date - 9, current_date - 9, 4)`,
-      [ADMIN],
+      `update tbill_purchases set actual_credit_date = current_date - 9, version = 4 where id = $1::int`,
+      [Number(creditedId)],
     );
     const settled = (await assemble(sql, account())) as { wallet: { bills: Record<string, unknown>[] } };
     const credited = settled.wallet.bills.find((row) => row.faceValue === 250000)!;
     expect(credited).toMatchObject({ status: 'settled', version: 4, isHeld: false });
+    await db.close();
+  });
+
+  it('saves a bill against the real column list, with a distinct id each time', async () => {
+    const db = await seeded();
+
+    const first = await insertOne(db, newBill(500000));
+    const second = await insertOne(db, newBill(750000));
+    expect(Number(second)).toBe(Number(first) + 1);
+
+    const rows = await db.query<{ fees_confirmed: boolean; version: number }>(
+      `select fees_confirmed, version from tbill_purchases where id = any($1::int[]) order by id`,
+      [[Number(first), Number(second)]],
+    );
+    expect(rows.rows).toHaveLength(2);
+    for (const row of rows.rows) {
+      // Both NOT NULL columns the old insert never supplied.
+      expect(row.fees_confirmed).toBe(false);
+      expect(row.version).toBe(1);
+    }
+    await db.close();
+  });
+
+  it('names the column when the database refuses a row for a missing value', async () => {
+    const db = await seeded();
+    let caught: unknown = null;
+    try {
+      // Everything except fees_confirmed, which is NOT NULL.
+      await db.query(
+        `insert into tbill_purchases
+           (id, account_id, created_on, face_value, yield_rate, tenor_days, tax_rate,
+            purchase_price, gross_return, tax_amount, issue_date, maturity_date, version, updated_at)
+         values (99, $1::uuid, current_date, 1000, 1, 91, 20, 900, 10, 2, current_date, current_date + 91, 1, now())`,
+        [ADMIN],
+      );
+    } catch (error) {
+      caught = error;
+    }
+
+    const mapped = mapDatabaseError(caught);
+    expect(mapped).not.toBeNull();
+    // Not the old generic internal error: the column is named.
+    expect(mapped!.status).toBe(500);
+    expect(mapped!.code).toBe('db_not_null');
+    expect(mapped!.message).toContain('fees_confirmed');
+    await db.close();
+  });
+
+  it('answers a duplicate bill number as a conflict, not a crash', async () => {
+    const db = await seeded();
+    let caught: unknown = null;
+    try {
+      await db.query(
+        `insert into tbill_purchases
+           (id, account_id, created_on, face_value, yield_rate, tenor_days, tax_rate,
+            purchase_price, gross_return, tax_amount, issue_date, maturity_date,
+            fees_confirmed, version, updated_at)
+         values (1, $1::uuid, current_date, 1000, 1, 91, 20, 900, 10, 2, current_date, current_date + 91, false, 1, now())`,
+        [ADMIN],
+      );
+    } catch (error) {
+      caught = error;
+    }
+
+    const mapped = mapDatabaseError(caught);
+    expect(mapped).not.toBeNull();
+    expect(mapped!.status).toBe(409);
+    expect(mapped!.code).toBe('db_conflict');
     await db.close();
   });
 });

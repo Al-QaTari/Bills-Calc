@@ -233,6 +233,10 @@ Response: `201` with `{"bill": {...}, "snapshot": {...}}`.
 
 Every bill row carries a `version`. `PATCH` and `DELETE` must send the version they last saw; a mismatch returns `409 stale_version` and the client re-reads. This is the fix for the two-tab overwrite the adversarial review found.
 
+**The bill number is allocated by the API**, because `tbill_purchases.id` is an integer with no usable default (the Python app numbers its own rows). The insert takes `coalesce(max(id), 0) + 1` under `lock table tbill_purchases in share row exclusive mode`, in the same transaction as the insert: a single statement cannot read the maximum and insert it without two concurrent saves reading the same value under READ COMMITTED, and the lock is the lightest one that still makes writers queue (it does not block reads). Every NOT NULL column is supplied explicitly, including `fees_confirmed = false` and `version = 1`. Bill ids in the path are integers, not uuids: anything that is not a positive integer is a `404 bill_not_found`.
+
+Two database refusals are named rather than hidden behind a generic 500: `23502` becomes `500 db_not_null` with the column in the message and in `column`, and `23505` becomes `409 db_conflict` naming the constraint. A schema mismatch now says which column it is.
+
 `POST /v1/ledger/bills/{id}/confirm` takes `{"field": "actualPurchaseDebit", "value": 470400.00}` — one field at a time, exactly like the current Streamlit buttons, and records it in `confirmedFields`.
 
 `GET /v1/ledger/export` — the whole ledger as a CSV file, `text/csv; charset=utf-8`, with

@@ -11,6 +11,51 @@ export class ApiError extends Error {
   }
 }
 
+interface PostgresErrorLike {
+  code?: unknown;
+  column?: unknown;
+  constraint?: unknown;
+  table?: unknown;
+  message?: unknown;
+}
+
+/**
+ * Turns a schema-level database failure into an answer that says what happened.
+ *
+ * A generic 500 is what hid the missing `id` and `fees_confirmed` on
+ * `tbill_purchases`; the next mismatch should name the column instead. Postgres
+ * puts the column on the error, and also inside the message, so both are read.
+ */
+export function mapDatabaseError(error: unknown): ApiError | null {
+  const candidate = error as PostgresErrorLike | null;
+  const code = typeof candidate?.code === 'string' ? candidate.code : '';
+  const message = String(candidate?.message ?? '');
+
+  if (code === '23502') {
+    const fromMessage = /column "([^"]+)"/.exec(message)?.[1];
+    const column = typeof candidate?.column === 'string' ? candidate.column : fromMessage;
+    return new ApiError(
+      500,
+      'db_not_null',
+      `خطأ في القاعدة: العمود ${column ?? 'غير معروف'} مطلوب ولم يُرسل. أبلغني بهذه الرسالة.`,
+      { column: column ?? null },
+    );
+  }
+
+  if (code === '23505') {
+    const fromMessage = /constraint "([^"]+)"/.exec(message)?.[1];
+    const constraint = typeof candidate?.constraint === 'string' ? candidate.constraint : fromMessage;
+    return new ApiError(
+      409,
+      'db_conflict',
+      `تعارض في القاعدة (${constraint ?? 'قيد فريد'}). أعد المحاولة، وإن تكرر أبلغني بهذه الرسالة.`,
+      { constraint: constraint ?? null },
+    );
+  }
+
+  return null;
+}
+
 export function jsonError(err: ApiError): Response {
   return Response.json(
     { error: { code: err.code, message: err.message }, ...err.extra },
