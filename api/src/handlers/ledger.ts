@@ -6,8 +6,9 @@ import type { RequestContext } from '../request-context';
 import { cairoToday } from '../market';
 import { maturityDate, primaryYield, round2 } from '../money';
 import { feesFor } from '../ledgerView';
+import { billsCsvBytes } from '../csv';
 import { requireActive, requireSession, type Session } from './auth';
-import { snapshotAfter } from './snapshot';
+import { snapshotAfter, loadBills } from './snapshot';
 
 const NOTE_MAX = 500;
 const BILLS_MAX = 20000;
@@ -331,3 +332,26 @@ export async function deleteBill(request: Request, env: Env, id: string, ctx: Re
 }
 
 export type { Session };
+
+/**
+ * GET /v1/ledger/export: the whole ledger as a CSV file.
+ *
+ * A read of the account's own bills, so the retry is safe. The file is built from
+ * the same rows the snapshot reads, which is what keeps the export and the wallet
+ * from disagreeing about a bill.
+ */
+export async function getExport(request: Request, env: Env, ctx: RequestContext): Promise<Response> {
+  const session = await requireSession(request, env, ctx);
+  const account = requireActive(session);
+
+  const rows = await withAccount(ctx.db(), account.id, (tx) => loadBills(tx, account.id), { retry: true });
+  const today = cairoToday();
+
+  return new Response(billsCsvBytes(rows), {
+    status: 200,
+    headers: {
+      'content-type': 'text/csv; charset=utf-8',
+      'content-disposition': `attachment; filename="bills-${today}.csv"`,
+    },
+  });
+}

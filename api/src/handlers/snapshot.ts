@@ -2,11 +2,12 @@ import { withAccount, type Sql } from '../db';
 import type { Env } from '../env';
 import type { RequestContext } from '../request-context';
 import { buildMarket, cairoToday, type AuctionRowInput } from '../market';
-import { ISO_TIMESTAMP_SQL, cairoClock, groupThousands } from '../format';
+import { ISO_TIMESTAMP_SQL, cairoClock, daysBetweenDates, daysLeft, groupThousands, hoursLeft } from '../format';
+import { SESSION_TTL_DAYS, summarizeSessions } from '../session';
 import { walletView, type BillRow } from '../ledgerView';
 import { accountSummary } from '../accounts';
 import type { Account } from '../accounts';
-import { requireActive, requireSession } from './auth';
+import { requireActive, requireAdmin, requireSession } from './auth';
 
 /**
  * The one call the app makes to fill every screen.
@@ -152,7 +153,14 @@ interface RawNotification {
   read_at: string | null;
 }
 
-async function notificationsBlock(tx: Sql, account: Account) {
+interface RawSession {
+  id: string;
+  user_agent: string | null;
+  created_at: string;
+  revoked_at: string | null;
+}
+
+async function notificationsBlock(tx: Sql, account: Account, currentSessionId: string | null) {
   const rows = await tx.unsafe<RawNotification[]>(
     `select category, title, subtitle,
             ${ISO_TIMESTAMP_SQL('created_at')} as created_at,
@@ -164,14 +172,28 @@ async function notificationsBlock(tx: Sql, account: Account) {
     [account.id],
   );
 
-  const sessionRows = await tx.unsafe<{ devices: number; previous_login: string | null }[]>(
-    `select count(*)::int as devices,
-            (select ${ISO_TIMESTAMP_SQL('created_at')} from sessions
-              where account_id = $1::uuid
-              order by created_at desc offset 1 limit 1) as previous_login
+  // One row per sign-in, newest first; summarizeSessions decides which of them are
+  // still valid and how many devices they represent. Bounded: 200 rows is more
+  // sign-ins than one account can hold inside the session lifetime.
+  const sessionRows = await tx.unsafe<RawSession[]>(
+    `select id::text as id,
+            user_agent,
+            ${ISO_TIMESTAMP_SQL('created_at')} as created_at,
+            ${ISO_TIMESTAMP_SQL('revoked_at')} as revoked_at
        from sessions
-      where account_id = $1::uuid and last_seen_at > now() - interval '7 days'`,
+      where account_id = $1::uuid
+      order by created_at desc
+      limit 200`,
     [account.id],
+  );
+  const sessions = summarizeSessions(
+    sessionRows.map((row) => ({
+      id: row.id,
+      userAgent: row.user_agent,
+      createdAt: row.created_at,
+      revokedAt: row.revoked_at,
+    })),
+    { currentSessionId },
   );
 
   const items = rows.map((row) => ({
@@ -182,13 +204,18 @@ async function notificationsBlock(tx: Sql, account: Account) {
     createdAt: row.created_at,
   }));
 
-  const lastLoginAt = sessionRows[0]?.previous_login ?? null;
+  const lastLoginAt = sessions.lastLoginAt;
   return {
     telegramStatus: account.telegramChatId ? 'مفعّل' : 'متوقف',
     lastLoginAt,
     // Legacy alias: the older client renders a ready string.
     lastLogin: lastLoginAt ? cairoClock(lastLoginAt) : '',
-    devicesCount: sessionRows[0]?.devices ?? 0,
+    // Distinct devices among the sessions that are still valid, not raw sign-ins.
+    devicesCount: sessions.devicesCount,
+    // The same question the count cannot answer: how many sign-ins are live now.
+    sessionsCount: sessions.sessionsCount,
+    // How long a session lasts, so the app can say it without hard-coding 7.
+    sessionLifetimeDays: SESSION_TTL_DAYS,
     phoneAlertsEnabled: false,
     unreadCount: items.filter((item) => item.tone === 'unread').length,
     items,
@@ -198,6 +225,7 @@ async function notificationsBlock(tx: Sql, account: Account) {
 interface RawAdminAccount {
   id: string;
   name: string;
+  email: string;
   state: string;
   is_admin: boolean;
   paid_until: string | null;
@@ -210,12 +238,12 @@ interface RawStats {
   nominal: number;
 }
 
-async function adminBlock(tx: Sql, account: Account) {
+async function adminBlock(tx: Sql, account: Account, today: string) {
   if (!account.isAdmin) return null;
 
   const [accounts, stats, codes] = await Promise.all([
     tx.unsafe<RawAdminAccount[]>(
-      `select id::text as id, name, state, is_admin, paid_until::text as paid_until,
+      `select id::text as id, name, email, state, is_admin, paid_until::text as paid_until,
               ${ISO_TIMESTAMP_SQL('created_at')} as created_at
          from accounts
         order by is_admin desc, created_at`,
@@ -233,6 +261,20 @@ async function adminBlock(tx: Sql, account: Account) {
     ),
   ]);
 
+  // The live code per client, so the admin list can show how long each has left
+  // rather than making the app subtract timestamps on its own clock.
+  const clientCodes = await tx.unsafe<{ account_id: string; expires_at: string }[]>(
+    `select account_id::text as account_id,
+            ${ISO_TIMESTAMP_SQL('expires_at')} as expires_at
+       from access_codes
+      where used_at is null and revoked_at is null and expires_at > now()
+      order by issued_at desc`,
+  );
+  const codeByAccount = new Map<string, string>();
+  for (const row of clientCodes) {
+    if (!codeByAccount.has(row.account_id)) codeByAccount.set(row.account_id, row.expires_at);
+  }
+
   const byId = new Map(stats.map((row) => [row.account_id, row]));
 
   return {
@@ -241,12 +283,20 @@ async function adminBlock(tx: Sql, account: Account) {
       .map((row) => ({ accountId: row.id, clientName: row.name, requestedAt: row.created_at })),
     // The plain code is shown once, when it is issued; only its hash is stored.
     code: codes[0]
-      ? { clientName: codes[0].name, issuedAt: codes[0].issued_at, expiresAt: codes[0].expires_at }
+      ? {
+          clientName: codes[0].name,
+          issuedAt: codes[0].issued_at,
+          expiresAt: codes[0].expires_at,
+          // The code lives 24 hours, so "days left" is 1 until the last hour.
+          daysLeft: daysLeft(codes[0].expires_at),
+          hoursLeft: hoursLeft(codes[0].expires_at),
+        }
       : null,
     clients: accounts.map((row) => {
       const stats = byId.get(row.id);
       const billsCount = stats?.bills ?? 0;
       const nominal = stats?.nominal ?? 0;
+      const codeExpiresAt = codeByAccount.get(row.id) ?? null;
       // `state` is the truth; `status` is the older client's three-value vocabulary.
       const status =
         row.state === 'active'
@@ -257,6 +307,8 @@ async function adminBlock(tx: Sql, account: Account) {
       return {
         accountId: row.id,
         name: row.name,
+        // The client page shows who they are, and the email is part of that.
+        email: row.email,
         state: row.state,
         status,
         detail: row.is_admin
@@ -265,6 +317,11 @@ async function adminBlock(tx: Sql, account: Account) {
         isAdmin: row.is_admin,
         isMe: row.id === account.id,
         paidUntil: row.paid_until,
+        // Days left on the subscription (today is 0), and on the code if this
+        // client is holding one. Null means "nothing to count down".
+        paidDaysLeft: row.paid_until ? daysBetweenDates(today, row.paid_until) : null,
+        codeExpiresAt,
+        codeDaysLeft: daysLeft(codeExpiresAt),
         billsCount,
         nominal,
         canSuspend: !row.is_admin && row.state === 'active',
@@ -273,13 +330,17 @@ async function adminBlock(tx: Sql, account: Account) {
   };
 }
 
-export async function assemble(tx: Sql, account: Account): Promise<SnapshotBody> {
+export async function assemble(
+  tx: Sql,
+  account: Account,
+  options: { currentSessionId?: string | null } = {},
+): Promise<SnapshotBody> {
   const today = cairoToday();
   const [bills, marketRows, notifications, admin] = await Promise.all([
     loadBills(tx, account.id),
     loadMarketRows(tx),
-    notificationsBlock(tx, account),
-    adminBlock(tx, account),
+    notificationsBlock(tx, account, options.currentSessionId ?? null),
+    adminBlock(tx, account, today),
   ]);
   const market = buildMarket(marketRows, today);
   const wallet = walletView(bills, today);
@@ -325,7 +386,7 @@ export async function getSnapshot(request: Request, env: Env, ctx: RequestContex
           where id = $1::uuid and last_seen_at < now() - interval '1 hour'`,
         [session.claims.sid],
       );
-      return assemble(tx, account);
+      return assemble(tx, account, { currentSessionId: session.claims.sid });
     },
     { retry: true },
   );
@@ -337,7 +398,41 @@ export async function getSnapshot(request: Request, env: Env, ctx: RequestContex
   return Response.json(body, { headers: { ETag: etag } });
 }
 
+/**
+ * POST /v1/admin/refresh: «تحديث سريع».
+ *
+ * Re-reads the database and returns a fresh snapshot, admin only. Nothing is
+ * scraped here and nothing is dispatched: this is the cheap "show me what is in
+ * the database now" that the admin screen calls, and it deliberately ignores
+ * If-None-Match so the answer is always a body and never a 304.
+ */
+export async function postRefresh(request: Request, env: Env, ctx: RequestContext): Promise<Response> {
+  const session = await requireSession(request, env, ctx);
+  requireAdmin(session);
+  const account = requireActive(session);
+
+  const body = await withAccount(
+    ctx.db(),
+    account.id,
+    async (tx) => {
+      await tx.unsafe(
+        `update sessions set last_seen_at = now()
+          where id = $1::uuid and last_seen_at < now() - interval '1 hour'`,
+        [session.claims.sid],
+      );
+      return assemble(tx, account, { currentSessionId: session.claims.sid });
+    },
+    { retry: true },
+  );
+
+  return Response.json(body, { headers: { 'Cache-Control': 'private, no-store, max-age=0' } });
+}
+
 /** Used after a mutation, inside the same transaction that made the change. */
-export async function snapshotAfter(tx: Sql, account: Account): Promise<SnapshotBody> {
-  return assemble(tx, account);
+export async function snapshotAfter(
+  tx: Sql,
+  account: Account,
+  currentSessionId: string | null = null,
+): Promise<SnapshotBody> {
+  return assemble(tx, account, { currentSessionId });
 }

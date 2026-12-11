@@ -33,6 +33,13 @@ export async function requireSession(request: Request, env: Env, ctx: RequestCon
   return { claims, account, store };
 }
 
+/** Admin actions are his alone, checked before anything else happens. */
+export function requireAdmin(session: Session): void {
+  if (!session.account.isAdmin) {
+    throw new ApiError(403, 'not_admin', 'هذا الإجراء للمدير فقط.');
+  }
+}
+
 /** Data endpoints need an active, paid account. Pending or expired ones do not get here. */
 export function requireActive(session: Session): Account {
   const { account } = session;
@@ -190,7 +197,7 @@ export async function postClaimCode(request: Request, env: Env, ctx: RequestCont
     ]);
     if (!fresh[0]) throw new ApiError(500, 'account_missing', 'تعذّر تفعيل الحساب.');
     const account = { ...session.account, state: 'active' as const };
-    return { account, snapshot: await snapshotAfter(tx, account) };
+    return { account, snapshot: await snapshotAfter(tx, account, session.claims.sid) };
   });
 
   return json({ account: accountSummary(result.account), snapshot: result.snapshot });

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { CODE_TTL_HOURS, CODE_TTL_MAX_HOURS, assertCodeTtlHours } from '../src/codes';
 import { CODE_MAX_ATTEMPTS, claimCode, codeState, generateCode, hashCode, type CodeRow } from '../src/codes';
 
 const SECRET = 'test-secret-not-the-real-one-0123456789';
@@ -97,5 +98,45 @@ describe('claiming', () => {
     expect(codeState(await row({ revokedAt: '2026-12-11T08:00:00Z' }), NOW)).toBe('revoked');
     expect(codeState(await row({ expiresAt: '2026-12-11T08:59:00Z' }), NOW)).toBe('expired');
     expect(codeState(await row({ attempts: 5 }), NOW)).toBe('burned');
+  });
+});
+
+describe('how long a code lasts, when he chooses', () => {
+  it('defaults to one day when nothing is asked for', () => {
+    expect(assertCodeTtlHours(undefined)).toBe(CODE_TTL_HOURS);
+    expect(assertCodeTtlHours(null)).toBe(24);
+  });
+
+  it('takes the choices the screen offers, in hours', () => {
+    // 1 day, 1 week, 1 month, 3 months, 6 months, 1 year.
+    for (const hours of [24, 168, 720, 2160, 4320, 8760]) {
+      expect(assertCodeTtlHours(hours)).toBe(hours);
+    }
+    expect(assertCodeTtlHours(168)).toBe(168);
+    // A numeric string is accepted rather than treated as a client bug.
+    expect(assertCodeTtlHours('168')).toBe(168);
+  });
+
+  it('holds the bounds at each edge', () => {
+    expect(assertCodeTtlHours(1)).toBe(1);
+    // One year is the ceiling, and it is a real choice, not a limit to stay under.
+    expect(CODE_TTL_MAX_HOURS).toBe(8760);
+    expect(assertCodeTtlHours(8760)).toBe(8760);
+    expect(assertCodeTtlHours(CODE_TTL_MAX_HOURS)).toBe(CODE_TTL_MAX_HOURS);
+    // 2160 is three months now: an ordinary choice, nowhere near the ceiling.
+    expect(assertCodeTtlHours(2160)).toBe(2160);
+  });
+
+  it('refuses less than an hour, more than a year, and anything that is not whole hours', () => {
+    expect(() => assertCodeTtlHours(0)).toThrowError(/ساعة واحدة/);
+    expect(() => assertCodeTtlHours(-5)).toThrowError(/ساعة واحدة/);
+    expect(() => assertCodeTtlHours(8761)).toThrowError(/سنة واحدة/);
+    expect(() => assertCodeTtlHours(CODE_TTL_MAX_HOURS + 1)).toThrowError(/سنة واحدة/);
+    // Ten years, which is what a client bug would send.
+    expect(() => assertCodeTtlHours(87600)).toThrowError(/سنة واحدة/);
+    expect(() => assertCodeTtlHours(1.5)).toThrowError(/عددًا صحيحًا/);
+    expect(() => assertCodeTtlHours('two days')).toThrowError(/عددًا صحيحًا/);
+    expect(() => assertCodeTtlHours({ hours: 3 })).toThrowError(/عددًا صحيحًا/);
+    expect(() => assertCodeTtlHours(Number.NaN)).toThrowError(/عددًا صحيحًا/);
   });
 });

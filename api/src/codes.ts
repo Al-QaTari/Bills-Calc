@@ -1,5 +1,7 @@
 import { ApiError } from './errors';
 import { utf8 } from './http';
+import { ISO_TIMESTAMP_SQL } from './format';
+import type { Sql } from './db';
 
 /**
  * The one-day access code.
@@ -10,7 +12,14 @@ import { utf8 } from './http';
  */
 
 export const CODE_LENGTH = 6;
+/** The default lifetime, used when the admin does not choose one: one day. */
 export const CODE_TTL_HOURS = 24;
+/**
+ * The bounds. He chooses the lifetime, but a client bug must not issue a code for
+ * ten years: the ceiling is his longest choice, one year.
+ */
+export const CODE_TTL_MIN_HOURS = 1;
+export const CODE_TTL_MAX_HOURS = 365 * 24;
 export const CODE_MAX_ATTEMPTS = 5;
 
 export function generateCode(): string {
@@ -93,6 +102,68 @@ export async function claimCode(
     };
   }
   return { ok: true };
+}
+
+/**
+ * The lifetime, in hours, that the admin asked for.
+ *
+ * Hours is the unit everywhere: the screen offers 1 day, 1 week, 1 month,
+ * 3 months, 6 months and 1 year, which is 24, 168, 720, 2160, 4320 and 8760 hours,
+ * and hours is also the only unit that can express the one-hour minimum. Absent
+ * means the default; anything outside 1..8760 is refused here, in Arabic, before
+ * it can reach the database.
+ */
+export function assertCodeTtlHours(value: unknown): number {
+  if (value === undefined || value === null) return CODE_TTL_HOURS;
+
+  let hours: number;
+  if (typeof value === 'number') {
+    hours = value;
+  } else if (typeof value === 'string' && /^\d+$/.test(value.trim())) {
+    hours = Number(value.trim());
+  } else {
+    throw new ApiError(400, 'code_ttl_invalid', 'مدة الكود يجب أن تكون عددًا صحيحًا من الساعات.');
+  }
+
+  if (!Number.isInteger(hours)) {
+    throw new ApiError(400, 'code_ttl_invalid', 'مدة الكود يجب أن تكون عددًا صحيحًا من الساعات.');
+  }
+  if (hours < CODE_TTL_MIN_HOURS) {
+    throw new ApiError(400, 'code_ttl_too_short', 'أقصر مدة للكود ساعة واحدة.');
+  }
+  if (hours > CODE_TTL_MAX_HOURS) {
+    throw new ApiError(400, 'code_ttl_too_long', 'أطول مدة للكود سنة واحدة (8760 ساعة).');
+  }
+  return hours;
+}
+
+/**
+ * One active code per account: the previous one dies, then the new one is
+ * inserted with the lifetime it was given. Both in one transaction, so there is
+ * never a moment with two live codes or none.
+ */
+export async function insertCode(
+  tx: Sql,
+  accountId: string,
+  codeHash: string,
+  ttlHours: number,
+): Promise<{ id: string; issuedAt: string; expiresAt: string }> {
+  await tx.unsafe(
+    `update access_codes set revoked_at = now()
+      where account_id = $1::uuid and used_at is null and revoked_at is null`,
+    [accountId],
+  );
+  const rows = await tx.unsafe<{ id: string; issued_at: string; expires_at: string }[]>(
+    `insert into access_codes (account_id, code_hash, expires_at)
+     values ($1::uuid, $2, now() + ($3 || ' hours')::interval)
+     returning id::text as id,
+               ${ISO_TIMESTAMP_SQL('issued_at')} as issued_at,
+               ${ISO_TIMESTAMP_SQL('expires_at')} as expires_at`,
+    [accountId, codeHash, String(ttlHours)],
+  );
+  const row = rows[0];
+  if (!row) throw new ApiError(500, 'code_issue_failed', 'تعذّر إصدار الكود.');
+  return { id: row.id, issuedAt: row.issued_at, expiresAt: row.expires_at };
 }
 
 export function assertCodeShape(code: unknown): string {

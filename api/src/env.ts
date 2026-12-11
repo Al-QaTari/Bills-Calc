@@ -8,4 +8,11 @@ export interface Env {
   ADMIN_GOOGLE_SUB?: string;
   DB?: Hyperdrive;
   SERVICE_VERSION?: string;
+  /**
+   * Fine-grained GitHub token, Actions: write on the Bills-Calc repository only.
+   * Absent is a normal state: /v1/admin/scrape then refuses with an honest error.
+   */
+  GITHUB_DISPATCH_TOKEN?: string;
+  /** owner/repo holding the scrape workflow. Defaults to Al-QaTari/Bills-Calc. */
+  GITHUB_REPO?: string;
 }

@@ -2,7 +2,8 @@ import { ApiError } from './errors';
 import { utf8 } from './http';
 
 /** Seven days, then the customer signs in with Google again. */
-export const SESSION_TTL_SECONDS = 7 * 24 * 60 * 60;
+export const SESSION_TTL_DAYS = 7;
+export const SESSION_TTL_SECONDS = SESSION_TTL_DAYS * 24 * 60 * 60;
 
 export interface SessionClaims {
   /** account id */
@@ -89,4 +90,65 @@ export async function verifySession(
     throw new ApiError(401, 'session_expired', 'انتهت صلاحية الجلسة، سجّل الدخول من جديد.');
   }
   return claims;
+}
+
+/** One row of the sessions table, as far as the device list cares. */
+export interface SessionRecord {
+  id: string;
+  userAgent: string | null;
+  /** ISO 8601 */
+  createdAt: string;
+  /** ISO 8601, or null while the session is still good */
+  revokedAt: string | null;
+}
+
+export interface SessionSummary {
+  /** Distinct user agents among the valid sessions: what "devices" means here. */
+  devicesCount: number;
+  /** Valid session rows, which is a different question: one device can hold several. */
+  sessionsCount: number;
+  /** The previous sign-in, not this one. */
+  lastLoginAt: string | null;
+}
+
+/**
+ * What the notifications block may say about devices.
+ *
+ * A session row is a sign-in, not a device: the same phone signing in five times
+ * leaves five rows, and counting rows is how the app came to claim eight devices.
+ * So the count is distinct user agents among the rows that are still valid, and
+ * valid means "not revoked, and younger than the session lifetime" - the same
+ * lifetime the token itself carries. Rows are kept rather than deleted on logout
+ * (the previous login has to survive that), and pruned on the next sign-in.
+ *
+ * The rule lives here, in one place, so the test and the app agree on it.
+ */
+export function summarizeSessions(
+  rows: readonly SessionRecord[],
+  options: { currentSessionId?: string | null; now?: Date; ttlDays?: number } = {},
+): SessionSummary {
+  const now = options.now ?? new Date();
+  const ttlMillis = (options.ttlDays ?? SESSION_TTL_DAYS) * 86_400_000;
+
+  const valid = rows
+    .filter((row) => {
+      if (row.revokedAt) return false;
+      const created = new Date(row.createdAt).getTime();
+      return Number.isFinite(created) && now.getTime() - created < ttlMillis;
+    })
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+  const devices = new Set(valid.map((row) => (row.userAgent ?? '').trim() || 'unknown'));
+
+  // The previous login is the newest valid sign-in that is not this request's own.
+  // Without a current session id, the newest row is assumed to be this one.
+  const others = options.currentSessionId
+    ? valid.filter((row) => row.id !== options.currentSessionId)
+    : valid.slice(1);
+
+  return {
+    devicesCount: devices.size,
+    sessionsCount: valid.length,
+    lastLoginAt: others[0]?.createdAt ?? null,
+  };
 }

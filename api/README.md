@@ -18,6 +18,7 @@ This folder deploys itself: a push to `main` that touches `api/**` runs
 | `POST /v1/auth/logout` | done (`{"allDevices": true}` bumps the account's session version) |
 | `GET /v1/snapshot` | done: market, auction rows, yield series and the wallet in one call |
 | `POST /v1/ledger/preview` | done: the confirm card's numbers, nothing stored |
+| `GET /v1/ledger/export` | done: the whole ledger as a CSV file, fees and actuals included |
 | `POST /v1/ledger/bills` | done: create, computed server-side, returns the new snapshot |
 | `PATCH /v1/ledger/bills/{id}` | done: version-checked, no silent overwrite |
 | `POST /v1/ledger/bills/{id}/confirm` | done: one statement field at a time |
@@ -31,6 +32,9 @@ This folder deploys itself: a push to `main` that touches `api/**` runs
 | `POST /v1/admin/accounts/{id}/remind` | 501: Telegram is phase 2 |
 | `POST /v1/account/delete` | done: permanent self-delete, `DELETE` in the body to confirm |
 | `POST /v1/notifications/read` | done: mark one, several or all as read |
+| `POST /v1/admin/refresh` | done: «تحديث سريع», re-reads the database, returns a fresh snapshot |
+| `POST /v1/admin/scrape` | done: dispatches the scrape workflow, or says honestly why it cannot |
+| `GET /v1/admin/db` | done: which role the Worker uses, whether RLS is on, whether 003 has run |
 
 `src/market.ts` builds the market block, the auction rows and the yield series from `cbe_t_bills`,
 with the next-auction rule copied from `ui/home_page.py` so the app and the Streamlit page cannot
@@ -47,7 +51,8 @@ not ISO. Sorted as text, 10/12/2026 comes before 06/12/2026. The module parses i
 cd api
 npm install
 npm run typecheck   # tsc --noEmit
-npm test            # 116 tests, no network, no database
+npm test            # 162 tests, no network, no database
+npm test            # +4 more against a wasm Postgres if @electric-sql/pglite is installed
 npm run dev         # local Workers runtime on http://127.0.0.1:8787
 ```
 
@@ -63,6 +68,66 @@ Reads pass `{ retry: true }`. Writes do not, because a write that may already ha
 never be replayed: they fail with `503 db_connection_lost` and an Arabic sentence telling him to
 check the wallet before repeating. `isConnectionError` matches only socket failures and Postgres
 57P01/57P02/57P03, so a syntax error or a unique violation still surfaces as itself.
+
+## Admin refresh and the scrape button
+
+Two admin-only routes behind the admin screen.
+
+`POST /v1/admin/refresh` re-reads the database and returns the same body `GET /v1/snapshot` returns,
+always with a body and never a 304, so «تحديث سريع» is one call. It scrapes nothing and dispatches
+nothing: if the market data itself is stale, that is what the second route is for.
+
+`POST /v1/admin/scrape` starts the full scrape, which cannot happen in the Worker (the scraper is
+Python, in the Bills-Calc repository, and it is the only writer of `cbe_t_bills`). It dispatches
+workflow `scheduled_scrape.yml` on `main` with `gated=false`, so a manual run always scrapes, and
+answers one of:
+
+- `200 {"status":"accepted","runId":…,"runUrl":…}` — dispatched.
+- `200 {"status":"alreadyRunning","runUrl":…}` — a run is in flight; nothing is dispatched, because two
+  runs at once is how a table gets half-written. `{"force": true}` dispatches anyway.
+- `503 scrape_not_configured` — `GITHUB_DISPATCH_TOKEN` is not set. It refuses before touching GitHub
+  and names the secret in the message, rather than reporting a scrape that never started.
+- `502 scrape_unauthorized` / `scrape_workflow_missing` / `scrape_failed` — GitHub refused, the workflow
+  is not there, or the call failed.
+
+The secret is a **fine-grained GitHub token** with `Actions: write` on `Al-QaTari/Bills-Calc` only
+(Repository access: only that repository; Permissions: Actions read and write; nothing else). Set it
+with `wrangler secret put GITHUB_DISPATCH_TOKEN`. `GITHUB_REPO` is an optional override for the
+`owner/repo`; it defaults to `Al-QaTari/Bills-Calc`.
+
+## Sessions and devices
+
+A session row is a sign-in, not a device. The same phone signing in five times leaves five rows, and
+counting rows is what made the app report eight devices for one person.
+
+- **Lifetime: 7 days** (`SESSION_TTL_DAYS` in `src/session.ts`, the same number the token carries in
+  `exp`). A row older than that is dead and is not counted, whether or not anything deleted it.
+- **Valid** = `revoked_at is null` and younger than the lifetime.
+- **Voiding**: a logout with `allDevices: true` bumps `accounts.session_version` and marks every row
+  `revoked_at = now()`, so the device list agrees immediately instead of counting tokens that
+  `requireSession` already refuses. A suspension does the same. The rows are kept, because the
+  previous-login field is read from them.
+- **Pruning**: on every sign-in, one bounded delete for that account only, at most 500 rows: rows past
+  the 7-day lifetime, or revoked more than a day ago. No cron job, no scheduled Worker.
+- **Counting** lives in `summarizeSessions` in `src/session.ts` and nowhere else: distinct user agents
+  among valid rows (`devicesCount`), valid row count (`sessionsCount`), and the newest valid sign-in
+  that is not the current session (`lastLoginAt`). It is a pure function, so the tests below prove it
+  without a database.
+
+Migration `sql/003_sessions_devices.sql` adds `revoked_at` and must run **before** this Worker is
+deployed; `GET /v1/admin/db` reports `sessionsRevokedAt: true` once it has.
+
+Known limit: two devices that send an identical user agent count as one. Fixing that needs a device id
+from the app (`X-Device-Id`), which is an app-side change, not an API one.
+
+## Access codes
+
+Six digits, HMAC'd in the database, single use, five wrong guesses burn it, one live code per account.
+**The lifetime is chosen at issue time**: `POST /v1/admin/accounts/{id}/code` takes
+`{"ttlHours": 168}`, default 24, bounded server-side to 1 hour .. 1 year (8760 hours) by
+`assertCodeTtlHours` in `src/codes.ts`. The screen's choices in hours: 24 (1 day), 168 (1 week),
+720 (1 month), 2160 (3 months), 4320 (6 months), 8760 (1 year).
+The response returns the expiry it used, with `daysLeft`, `hoursLeft` and a ready `validUntil` string.
 
 ## Caching
 
@@ -86,6 +151,9 @@ gets 403 and no row is created. It flips to `"1"` only when the Python side filt
 `account_id` and the maturity alerts send per account.
 
 ## Deploy checklist (this path: two repo secrets, then push)
+
+0. Run `sql/003_sessions_devices.sql` in the Neon SQL editor **before** the deploy that follows.
+   Then `GET /v1/admin/db` must show `"sessionsRevokedAt": true`.
 
 1. He creates a Cloudflare account at dash.cloudflare.com: email and password, no card, then
    verifies the email. Nothing to pay and nothing to enter.
@@ -131,6 +199,9 @@ api/src/market.ts       market block from cbe_t_bills
 api/src/money.ts        the money formulas, ported from treasury_core and ledger.py
 api/src/ledgerView.ts   the wallet block: expected net, timeline, upcoming maturity
 api/src/handlers/       health, auth, snapshot, ledger, admin
-api/test/               116 tests: session, google, guard, codes, cache, db, router, market, money, ledger view, format
+api/test/               162 tests: session, sessions, accounts, scrape, csv, google, guard, codes, cache, db, router, market, money, ledger view, format
+                        pglite.snapshot.test.ts runs six more against a real Postgres in wasm: it
+                        applies sql/001 and sql/003 and checks the snapshot it produces. Optional,
+                        skipped unless `npm i --no-save @electric-sql/pglite`.
 api/sql/                migrations
 ```

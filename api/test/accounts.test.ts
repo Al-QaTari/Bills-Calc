@@ -1,0 +1,103 @@
+import { describe, expect, it } from 'vitest';
+import { accountSummary, postgresAccounts } from '../src/accounts';
+import type { Sql } from '../src/db';
+import type { Account } from '../src/accounts';
+
+/**
+ * A stand-in for postgres.js: records the SQL each statement was built from, so a
+ * test can see which writes happen without a database.
+ */
+function recordingSql(rows: unknown[] = []) {
+  const statements: string[] = [];
+  const tag = (strings: TemplateStringsArray) => {
+    statements.push(strings.join(' ? ').replace(/\s+/g, ' ').trim());
+    return Promise.resolve(rows);
+  };
+  return { sql: tag as unknown as Sql, statements };
+}
+
+const ACCOUNT = '11111111-1111-1111-1111-111111111111';
+
+function account(overrides: Partial<Account> = {}): Account {
+  return {
+    id: ACCOUNT,
+    googleSub: 'sub-1',
+    email: 'a@example.com',
+    name: 'محمد',
+    state: 'active',
+    paidUntil: null,
+    isAdmin: true,
+    sessionVersion: 1,
+    telegramChatId: null,
+    ...overrides,
+  };
+}
+
+describe('recording a sign-in', () => {
+  it('inserts the session, stamps the account, and prunes dead rows', async () => {
+    const { sql, statements } = recordingSql();
+    await postgresAccounts(sql).recordSession(ACCOUNT, '22222222-2222-2222-2222-222222222222', 'Flutter/3.24');
+
+    expect(statements).toHaveLength(3);
+    expect(statements[0]).toContain('insert into sessions');
+    expect(statements[1]).toContain('update accounts set last_login_at = now()');
+
+    // The prune is bounded: one account, dead rows only, at most 500 at a time.
+    const prune = statements[2]!;
+    expect(prune).toContain('delete from sessions');
+    expect(prune).toContain("interval '7 days'");
+    expect(prune).toContain('revoked_at is not null');
+    expect(prune).toContain('limit 500');
+    expect(prune).toContain('account_id =');
+  });
+});
+
+describe('logging out everywhere', () => {
+  it('bumps the version and marks the rows void in the same call', async () => {
+    const { sql, statements } = recordingSql([{ session_version: 4 }]);
+    const version = await postgresAccounts(sql).bumpSessionVersion(ACCOUNT);
+
+    expect(version).toBe(4);
+    expect(statements[0]).toContain('update accounts set session_version = session_version + 1');
+    expect(statements[1]).toContain('update sessions set revoked_at = now()');
+    expect(statements[1]).toContain('revoked_at is null');
+  });
+});
+
+describe('what the account block says about the subscription', () => {
+  /** Today on the Cairo calendar, plus `days`. */
+  function cairoDayPlus(days: number): string {
+    const today = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Africa/Cairo',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date());
+    const [year, month, day] = today.split('-').map(Number) as [number, number, number];
+    const shifted = new Date(Date.UTC(year, month - 1, day + days));
+    return shifted.toISOString().slice(0, 10);
+  }
+
+  it('counts the days left on a paid subscription', () => {
+    expect(accountSummary(account({ paidUntil: cairoDayPlus(10) })).paidDaysLeft).toBe(10);
+    expect(accountSummary(account({ paidUntil: cairoDayPlus(1) })).paidDaysLeft).toBe(1);
+    // Paid through today is 0 days left, not 1: the date is the last paid day.
+    expect(accountSummary(account({ paidUntil: cairoDayPlus(0) })).paidDaysLeft).toBe(0);
+    expect(accountSummary(account({ paidUntil: cairoDayPlus(-3) })).paidDaysLeft).toBe(-3);
+  });
+
+  it('says nothing rather than guessing when there is no paid date', () => {
+    expect(accountSummary(account({ paidUntil: null })).paidDaysLeft).toBeNull();
+  });
+
+  it('keeps the fields the app already reads', () => {
+    const summary = accountSummary(account({ paidUntil: '2026-12-31' }));
+    expect(summary).toMatchObject({
+      name: 'محمد',
+      email: 'a@example.com',
+      isAdmin: true,
+      paidUntil: '2026-12-31',
+      state: 'active',
+    });
+  });
+});

@@ -15,10 +15,11 @@ import {
   postResume,
   postSuspend,
 } from './handlers/admin';
-import { getSnapshot } from './handlers/snapshot';
+import { getSnapshot, postRefresh } from './handlers/snapshot';
+import { postScrape } from './handlers/scrape';
 import { postDeleteAccount } from './handlers/account';
 import { postMarkRead } from './handlers/notifications';
-import { deleteBill, patchBill, postBill, postConfirm, postPreview } from './handlers/ledger';
+import { deleteBill, getExport, patchBill, postBill, postConfirm, postPreview } from './handlers/ledger';
 import type { Env } from './env';
 
 type Params = Record<string, string>;
@@ -39,6 +40,7 @@ const routes: Route[] = [
   { method: 'POST', pattern: /^\/v1\/account\/delete$/, handler: (r, env, _p, ctx) => postDeleteAccount(r, env, ctx) },
   { method: 'POST', pattern: /^\/v1\/notifications\/read$/, handler: (r, env, _p, ctx) => postMarkRead(r, env, ctx) },
   { method: 'GET', pattern: /^\/v1\/snapshot$/, handler: (r, env, _p, ctx) => getSnapshot(r, env, ctx) },
+  { method: 'GET', pattern: /^\/v1\/ledger\/export$/, handler: (r, env, _p, ctx) => getExport(r, env, ctx) },
   { method: 'POST', pattern: /^\/v1\/ledger\/preview$/, handler: (r, env, _p, ctx) => postPreview(r, env, ctx) },
   { method: 'POST', pattern: /^\/v1\/ledger\/bills$/, handler: (r, env, _p, ctx) => postBill(r, env, ctx) },
   {
@@ -86,6 +88,8 @@ const routes: Route[] = [
     pattern: /^\/v1\/admin\/accounts\/([^/]+)\/subscription$/,
     handler: (r, env, p, ctx) => patchSubscription(r, env, p.id ?? '', ctx),
   },
+  { method: 'POST', pattern: /^\/v1\/admin\/refresh$/, handler: (r, env, _p, ctx) => postRefresh(r, env, ctx) },
+  { method: 'POST', pattern: /^\/v1\/admin\/scrape$/, handler: (r, env, _p, ctx) => postScrape(r, env, ctx) },
   { method: 'GET', pattern: /^\/v1\/admin\/db$/, handler: (r, env, _p, ctx) => getDbDiagnostics(r, env, ctx) },
   {
     method: 'POST',
