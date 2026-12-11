@@ -5,15 +5,18 @@
   "compatibility_date": "2026-12-01",
   "observability": { "enabled": true },
   "vars": {
-    // Public by nature: the OAuth client id is not a secret.
-    "GOOGLE_CLIENT_ID": "SET_AT_DEPLOY",
+    // Public by nature: the OAuth client id is not a secret. It is the web
+    // client whose authorised JavaScript origin is https://al-qatari.github.io,
+    // the same one the app signs in with.
+    "GOOGLE_CLIENT_ID": "1034011574818-98b9narcqb9htntsvberu8elbc6emajn.apps.googleusercontent.com",
     // Phase 1 hard guard. "0" means: no new account can be created, ever.
     "MULTI_ACCOUNT_ENABLED": "0",
     "ALLOWED_ORIGINS": "https://al-qatari.github.io"
-  }
+  },
+  // The Neon database, through Hyperdrive (created 11/12/2026, pooling in front
+  // of Neon so a cold start costs one connection, not one per request).
+  "hyperdrive": [{ "binding": "DB", "id": "1ccd1c49de704af1ab2a029f93832094" }]
   // Secrets (set with `wrangler secret put`, never in this file):
   //   SESSION_SECRET   random 32+ bytes, signs the session tokens
   //   ADMIN_GOOGLE_SUB his Google subject id
-  // Hyperdrive binding is added at deploy time:
-  // "hyperdrive": [{ "binding": "DB", "id": "<id>" }]
 }
