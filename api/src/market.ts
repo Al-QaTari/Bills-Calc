@@ -55,6 +55,11 @@ export interface YieldSeries {
 
 export interface MarketBlock {
   nextAuction: { date: string; lastRecordedDate: string };
+  /**
+   * How many auction sessions have been recorded. One session quotes several
+   * tenors, so this counts distinct session dates, not rows: the app prints it
+   * as «N عطاء مسجل», and counting rows made it read 301 for 149 sessions.
+   */
   totalAuctions: number;
   quotes: TenorQuote[];
 }
@@ -174,7 +179,7 @@ export function buildMarket(rows: AuctionRowInput[], todayIso: string): MarketVi
   return {
     market: {
       nextAuction: { date: nextAuctionDate(todayIso), lastRecordedDate: latestDate },
-      totalAuctions: normalised.length,
+      totalAuctions: new Set(normalised.map((row) => row.date)).size,
       quotes,
     },
     auctionRows,

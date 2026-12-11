@@ -2,12 +2,36 @@ import { ApiError, jsonError } from './errors';
 import { allowedOrigins, corsHeaders, withCors } from './cors';
 import { health } from './handlers/health';
 import { getMe, postGoogle, postLogout, postVerify } from './handlers/auth';
+import { postPreview } from './handlers/ledger';
+import { getSnapshot } from './handlers/snapshot';
+import { confirmBill, deleteBill, patchBill, postBill } from './handlers/bills';
+import { postCode } from './handlers/code';
+import { approveRequest, rejectRequest } from './handlers/admin';
 import type { Env } from './env';
 
 async function route(request: Request, env: Env): Promise<Response> {
   const { pathname } = new URL(request.url);
   const method = request.method.toUpperCase();
   const key = `${method} ${pathname.replace(/\/+$/, '') || '/'}`;
+
+  // Paths that carry a bill id, before the exact-match switch below.
+  const billPath = /^\/v1\/ledger\/bills\/([^/]+)(\/confirm)?$/.exec(pathname);
+  if (billPath) {
+    const id = billPath[1];
+    const isConfirm = Boolean(billPath[2]);
+    if (!isConfirm && method === 'PATCH') return patchBill(request, env, id);
+    if (!isConfirm && method === 'DELETE') return deleteBill(request, env, id);
+    if (isConfirm && method === 'POST') return confirmBill(request, env, id);
+  }
+
+  // Admin requests: approve or reject a pending signup.
+  const adminPath = /^\/v1\/admin\/requests\/([^/]+)\/(approve|reject)$/.exec(pathname);
+  if (adminPath && method === 'POST') {
+    const [, id, action] = adminPath;
+    return action === 'approve'
+      ? approveRequest(request, env, id)
+      : rejectRequest(request, env, id);
+  }
 
   switch (key) {
     case 'GET /v1/health':
@@ -20,8 +44,14 @@ async function route(request: Request, env: Env): Promise<Response> {
       return getMe(request, env);
     case 'POST /v1/auth/logout':
       return postLogout(request, env);
+    case 'GET /v1/snapshot':
+      return getSnapshot(request, env);
+    case 'POST /v1/ledger/bills':
+      return postBill(request, env);
+    case 'POST /v1/ledger/preview':
+      return postPreview(request, env);
     case 'POST /v1/auth/code':
-      throw new ApiError(501, 'not_implemented', 'لم يُبنَ بعد.');
+      return postCode(request, env);
     default:
       throw new ApiError(404, 'not_found', 'المسار غير موجود.');
   }

@@ -14,14 +14,26 @@ export interface Session {
   store: AccountStore;
 }
 
-export async function requireSession(request: Request, env: Env): Promise<Session> {
+/**
+ * Lets a handler swap the account store (tests run without a database) and the
+ * clock-dependent verification stays where it is.
+ */
+export interface SessionDeps {
+  store?: AccountStore;
+}
+
+export async function requireSession(
+  request: Request,
+  env: Env,
+  deps: SessionDeps = {},
+): Promise<Session> {
   const header = request.headers.get('authorization') ?? '';
   const [scheme, token] = header.split(' ');
   if (!scheme || scheme.toLowerCase() !== 'bearer' || !token) {
     throw new ApiError(401, 'session_missing', 'سجّل الدخول أولًا.');
   }
   const claims = await verifySession(token, env.SESSION_SECRET);
-  const store = postgresAccounts(db(env));
+  const store = deps.store ?? postgresAccounts(db(env));
   const account = await store.getById(claims.sub);
   if (!account) throw new ApiError(401, 'session_invalid', 'الجلسة غير صالحة.');
   if (account.sessionVersion !== claims.sv) {

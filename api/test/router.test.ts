@@ -69,10 +69,20 @@ describe('routing and errors', () => {
     expect(await res.json()).toMatchObject({ error: { code: 'session_missing' } });
   });
 
-  it('says plainly that the code flow is not built yet', async () => {
+  it('asks for a session before the code flow will talk', async () => {
     const res = await jsonPost('/v1/auth/code', { code: '123456' });
-    expect(res.status).toBe(501);
-    expect(await res.json()).toMatchObject({ error: { code: 'not_implemented' } });
+    expect(res.status).toBe(401);
+    expect(await res.json()).toMatchObject({ error: { code: 'session_missing' } });
+  });
+
+  it('routes a bill path to the ledger, not to the 404', async () => {
+    const res = await call('/v1/ledger/bills/12', {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ version: 1 }),
+    });
+    // No session: refused before anything touches the database.
+    expect(res.status).toBe(401);
   });
 
   it('hides the verify probe unless it is switched on', async () => {
