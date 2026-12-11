@@ -6,8 +6,6 @@ export interface Env {
   SESSION_SECRET: string;
   /** His Google subject id: the one identity that may always sign in. */
   ADMIN_GOOGLE_SUB?: string;
-  /** "1" exposes POST /v1/auth/verify, the build-time probe. Never set in production. */
-  DEBUG_VERIFY?: string;
   DB?: Hyperdrive;
   SERVICE_VERSION?: string;
 }

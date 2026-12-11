@@ -116,7 +116,12 @@ Rules behind those fields:
 - `notifications`: login events, yield alerts sent, maturity alerts for this account's bills. `tone` is `unread`/`read`.
 - `dataSource` is `"live"`, or `"snapshot"` when the database is unavailable and the Worker is serving its last cached market copy. With `"snapshot"`, `writesEnabled` is `false` and the app shows the stale banner with the timestamp. The ledger then comes from the app's own last copy.
 
-Conditional reads: the response carries `ETag`. The app may send `If-None-Match` and take a 304. Cheap and free.
+Conditional reads: the response carries `ETag`, computed over the account id and the body, so a 304
+can only confirm a copy issued to the same account.
+
+Caching: every response is `Cache-Control: private, no-store, max-age=0` with `Vary: Origin,
+Authorization`. Nothing is cacheable at the edge, because every payload here is either per-account or
+carries an account id in its body. The public market feed stays a static file on GitHub Pages.
 
 ---
 
@@ -163,3 +168,25 @@ The tables stay where they are; three things get added:
 ## 8. Not in v1
 
 CSV export (admin only, later), share-as-image, tenor comparison screen data, other instruments, Android push, Telegram (phase 2), and any admin editing of a customer's bills (he sees aggregates only).
+
+
+---
+
+## Status, 11/12/2026 (what is actually built)
+
+Built: `/health`, `/auth/google`, `/auth/code`, `/me`, `/auth/logout`, `/account/delete`,
+`/notifications/read`, `/snapshot`
+(with the `notifications` and `admin` blocks), `/ledger/preview`, `/ledger/bills` (create),
+`PATCH`/`DELETE`/`confirm` on a bill, and the admin actions (approve, reject, reissue code, suspend,
+resume, subscription). The two actions that could create or activate a second account are refused
+server-side while `MULTI_ACCOUNT_ENABLED` is `"0"`.
+Not built yet: the Telegram link and webhook, `/admin/accounts/{id}/remind` (501), CSV export.
+
+Three places where the build settled a detail this document left open:
+
+1. `wallet.upcoming` is **nullable**: null when nothing is held. The app must render without it.
+2. `wallet.entries` are **structured** (`kind`, `date`, `amount`, `isCredit`, `billId`, `tenorDays`, `faceValue`, `daysLeft`) **and** also carry `title` and `subtitle` strings rendered from the same data, for the older client. Both are always present; the app may use either.
+   The bill preview carries `netAfterFees`/`realProfitPercent` and, for the same reason, `netProfitAfterFees`/`profitRatio` with identical values. Admin clients carry `state` and `status`/`detail`. The notifications block carries `lastLoginAt` and `lastLogin`.
+3. `notifications` and `admin` are `null` until the next step, so `AppSnapshot` must tolerate both being null.
+
+The exact JSON for every request and response is in `bills-calc-api-shapes-v1.md`.

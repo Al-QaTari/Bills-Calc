@@ -1,60 +1,112 @@
 import { ApiError, jsonError } from './errors';
 import { allowedOrigins, corsHeaders, withCors } from './cors';
+import { applyCachePolicy } from './cache';
 import { health } from './handlers/health';
-import { getMe, postGoogle, postLogout, postVerify } from './handlers/auth';
-import { postPreview } from './handlers/ledger';
+import { getMe, postClaimCode, postGoogle, postLogout } from './handlers/auth';
+import {
+  getDbDiagnostics,
+  patchSubscription,
+  postApprove,
+  postIssueCode,
+  postReject,
+  postRemind,
+  postResume,
+  postSuspend,
+} from './handlers/admin';
 import { getSnapshot } from './handlers/snapshot';
-import { confirmBill, deleteBill, patchBill, postBill } from './handlers/bills';
-import { postCode } from './handlers/code';
-import { approveRequest, rejectRequest } from './handlers/admin';
+import { postDeleteAccount } from './handlers/account';
+import { postMarkRead } from './handlers/notifications';
+import { deleteBill, patchBill, postBill, postConfirm, postPreview } from './handlers/ledger';
 import type { Env } from './env';
+
+type Params = Record<string, string>;
+type Handler = (request: Request, env: Env, params: Params) => Promise<Response>;
+
+interface Route {
+  method: string;
+  pattern: RegExp;
+  handler: Handler;
+}
+
+const routes: Route[] = [
+  { method: 'GET', pattern: /^\/v1\/health$/, handler: (_r, env) => Promise.resolve(health(env)) },
+  { method: 'POST', pattern: /^\/v1\/auth\/google$/, handler: (r, env) => postGoogle(r, env) },
+  { method: 'POST', pattern: /^\/v1\/auth\/code$/, handler: (r, env) => postClaimCode(r, env) },
+  { method: 'GET', pattern: /^\/v1\/me$/, handler: (r, env) => getMe(r, env) },
+  { method: 'POST', pattern: /^\/v1\/auth\/logout$/, handler: (r, env) => postLogout(r, env) },
+  { method: 'POST', pattern: /^\/v1\/account\/delete$/, handler: (r, env) => postDeleteAccount(r, env) },
+  { method: 'POST', pattern: /^\/v1\/notifications\/read$/, handler: (r, env) => postMarkRead(r, env) },
+  { method: 'GET', pattern: /^\/v1\/snapshot$/, handler: (r, env) => getSnapshot(r, env) },
+  { method: 'POST', pattern: /^\/v1\/ledger\/preview$/, handler: (r, env) => postPreview(r, env) },
+  { method: 'POST', pattern: /^\/v1\/ledger\/bills$/, handler: (r, env) => postBill(r, env) },
+  {
+    method: 'PATCH',
+    pattern: /^\/v1\/ledger\/bills\/([^/]+)$/,
+    handler: (r, env, p) => patchBill(r, env, p.id ?? ''),
+  },
+  {
+    method: 'DELETE',
+    pattern: /^\/v1\/ledger\/bills\/([^/]+)$/,
+    handler: (r, env, p) => deleteBill(r, env, p.id ?? ''),
+  },
+  {
+    method: 'POST',
+    pattern: /^\/v1\/ledger\/bills\/([^/]+)\/confirm$/,
+    handler: (r, env, p) => postConfirm(r, env, p.id ?? ''),
+  },
+  {
+    method: 'POST',
+    pattern: /^\/v1\/admin\/requests\/([^/]+)\/approve$/,
+    handler: (r, env, p) => postApprove(r, env, p.id ?? ''),
+  },
+  {
+    method: 'POST',
+    pattern: /^\/v1\/admin\/requests\/([^/]+)\/reject$/,
+    handler: (r, env, p) => postReject(r, env, p.id ?? ''),
+  },
+  {
+    method: 'POST',
+    pattern: /^\/v1\/admin\/accounts\/([^/]+)\/code$/,
+    handler: (r, env, p) => postIssueCode(r, env, p.id ?? ''),
+  },
+  {
+    method: 'POST',
+    pattern: /^\/v1\/admin\/accounts\/([^/]+)\/suspend$/,
+    handler: (r, env, p) => postSuspend(r, env, p.id ?? ''),
+  },
+  {
+    method: 'POST',
+    pattern: /^\/v1\/admin\/accounts\/([^/]+)\/resume$/,
+    handler: (r, env, p) => postResume(r, env, p.id ?? ''),
+  },
+  {
+    method: 'PATCH',
+    pattern: /^\/v1\/admin\/accounts\/([^/]+)\/subscription$/,
+    handler: (r, env, p) => patchSubscription(r, env, p.id ?? ''),
+  },
+  { method: 'GET', pattern: /^\/v1\/admin\/db$/, handler: (r, env) => getDbDiagnostics(r, env) },
+  {
+    method: 'POST',
+    pattern: /^\/v1\/admin\/accounts\/([^/]+)\/remind$/,
+    handler: (r, env, p) => postRemind(r, env, p.id ?? ''),
+  },
+];
+
+function match(method: string, pathname: string): { route: Route; params: Params } | null {
+  for (const route of routes) {
+    if (route.method !== method) continue;
+    const found = route.pattern.exec(pathname);
+    if (found) return { route, params: found[1] ? { id: decodeURIComponent(found[1]) } : {} };
+  }
+  return null;
+}
 
 async function route(request: Request, env: Env): Promise<Response> {
   const { pathname } = new URL(request.url);
-  const method = request.method.toUpperCase();
-  const key = `${method} ${pathname.replace(/\/+$/, '') || '/'}`;
-
-  // Paths that carry a bill id, before the exact-match switch below.
-  const billPath = /^\/v1\/ledger\/bills\/([^/]+)(\/confirm)?$/.exec(pathname);
-  if (billPath) {
-    const id = billPath[1];
-    const isConfirm = Boolean(billPath[2]);
-    if (!isConfirm && method === 'PATCH') return patchBill(request, env, id);
-    if (!isConfirm && method === 'DELETE') return deleteBill(request, env, id);
-    if (isConfirm && method === 'POST') return confirmBill(request, env, id);
-  }
-
-  // Admin requests: approve or reject a pending signup.
-  const adminPath = /^\/v1\/admin\/requests\/([^/]+)\/(approve|reject)$/.exec(pathname);
-  if (adminPath && method === 'POST') {
-    const [, id, action] = adminPath;
-    return action === 'approve'
-      ? approveRequest(request, env, id)
-      : rejectRequest(request, env, id);
-  }
-
-  switch (key) {
-    case 'GET /v1/health':
-      return health(env);
-    case 'POST /v1/auth/google':
-      return postGoogle(request, env);
-    case 'POST /v1/auth/verify':
-      return postVerify(request, env);
-    case 'GET /v1/me':
-      return getMe(request, env);
-    case 'POST /v1/auth/logout':
-      return postLogout(request, env);
-    case 'GET /v1/snapshot':
-      return getSnapshot(request, env);
-    case 'POST /v1/ledger/bills':
-      return postBill(request, env);
-    case 'POST /v1/ledger/preview':
-      return postPreview(request, env);
-    case 'POST /v1/auth/code':
-      return postCode(request, env);
-    default:
-      throw new ApiError(404, 'not_found', 'المسار غير موجود.');
-  }
+  const path = pathname.replace(/\/+$/, '') || '/';
+  const found = match(request.method.toUpperCase(), path);
+  if (!found) throw new ApiError(404, 'not_found', 'المسار غير موجود.');
+  return found.route.handler(request, env, found.params);
 }
 
 export default {
@@ -63,7 +115,9 @@ export default {
     const allowed = allowedOrigins(env);
 
     if (request.method.toUpperCase() === 'OPTIONS') {
-      return new Response(null, { status: 204, headers: corsHeaders(origin, allowed) });
+      return applyCachePolicy(
+        new Response(null, { status: 204, headers: corsHeaders(origin, allowed) }),
+      );
     }
 
     let response: Response;
@@ -77,6 +131,7 @@ export default {
         response = jsonError(new ApiError(500, 'internal', 'حدث خطأ غير متوقع.'));
       }
     }
-    return withCors(response, origin, allowed);
+    // Every response, including a 304 and every error, leaves through here.
+    return applyCachePolicy(withCors(response, origin, allowed));
   },
 };
