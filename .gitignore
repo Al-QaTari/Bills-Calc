@@ -55,3 +55,4 @@ backups/
 
 # صور الأخطاء اللي بيطلّعها السكرابر (DEBUG)
 debug/
+api-full.patch
