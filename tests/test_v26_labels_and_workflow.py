@@ -140,11 +140,17 @@ def test_the_sync_job_runs_the_script_and_never_hides_a_failure():
     assert step["env"]["POSTGRES_URI"] == "${{ secrets.POSTGRES_URI }}"
 
 
-def test_the_sync_job_commits_only_that_file_and_only_when_it_changed():
+def test_the_sync_job_commits_only_the_data_files_and_only_when_they_changed():
+    """كوميت واحد للاتنين: نسخة SQLite وملف بيانات التطبيق، ومفيش كوميت من غيرهما."""
     steps = _scheduled_workflow()["jobs"]["sqlite-sync"]["steps"]
     step = next(s for s in steps if "git-auto-commit-action" in (s.get("uses") or ""))
-    assert step["with"]["file_pattern"] == "data/cbe_historical_data.db"
-    assert step["if"] == "steps.sync.outputs.changed == 'true'"
+    assert step["with"]["file_pattern"] == (
+        "data/cbe_historical_data.db,data/app_feed.json"
+    )
+    assert step["if"] == (
+        "steps.sync.outputs.changed == 'true' || "
+        "steps.export.outputs.changed == 'true'"
+    )
     assert "steps.sync.outputs.newest" in step["with"]["commit_message"]
 
 
