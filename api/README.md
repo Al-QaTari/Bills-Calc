@@ -47,9 +47,22 @@ not ISO. Sorted as text, 10/12/2026 comes before 06/12/2026. The module parses i
 cd api
 npm install
 npm run typecheck   # tsc --noEmit
-npm test            # 108 tests, no network, no database
+npm test            # 116 tests, no network, no database
 npm run dev         # local Workers runtime on http://127.0.0.1:8787
 ```
+
+## Database connections
+
+One postgres.js client per request, closed when the response is on its way; Hyperdrive does the real
+pooling. A client cached in the isolate was the first version, and it broke on the first request
+after Neon suspended: the isolate was alive, the socket underneath it was not.
+
+`withAccount` runs every query inside a transaction that sets `app.account_id`, and retries that
+transaction **once** on a connection-level failure, but only when the work is safe to run twice.
+Reads pass `{ retry: true }`. Writes do not, because a write that may already have committed must
+never be replayed: they fail with `503 db_connection_lost` and an Arabic sentence telling him to
+check the wallet before repeating. `isConnectionError` matches only socket failures and Postgres
+57P01/57P02/57P03, so a syntax error or a unique violation still surfaces as itself.
 
 ## Caching
 
@@ -118,6 +131,6 @@ api/src/market.ts       market block from cbe_t_bills
 api/src/money.ts        the money formulas, ported from treasury_core and ledger.py
 api/src/ledgerView.ts   the wallet block: expected net, timeline, upcoming maturity
 api/src/handlers/       health, auth, snapshot, ledger, admin
-api/test/               108 tests: session, google, guard, codes, cache, router, market, money, ledger view, format
+api/test/               116 tests: session, google, guard, codes, cache, db, router, market, money, ledger view, format
 api/sql/                migrations
 ```

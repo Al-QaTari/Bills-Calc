@@ -1,5 +1,6 @@
-import { db, withAccount, type Sql } from '../db';
+import { withAccount, type Sql } from '../db';
 import type { Env } from '../env';
+import type { RequestContext } from '../request-context';
 import { buildMarket, cairoToday, type AuctionRowInput } from '../market';
 import { ISO_TIMESTAMP_SQL, cairoClock, groupThousands } from '../format';
 import { walletView, type BillRow } from '../ledgerView';
@@ -309,19 +310,25 @@ export async function etagFor(accountId: string, body: unknown): Promise<string>
   return `W/"${btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '').slice(0, 27)}"`;
 }
 
-export async function getSnapshot(request: Request, env: Env): Promise<Response> {
-  const session = await requireSession(request, env);
+export async function getSnapshot(request: Request, env: Env, ctx: RequestContext): Promise<Response> {
+  const session = await requireSession(request, env, ctx);
   const account = requireActive(session);
 
-  const body = await withAccount(db(env), account.id, async (tx) => {
-    // Keep the device list honest without a write on every request: one touch an hour.
-    await tx.unsafe(
-      `update sessions set last_seen_at = now()
-        where id = $1::uuid and last_seen_at < now() - interval '1 hour'`,
-      [session.claims.sid],
-    );
-    return assemble(tx, account);
-  });
+  // A read, plus one idempotent write (the session touch), so a single retry is safe.
+  const body = await withAccount(
+    ctx.db(),
+    account.id,
+    async (tx) => {
+      // Keep the device list honest without a write on every request: one touch an hour.
+      await tx.unsafe(
+        `update sessions set last_seen_at = now()
+          where id = $1::uuid and last_seen_at < now() - interval '1 hour'`,
+        [session.claims.sid],
+      );
+      return assemble(tx, account);
+    },
+    { retry: true },
+  );
   const etag = await etagFor(account.id, body);
 
   if (request.headers.get('if-none-match') === etag) {
