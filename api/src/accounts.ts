@@ -151,31 +151,39 @@ export function postgresAccounts(sql: Sql): AccountStore {
       });
     },
     async revokeSession(accountId: string, sessionId: string): Promise<void> {
-      await sql`
+      // In the account's scope: the sessions policy hides the row from an
+      // unscoped update, so the statement would match nothing and report success.
+      await withAccount(sql, accountId, (tx) => tx`
         update sessions set revoked_at = now()
         where id = ${sessionId}::uuid and account_id = ${accountId}::uuid
-          and revoked_at is null`;
+          and revoked_at is null`);
     },
     async isSessionLive(accountId: string, sessionId: string): Promise<boolean> {
-      const rows = await sql<{ id: string }[]>`
+      // This is the read requireSession makes on every authenticated request.
+      // Unscoped, the policy hides every row and the answer is always false, so
+      // every token is refused as if it had been revoked.
+      const rows = await withAccount(sql, accountId, (tx) => tx<{ id: string }[]>`
         select id::text as id from sessions
          where id = ${sessionId}::uuid and account_id = ${accountId}::uuid
            and revoked_at is null
-           and created_at > now() - interval '7 days'`;
+           and created_at > now() - interval '7 days'`);
       return rows.length > 0;
     },
     async bumpSessionVersion(accountId) {
-      const rows = await sql<{ session_version: number }[]>`
-        update accounts set session_version = session_version + 1
-        where id = ${accountId}::uuid
-        returning session_version`;
-      // Every session row for this account is void the moment the version moves:
-      // the tokens carry the old version and requireSession refuses them. Mark the
-      // rows too, so the device list stops counting sign-ins that cannot be used.
-      await sql`
-        update sessions set revoked_at = now()
-        where account_id = ${accountId}::uuid and revoked_at is null`;
-      return Number(rows[0]?.session_version ?? 0);
+      return withAccount(sql, accountId, async (tx) => {
+        const rows = await tx<{ session_version: number }[]>`
+          update accounts set session_version = session_version + 1
+          where id = ${accountId}::uuid
+          returning session_version`;
+        // Every session row for this account is void the moment the version
+        // moves: the tokens carry the old version and requireSession refuses
+        // them. Mark the rows too, so the device list stops counting sign-ins
+        // that cannot be used.
+        await tx`
+          update sessions set revoked_at = now()
+          where account_id = ${accountId}::uuid and revoked_at is null`;
+        return Number(rows[0]?.session_version ?? 0);
+      });
     },
   };
 }
