@@ -1,3 +1,4 @@
+import type { FeeSettings } from './fee-settings';
 import { ApiError } from './errors';
 import type { Sql } from './db';
 
@@ -30,26 +31,13 @@ export interface NewBill {
   redemptionFee: number;
   custodyFee: number;
   note: string | null;
+  feeSettings?: FeeSettings;
 }
 
-/**
- * The next bill number.
- *
- * A table lock, not an insert-select, and the reason is that a single statement
- * cannot read max(id) and insert it safely: under READ COMMITTED two concurrent
- * inserts both read the same maximum and one of them then fails on the duplicate.
- * SHARE ROW EXCLUSIVE conflicts with the ROW EXCLUSIVE lock every writer takes,
- * so writers queue behind each other, while plain SELECTs (the snapshot, the
- * export) are not blocked. The lock is held only for the transaction that already
- * wraps this call.
- */
+/** Allocate a global, non-reused number through the database sequence. */
 export async function insertBill(tx: Sql, bill: NewBill): Promise<string> {
-  await tx.unsafe('lock table tbill_purchases in share row exclusive mode');
-
-  const next = await tx.unsafe<{ id: number }[]>(
-    'select coalesce(max(id), 0) + 1 as id from tbill_purchases',
-  );
-  const id = Number(next[0]?.id ?? 1);
+  const next = await tx.unsafe<{ id: number }[]>('select next_bill_id() as id');
+  const id = Number(next[0]?.id);
   if (!Number.isSafeInteger(id) || id <= 0) {
     throw new ApiError(500, 'bill_id_failed', 'تعذّر تحديد رقم الإذن. أبلغني بهذه الرسالة.');
   }
@@ -58,9 +46,9 @@ export async function insertBill(tx: Sql, bill: NewBill): Promise<string> {
     `insert into tbill_purchases
        (id, account_id, created_on, face_value, yield_rate, tenor_days, tax_rate,
         purchase_price, gross_return, tax_amount, issue_date, maturity_date,
-        purchase_fee, redemption_fee, custody_fee, fees_confirmed, note, version, updated_at)
+        purchase_fee, redemption_fee, custody_fee, fees_confirmed, note, version, updated_at, applied_fee_settings)
      values ($1::int, $2::uuid, $3::date, $4, $5, $6, $7, $8, $9, $10, $11::date, $12::date,
-             $13, $14, $15, false, $16, 1, now())
+             $13, $14, $15, false, $16, 1, now(), $17::jsonb)
      returning id::text as id`,
     [
       id,
@@ -79,6 +67,7 @@ export async function insertBill(tx: Sql, bill: NewBill): Promise<string> {
       bill.redemptionFee,
       bill.custodyFee,
       bill.note,
+      bill.feeSettings === undefined ? null : JSON.stringify(bill.feeSettings),
     ],
   );
 

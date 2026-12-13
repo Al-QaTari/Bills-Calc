@@ -1,3 +1,5 @@
+import { unzipSync, strFromU8 } from 'fflate';
+import { billsXlsx } from '../src/xlsx';
 import { describe, expect, it } from 'vitest';
 import { CSV_HEADERS, billsCsv, billsCsvBytes } from '../src/csv';
 import type { BillRow } from '../src/ledgerView';
@@ -40,6 +42,20 @@ function bill(overrides: Partial<BillRow> = {}): BillRow {
 const lines = (csv: string) => csv.split('\r\n');
 
 describe('the ledger as CSV', () => {
+  it('labels maturity and sales, and keeps XLSX notes as text, not formulas', () => {
+    const rows = [bill({ note: '=27+1' }), bill({ soldOn: '2027-01-20', saleNet: 490000 })];
+    const parts = lines(billsCsv(rows));
+    expect(parts[0]).toContain('أساس الربح');
+    expect(parts[1]).toMatch(/,استحقاق$/);
+    expect(parts[2]).toMatch(/,بيع$/);
+    const archive = unzipSync(billsXlsx(rows));
+    const sheet = strFromU8(archive['xl/worksheets/sheet1.xml']!);
+    expect(sheet).toContain('rightToLeft="1"');
+    expect(sheet).toContain('أساس الربح');
+    expect(sheet).toContain('>=27+1</t>');
+    expect(sheet).not.toContain('<f>');
+    expect(sheet).toContain('<c r="C2"><v>500000</v></c>');
+  });
   it('writes one header and one line per bill, with the same number of columns', () => {
     const csv = billsCsv([bill(), bill({ id: 'b2' })]);
     const rows = lines(csv);

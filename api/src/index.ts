@@ -1,8 +1,12 @@
+import { deleteDevice, getDevices } from './handlers/devices';
+import { getFees, postFees, postFeesPreview } from './handlers/fees';
+import { logWorkerError } from './logging';
+export { databaseErrorLog } from './logging';
 import { ApiError, jsonError, mapDatabaseError } from './errors';
 import { allowedOrigins, corsHeaders, withCors } from './cors';
 import { applyCachePolicy } from './cache';
 import { createContext, type RequestContext } from './request-context';
-import { isConnectionError } from './db';
+import { createDb, isConnectionError } from './db';
 import { health } from './handlers/health';
 import { getMe, postClaimCode, postGoogle, postLogout } from './handlers/auth';
 import {
@@ -17,9 +21,23 @@ import {
 } from './handlers/admin';
 import { getSnapshot, postRefresh } from './handlers/snapshot';
 import { postScrape } from './handlers/scrape';
-import { postDeleteAccount } from './handlers/account';
+import { postTelegramSelfTest, postTelegramSend } from './handlers/telegram';
+import { getAccountExport, postConsent, postDeleteAccount } from './handlers/account';
 import { postMarkRead } from './handlers/notifications';
-import { deleteBill, getExport, patchBill, postBill, postConfirm, postPreview } from './handlers/ledger';
+import {
+  deleteBill,
+  getBillsPage,
+  getEntriesPage,
+  getExport,
+  getTrash,
+  postRestoreBill,
+  purgeExpiredTrash,
+  patchBill,
+  postBill,
+  postConfirm,
+  postPreview,
+  postSecondaryPreview,
+} from './handlers/ledger';
 import type { Env } from './env';
 
 type Params = Record<string, string>;
@@ -37,10 +55,19 @@ const routes: Route[] = [
   { method: 'POST', pattern: /^\/v1\/auth\/code$/, handler: (r, env, _p, ctx) => postClaimCode(r, env, ctx) },
   { method: 'GET', pattern: /^\/v1\/me$/, handler: (r, env, _p, ctx) => getMe(r, env, ctx) },
   { method: 'POST', pattern: /^\/v1\/auth\/logout$/, handler: (r, env, _p, ctx) => postLogout(r, env, ctx) },
+  { method: 'GET', pattern: /^\/v1\/account\/devices$/, handler: (r, env, _p, ctx) => getDevices(r, env, ctx) },
+  { method: 'DELETE', pattern: /^\/v1\/account\/devices\/([^/]+)$/, handler: (r, env, p, ctx) => deleteDevice(r, env, ctx, p.id ?? '') },
+  { method: 'GET', pattern: /^\/v1\/account\/export$/, handler: (r, env, _p, ctx) => getAccountExport(r, env, ctx) },
   { method: 'POST', pattern: /^\/v1\/account\/delete$/, handler: (r, env, _p, ctx) => postDeleteAccount(r, env, ctx) },
+  { method: 'POST', pattern: /^\/v1\/account\/consent$/, handler: (r, env, _p, ctx) => postConsent(r, env, ctx) },
   { method: 'POST', pattern: /^\/v1\/notifications\/read$/, handler: (r, env, _p, ctx) => postMarkRead(r, env, ctx) },
   { method: 'GET', pattern: /^\/v1\/snapshot$/, handler: (r, env, _p, ctx) => getSnapshot(r, env, ctx) },
   { method: 'GET', pattern: /^\/v1\/ledger\/export$/, handler: (r, env, _p, ctx) => getExport(r, env, ctx) },
+  { method: 'GET', pattern: /^\/v1\/ledger\/bills$/, handler: (r, env, _p, ctx) => getBillsPage(r, env, ctx) },
+  { method: 'GET', pattern: /^\/v1\/ledger\/trash$/, handler: (r, env, _p, ctx) => getTrash(r, env, ctx) },
+  { method: 'POST', pattern: /^\/v1\/ledger\/trash\/([^/]+)\/restore$/, handler: (r, env, p, ctx) => postRestoreBill(r, env, p.id ?? '', ctx) },
+  { method: 'GET', pattern: /^\/v1\/ledger\/entries$/, handler: (r, env, _p, ctx) => getEntriesPage(r, env, ctx) },
+  { method: 'POST', pattern: /^\/v1\/ledger\/secondary-preview$/, handler: (r, env, _p, ctx) => postSecondaryPreview(r, env, ctx) },
   { method: 'POST', pattern: /^\/v1\/ledger\/preview$/, handler: (r, env, _p, ctx) => postPreview(r, env, ctx) },
   { method: 'POST', pattern: /^\/v1\/ledger\/bills$/, handler: (r, env, _p, ctx) => postBill(r, env, ctx) },
   {
@@ -90,11 +117,20 @@ const routes: Route[] = [
   },
   { method: 'POST', pattern: /^\/v1\/admin\/refresh$/, handler: (r, env, _p, ctx) => postRefresh(r, env, ctx) },
   { method: 'POST', pattern: /^\/v1\/admin\/scrape$/, handler: (r, env, _p, ctx) => postScrape(r, env, ctx) },
+  { method: 'GET', pattern: /^\/v1\/admin\/fees$/, handler: (r, env, _p, ctx) => getFees(r, env, ctx) },
+  { method: 'POST', pattern: /^\/v1\/admin\/fees$/, handler: (r, env, _p, ctx) => postFees(r, env, ctx) },
+  { method: 'POST', pattern: /^\/v1\/admin\/fees\/preview$/, handler: (r, env, _p, ctx) => postFeesPreview(r, env, ctx) },
+  { method: 'POST', pattern: /^\/v1\/account\/telegram\/test$/, handler: (r, env, _p, ctx) => postTelegramSelfTest(r, env, ctx) },
   { method: 'GET', pattern: /^\/v1\/admin\/db$/, handler: (r, env, _p, ctx) => getDbDiagnostics(r, env, ctx) },
   {
     method: 'POST',
     pattern: /^\/v1\/admin\/accounts\/([^/]+)\/remind$/,
     handler: (r, env, p, ctx) => postRemind(r, env, p.id ?? '', ctx),
+  },
+  {
+    method: 'POST',
+    pattern: /^\/v1\/admin\/telegram\/send$/,
+    handler: (r, env, _p, ctx) => postTelegramSend(r, env, ctx),
   },
 ];
 
@@ -116,6 +152,16 @@ async function route(request: Request, env: Env, ctx: RequestContext): Promise<R
 }
 
 export default {
+  /** أ٢: the daily sweep. A failure is logged and retried by the next run. */
+  async scheduled(_event: unknown, env: Env, _ctx: ExecutionContext): Promise<void> {
+    try {
+      const removed = await purgeExpiredTrash(createDb(env));
+      if (removed > 0) logWorkerError('trash_purged');
+    } catch {
+      logWorkerError('trash_purge_failed');
+    }
+  },
+
   async fetch(request: Request, env: Env, executionCtx: ExecutionContext): Promise<Response> {
     const origin = request.headers.get('origin');
     const allowed = allowedOrigins(env);
@@ -137,17 +183,19 @@ export default {
       } else if (mapDatabaseError(error)) {
         // A schema mismatch or a duplicate key: say which, rather than "unexpected".
         const mapped = mapDatabaseError(error)!;
-        console.error('database rejected the statement', error);
+        // The driver's message can carry a row's values (an email, a Google
+        // subject) and this log ships to Cloudflare, so only the code is kept.
+        logWorkerError('database_rejected', error);
         response = jsonError(mapped);
       } else if (isConnectionError(error)) {
         // A query that ran outside a transaction (the account lookups) lost its
         // connection. That is an outage, not a bug: say so as a 503.
-        console.error('connection lost', error);
+        logWorkerError('database_disconnected', error);
         response = jsonError(
           new ApiError(503, 'db_connection_lost', 'تعذّر الوصول إلى قاعدة البيانات الآن. حاول بعد لحظات.'),
         );
       } else {
-        console.error('unhandled', error);
+        logWorkerError('uncaught_error');
         response = jsonError(new ApiError(500, 'internal', 'حدث خطأ غير متوقع.'));
       }
     }

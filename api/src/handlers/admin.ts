@@ -1,11 +1,12 @@
-import { withAccount } from '../db';
+import { withAccount, type Sql } from '../db';
 import { ApiError } from '../errors';
 import { json, readJson } from '../http';
 import type { Env } from '../env';
 import type { RequestContext } from '../request-context';
-import { assertMultiAccountEnabled } from '../accounts';
-import { CODE_TTL_HOURS, assertCodeTtlHours, generateCode, hashCode, insertCode } from '../codes';
-import { cairoStamp, daysLeft, hoursLeft } from '../format';
+import { assertMultiAccountEnabled, postgresAccounts } from '../accounts';
+import { sendTelegramMessage } from '../telegram';
+import { CODE_TTL_HOURS, assertCodeTtlHours, generateCode, hashCode, insertCode, requireCodeSecret } from '../codes';
+import { cairoStamp, daysLeft, dmy, hoursLeft } from '../format';
 import { requireAdmin, requireSession } from './auth';
 
 /**
@@ -21,17 +22,29 @@ function uuidParam(value: string): string {
   return value;
 }
 
+async function audit(tx: Sql, actor: string, action: string, target: string): Promise<void> {
+  await tx`insert into admin_audit (actor_id, action, target_id) values (${actor}::uuid, ${action}, ${target}::uuid)`;
+}
+
 async function issueCode(
   env: Env,
   accountId: string,
+  actorId: string,
+  action: string,
   ctx: RequestContext,
   ttlHours: number = CODE_TTL_HOURS,
 ): Promise<{ code: string; ttlHours: number; expiresAt: string }> {
   const code = generateCode();
-  const hash = await hashCode(code, accountId, env.SESSION_SECRET);
-  const row = await withAccount(ctx.db(), accountId, (tx) =>
-    insertCode(tx, accountId, hash, ttlHours),
-  );
+  const hash = await hashCode(code, accountId, requireCodeSecret(env));
+  const row = await withAccount(ctx.db(), actorId, async (tx) => {
+    // Serialize reissue per target. The account lock survives until commit,
+    // so a second click cannot leave two valid codes.
+    const target = await tx`select id from accounts where id = ${accountId}::uuid for update`;
+    if (target.length === 0) throw new ApiError(404, 'account_not_found', 'الحساب غير موجود.');
+    const inserted = await insertCode(tx, accountId, hash, ttlHours);
+    await audit(tx, actorId, action, accountId);
+    return inserted;
+  });
   return { code, ttlHours, expiresAt: row.expiresAt };
 }
 
@@ -59,7 +72,7 @@ export async function postApprove(request: Request, env: Env, id: string, ctx: R
   assertMultiAccountEnabled(env);
   const accountId = uuidParam(id);
 
-  const state = await withAccount(ctx.db(), accountId, async (tx) => {
+  const state = await withAccount(ctx.db(), session.account.id, async (tx) => {
     const rows = await tx.unsafe<{ state: string }[]>(
       `select state from accounts where id = $1::uuid`,
       [accountId],
@@ -72,7 +85,7 @@ export async function postApprove(request: Request, env: Env, id: string, ctx: R
   }
 
   // Approving issues the default lifetime; the admin can reissue with a longer one.
-  const issued = await issueCode(env, accountId, ctx);
+  const issued = await issueCode(env, accountId, session.account.id, 'request_approved', ctx);
   return codeIssuedBody(accountId, issued);
 }
 
@@ -82,13 +95,14 @@ export async function postReject(request: Request, env: Env, id: string, ctx: Re
   requireAdmin(session);
   const accountId = uuidParam(id);
 
-  const changed = await withAccount(ctx.db(), accountId, async (tx) => {
+  const changed = await withAccount(ctx.db(), session.account.id, async (tx) => {
     const rows = await tx.unsafe<{ id: string }[]>(
       `update accounts set state = 'blocked', blocked = true
         where id = $1::uuid and state = 'pendingApproval'
         returning id::text as id`,
       [accountId],
     );
+    if (rows.length > 0) await audit(tx, session.account.id, 'request_rejected', accountId);
     return rows.length > 0;
   });
   if (!changed) throw new ApiError(404, 'request_not_found', 'لا يوجد طلب بهذا الرقم.');
@@ -110,12 +124,13 @@ export async function postIssueCode(request: Request, env: Env, id: string, ctx:
   const accountId = uuidParam(id);
 
   let body: { ttlHours?: unknown } = {};
-  if ((request.headers.get('content-length') ?? '0') !== '0') {
+  // No Content-Length reaches a Worker that has a body: read the body itself.
+  {
     body = await readJson<{ ttlHours?: unknown }>(request);
   }
   const ttlHours = assertCodeTtlHours(body.ttlHours);
 
-  const issued = await issueCode(env, accountId, ctx, ttlHours);
+  const issued = await issueCode(env, accountId, session.account.id, 'code_reissued', ctx, ttlHours);
   return codeIssuedBody(accountId, issued);
 }
 
@@ -128,7 +143,7 @@ export async function postSuspend(request: Request, env: Env, id: string, ctx: R
     throw new ApiError(400, 'cannot_suspend_self', 'لا يمكن إيقاف حسابك أنت.');
   }
 
-  const rows = await withAccount(ctx.db(), accountId, async (tx) => {
+  const rows = await withAccount(ctx.db(), session.account.id, async (tx) => {
     const updated = await tx.unsafe<{ id: string }[]>(
       `update accounts
           set state = 'suspended', session_version = session_version + 1
@@ -145,6 +160,7 @@ export async function postSuspend(request: Request, env: Env, id: string, ctx: R
         [accountId],
       );
     }
+    if (updated.length > 0) await audit(tx, session.account.id, 'account_suspended', accountId);
     return updated;
   });
   if (rows.length === 0) throw new ApiError(404, 'account_not_found', 'الحساب غير موجود.');
@@ -157,15 +173,17 @@ export async function postResume(request: Request, env: Env, id: string, ctx: Re
   requireAdmin(session);
   const accountId = uuidParam(id);
 
-  const rows = await withAccount(ctx.db(), accountId, async (tx) =>
-    tx.unsafe<{ id: string }[]>(
+  const rows = await withAccount(ctx.db(), session.account.id, async (tx) => {
+    const updated = await tx.unsafe<{ id: string }[]>(
       `update accounts
           set state = case when paid_until is null or paid_until >= current_date then 'active' else 'expired' end
         where id = $1::uuid and state = 'suspended'
         returning id::text as id`,
       [accountId],
-    ),
-  );
+    );
+    if (updated.length > 0) await audit(tx, session.account.id, 'account_resumed', accountId);
+    return updated;
+  });
   if (rows.length === 0) throw new ApiError(404, 'account_not_found', 'الحساب غير موجود أو ليس موقوفًا.');
   return json({ ok: true });
 }
@@ -185,8 +203,8 @@ export async function patchSubscription(request: Request, env: Env, id: string, 
     paidUntil = body.paidUntil;
   }
 
-  const rows = await withAccount(ctx.db(), accountId, async (tx) =>
-    tx.unsafe<{ id: string }[]>(
+  const rows = await withAccount(ctx.db(), session.account.id, async (tx) => {
+    const updated = await tx.unsafe<{ id: string }[]>(
       `update accounts
           set paid_until = $2::date,
               state = case
@@ -198,18 +216,31 @@ export async function patchSubscription(request: Request, env: Env, id: string, 
         where id = $1::uuid
         returning id::text as id`,
       [accountId, paidUntil],
-    ),
-  );
+    );
+    if (updated.length > 0) await audit(tx, session.account.id, 'subscription_updated', accountId);
+    return updated;
+  });
   if (rows.length === 0) throw new ApiError(404, 'account_not_found', 'الحساب غير موجود.');
   return json({ ok: true, paidUntil });
 }
 
-/** POST /v1/admin/accounts/{id}/remind: Telegram reminder, phase 2. */
+/**
+ * POST /v1/admin/accounts/{id}/remind: a Telegram reminder to that account about
+ * its subscription date. The text is built here from the stored date. An account
+ * with no linked chat, or a server with no bot token, answers with its own
+ * sentence (409 and 503); nothing is sent in either case.
+ */
 export async function postRemind(request: Request, env: Env, id: string, ctx: RequestContext): Promise<Response> {
   const session = await requireSession(request, env, ctx);
   requireAdmin(session);
-  uuidParam(id);
-  throw new ApiError(501, 'not_implemented', 'تنبيهات تيليجرام لم تُبنَ بعد.');
+  const accountId = uuidParam(id);
+  const target = await postgresAccounts(ctx.db()).getById(accountId);
+  if (target === null) throw new ApiError(404, 'account_not_found', 'الحساب غير موجود.');
+  const text = target.paidUntil
+    ? `تذكير من حاسبة أذون الخزانة: ينتهي اشتراكك بتاريخ ${dmy(target.paidUntil)}.`
+    : 'تذكير من حاسبة أذون الخزانة: لا يوجد تاريخ اشتراك مسجّل لحسابك.';
+  const sent = await sendTelegramMessage(env, target.telegramChatId, text);
+  return json({ ok: true, messageId: sent.messageId });
 }
 
 /**

@@ -1,5 +1,5 @@
 import { ApiError } from '../errors';
-import { json } from '../http';
+import { json, readJsonOptional } from '../http';
 import type { Env } from '../env';
 import type { RequestContext } from '../request-context';
 import { requireAdmin, requireSession } from './auth';
@@ -172,10 +172,10 @@ export async function postScrape(
   const session = await requireSession(request, env, ctx);
   requireAdmin(session);
 
-  let body: { force?: unknown } = {};
-  if ((request.headers.get('content-length') ?? '0') !== '0') {
-    body = await readOptionalJson(request);
-  }
+  // أ٠٦: read through the shared reader, not a local parse of request.text().
+  // No Content-Length reaches a Worker that has a body, so the option used to
+  // be dropped and every scrape ran unforced.
+  const body = await readJsonOptional<{ force?: unknown }>(request);
 
   const outcome = await dispatchScrape({
     token: env.GITHUB_DISPATCH_TOKEN ?? '',
@@ -186,13 +186,3 @@ export async function postScrape(
   return json({ ok: true, workflow: WORKFLOW_FILE, ...outcome });
 }
 
-async function readOptionalJson(request: Request): Promise<{ force?: unknown }> {
-  const raw = await request.text();
-  if (raw.trim().length === 0) return {};
-  try {
-    const parsed = JSON.parse(raw) as { force?: unknown };
-    return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch {
-    throw new ApiError(400, 'invalid_input', 'صيغة الطلب غير صحيحة.');
-  }
-}

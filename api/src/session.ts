@@ -16,7 +16,24 @@ export interface SessionClaims {
   exp: number;
 }
 
-const HEADER = b64urlEncode(utf8(JSON.stringify({ alg: 'HS256', typ: 'JWT' })));
+export interface SessionKeys {
+  current: { kid: string; secret: string };
+  previous?: { kid: string; secret: string };
+}
+
+export function sessionKeys(env: {
+  SESSION_SECRET: string; SESSION_KID?: string; PREVIOUS_SESSION_SECRET?: string; PREVIOUS_SESSION_KID?: string;
+}): SessionKeys {
+  return {
+    current: { kid: env.SESSION_KID ?? 'v1', secret: env.SESSION_SECRET },
+    previous: env.PREVIOUS_SESSION_SECRET && env.PREVIOUS_SESSION_KID
+      ? { kid: env.PREVIOUS_SESSION_KID, secret: env.PREVIOUS_SESSION_SECRET }
+      : undefined,
+  };
+}
+
+const configuredKeys = (value: string | SessionKeys): SessionKeys =>
+  typeof value === 'string' ? { current: { kid: 'v1', secret: value } } : value;
 
 export function b64urlEncode(bytes: Uint8Array): string {
   let binary = '';
@@ -42,39 +59,40 @@ async function key(secret: string): Promise<CryptoKey> {
 
 export async function signSession(
   claims: Omit<SessionClaims, 'iat' | 'exp'>,
-  secret: string,
+  secret: string | SessionKeys,
   nowSeconds: number = Math.floor(Date.now() / 1000),
 ): Promise<{ token: string; expiresAt: number }> {
   const exp = nowSeconds + SESSION_TTL_SECONDS;
   const payload: SessionClaims = { ...claims, iat: nowSeconds, exp };
-  const body = `${HEADER}.${b64urlEncode(utf8(JSON.stringify(payload)))}`;
-  const signature = await crypto.subtle.sign('HMAC', await key(secret), utf8(body));
+  const signing = configuredKeys(secret).current;
+  const header = b64urlEncode(utf8(JSON.stringify({ alg: 'HS256', typ: 'JWT', kid: signing.kid })));
+  const body = `${header}.${b64urlEncode(utf8(JSON.stringify(payload)))}`;
+  const signature = await crypto.subtle.sign('HMAC', await key(signing.secret), utf8(body));
   return { token: `${body}.${b64urlEncode(new Uint8Array(signature))}`, expiresAt: exp };
 }
 
 export async function verifySession(
   token: string,
-  secret: string,
+  secret: string | SessionKeys,
   nowSeconds: number = Math.floor(Date.now() / 1000),
 ): Promise<SessionClaims> {
   const parts = token.split('.');
   if (parts.length !== 3) throw new ApiError(401, 'session_invalid', 'الجلسة غير صالحة.');
   const [header, payload, signature] = parts as [string, string, string];
 
-  let alg: unknown;
+  let valid = false;
   try {
-    alg = (JSON.parse(new TextDecoder().decode(b64urlDecode(header))) as { alg?: unknown }).alg;
+    const fields = JSON.parse(new TextDecoder().decode(b64urlDecode(header))) as { alg?: unknown; kid?: unknown };
+    const keys = configuredKeys(secret);
+    // Old no-kid sessions were issued as v1. Never try unrelated keys.
+    const kid = fields.kid === undefined ? 'v1' : fields.kid;
+    const selected = kid === keys.current.kid ? keys.current : kid === keys.previous?.kid ? keys.previous : undefined;
+    if (fields.alg === 'HS256' && selected) {
+      valid = await crypto.subtle.verify('HMAC', await key(selected.secret), b64urlDecode(signature), utf8(`${header}.${payload}`));
+    }
   } catch {
-    throw new ApiError(401, 'session_invalid', 'الجلسة غير صالحة.');
+    valid = false;
   }
-  if (alg !== 'HS256') throw new ApiError(401, 'session_invalid', 'الجلسة غير صالحة.');
-
-  const valid = await crypto.subtle.verify(
-    'HMAC',
-    await key(secret),
-    b64urlDecode(signature),
-    utf8(`${header}.${payload}`),
-  );
   if (!valid) throw new ApiError(401, 'session_invalid', 'الجلسة غير صالحة.');
 
   let claims: SessionClaims;

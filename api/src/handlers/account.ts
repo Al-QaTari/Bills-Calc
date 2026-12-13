@@ -4,6 +4,24 @@ import { json, readJson } from '../http';
 import type { Env } from '../env';
 import type { RequestContext } from '../request-context';
 import { requireSession } from './auth';
+import { verifyGoogleIdToken } from '../google';
+import { cacheDelete, snapshotKey } from '../redis';
+
+/**
+ * POST /v1/account/consent: خ٠١ — the owner accepted the privacy notice.
+ *
+ * The first acceptance wins: a second call keeps the original time, so the
+ * record says when he agreed, not when the app last asked.
+ */
+export async function postConsent(request: Request, env: Env, ctx: RequestContext): Promise<Response> {
+  const session = await requireSession(request, env, ctx);
+  const body = await readJson<{ accepted?: unknown }>(request);
+  if (body?.accepted !== true) {
+    throw new ApiError(400, 'consent_required', 'لا يمكن تسجيل موافقة بدون قبول صريح.');
+  }
+  const consentAt = await session.store.recordConsent(session.account.id);
+  return json({ ok: true, consentAt });
+}
 
 /**
  * A customer deleting their own account. Permanent and immediate, as the plan
@@ -16,14 +34,51 @@ export async function postDeleteAccount(request: Request, env: Env, ctx: Request
     throw new ApiError(400, 'cannot_delete_admin', 'حساب المدير لا يُحذف من التطبيق.');
   }
 
-  const body = await readJson<{ confirm?: string }>(request);
-  if (body.confirm !== 'DELETE') {
+  const body = await readJson<{ confirm?: string; idToken?: unknown }>(request);
+  if (body?.confirm !== 'DELETE') {
     throw new ApiError(400, 'confirm_required', 'اكتب DELETE في حقل التأكيد.');
+  }
+  // A session token and the word DELETE are not enough to destroy an account:
+  // a stolen session must not be able to do it. The caller proves the Google
+  // account again, and it has to be the same one this session belongs to.
+  if (typeof body.idToken !== 'string' || body.idToken.trim() === '') {
+    throw new ApiError(400, 'id_token_missing', 'أعد تسجيل الدخول بجوجل لتأكيد الحذف.');
+  }
+  const identity = await verifyGoogleIdToken(body.idToken, { clientId: env.GOOGLE_CLIENT_ID });
+  if (identity.sub !== session.account.googleSub) {
+    throw new ApiError(403, 'wrong_account', 'رمز جوجل هذا لا يخص صاحب الحساب.');
   }
 
   await withAccount(ctx.db(), session.account.id, async (tx) => {
     await tx.unsafe(`delete from accounts where id = $1::uuid`, [session.account.id]);
   });
 
+  await cacheDelete(env, snapshotKey(session.account.id));
   return json({ ok: true });
+}
+
+/** Export account-owned records only, never authentication secrets. */
+export async function getAccountExport(request: Request, env: Env, ctx: RequestContext): Promise<Response> {
+  const { account } = await requireSession(request, env, ctx);
+  const result = await withAccount(ctx.db(), account.id, async (tx) => {
+    const profile = await tx`select id, google_sub, email, name, state, paid_until,
+      is_admin, blocked, telegram_chat_id, created_at, last_login_at, consent_at
+      from accounts where id = ${account.id}::uuid`;
+    const bills = await tx`select * from tbill_purchases where account_id = ${account.id}::uuid order by created_on, id`;
+    const sessions = await tx`select user_agent, created_at, last_seen_at, revoked_at
+      from sessions where account_id = ${account.id}::uuid order by created_at, id`;
+    const notifications = await tx`select category, title, subtitle, created_at, read_at
+      from notifications where account_id = ${account.id}::uuid order by created_at, id`;
+    const accessCodeHistory = await tx`select issued_at, expires_at, used_at, revoked_at, attempts
+      from access_codes where account_id = ${account.id}::uuid order by issued_at, id`;
+    const deletedBills = await tx`select bill_id, deleted_at, row_data from deleted_bill_exports
+      where account_id = ${account.id}::uuid order by deleted_at, bill_id`;
+    return { account: profile[0] ?? null, bills, sessions, notifications, accessCodeHistory, deletedBills };
+  }, { retry: true });
+  return json({ version: 1, ...result }, {
+    headers: {
+      'cache-control': 'no-store',
+      'content-disposition': 'attachment; filename="bills-account.json"',
+    },
+  });
 }

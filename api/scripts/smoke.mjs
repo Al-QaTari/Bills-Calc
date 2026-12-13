@@ -1,0 +1,44 @@
+// Smoke test against a running Worker (wrangler dev or the staging deploy).
+//   node scripts/smoke.mjs https://bills-calc-api-staging.<subdomain>.workers.dev
+// Checks only what needs no sign-in: liveness, refusal without a token, refusal
+// of a forged token, unknown route, and that the CORS preflight is not open to
+// an arbitrary origin. The signed-in path is covered by test/pglite.snapshot.test.ts.
+const base = (process.argv[2] ?? '').replace(/\/$/, '');
+if (!base) { console.error('usage: node scripts/smoke.mjs <base-url>'); process.exit(2); }
+let failed = 0;
+async function check(name, fn) {
+  try { await fn(); console.log(`PASS ${name}`); }
+  catch (error) { failed += 1; console.log(`FAIL ${name}: ${error.message}`); }
+}
+const must = (cond, text) => { if (!cond) throw new Error(text); };
+
+await check('health answers ok without the database', async () => {
+  const res = await fetch(`${base}/v1/health`);
+  must(res.status === 200, `status ${res.status}`);
+  const body = await res.json();
+  must(body.status === 'ok' && body.service === 'bills-calc-api', 'unexpected body');
+});
+await check('snapshot without a token is 401', async () => {
+  const res = await fetch(`${base}/v1/snapshot`);
+  must(res.status === 401, `status ${res.status}`);
+});
+await check('snapshot with a forged token is 401', async () => {
+  const res = await fetch(`${base}/v1/snapshot`, { headers: { authorization: 'Bearer not.a.token' } });
+  must(res.status === 401, `status ${res.status}`);
+});
+await check('admin route without a token is 401', async () => {
+  const res = await fetch(`${base}/v1/admin/fees`);
+  must(res.status === 401, `status ${res.status}`);
+});
+await check('unknown route is 404', async () => {
+  const res = await fetch(`${base}/v1/nope`);
+  must(res.status === 404, `status ${res.status}`);
+});
+await check('preflight does not echo a foreign origin', async () => {
+  const res = await fetch(`${base}/v1/snapshot`, {
+    method: 'OPTIONS',
+    headers: { origin: 'https://evil.example', 'access-control-request-method': 'GET' },
+  });
+  must(res.headers.get('access-control-allow-origin') !== 'https://evil.example', 'foreign origin echoed');
+});
+process.exit(failed === 0 ? 0 : 1);

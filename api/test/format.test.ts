@@ -69,3 +69,13 @@ describe('days left', () => {
     expect(hoursLeft(null, NOW)).toBeNull();
   });
 });
+
+import { arabicCount } from '../src/format';
+describe('count strings', () => {
+  it('counts are Arabic-Indic while amounts and dates stay Latin', () => {
+    expect(arabicCount(3)).toBe('٣');
+    expect(arabicCount(120)).toBe('١٢٠');
+    expect(groupThousands(1250000)).toBe('1,250,000');
+    expect(dmy('2026-12-11')).toBe('11/12/2026');
+  });
+});
