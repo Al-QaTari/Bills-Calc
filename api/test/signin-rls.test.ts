@@ -147,6 +147,40 @@ live('sign-in against the real policies', () => {
     await db.close();
   });
 
+  it('finds the live session, which is what every later request asks', async () => {
+    const db = await seeded();
+    const store = postgresAccounts(pgliteSql(db));
+    const account = await store.createFromGoogle(
+      { sub: SUB, email: EMAIL, emailVerified: true, name: 'محمد' },
+      { isAdmin: true },
+    );
+    await store.recordSession(account.id, SESSION, 'Flutter web');
+
+    // requireSession refuses a token whose session row it cannot see, and that
+    // is exactly what happened when this read ran outside the account scope:
+    // the policy hid the row, the answer was always false, and every
+    // authenticated request came back as "session_revoked".
+    expect(await store.isSessionLive(account.id, SESSION)).toBe(true);
+
+    // The control: the same row is invisible to an unscoped read, which is why
+    // the check above cannot be written without the scope.
+    const unscoped = await db.transaction(async (tx) => {
+      await tx.exec('set local role bills_api');
+      return (await tx.query<{ id: string }>('select id from sessions where id = $1', [SESSION])).rows;
+    });
+    expect(unscoped).toHaveLength(0);
+
+    // A sign-out on that device ends it, and the same check then says so.
+    await store.revokeSession(account.id, SESSION);
+    expect(await store.isSessionLive(account.id, SESSION)).toBe(false);
+
+    // Logging out everywhere moves the version and voids the remaining rows.
+    expect(await store.bumpSessionVersion(account.id)).toBe(2);
+    expect(await store.isSessionLive(account.id, SESSION)).toBe(false);
+
+    await db.close();
+  });
+
   it('answers null for a subject that has no account', async () => {
     const db = await seeded();
     const store = postgresAccounts(pgliteSql(db));
