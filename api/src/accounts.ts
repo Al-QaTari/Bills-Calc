@@ -62,34 +62,58 @@ function toAccount(row: AccountRow): Account {
   };
 }
 
+/**
+ * One account row by id, on the connection or transaction it is given.
+ *
+ * Split out because two callers need it inside somebody else's transaction: the
+ * admin reading a target account, and sign-in after the subject lookup has told
+ * us the id. Opening a second transaction there would nest, and the account id
+ * the inner one sets would leak into the outer one.
+ */
+export function selectAccountById(q: Sql, id: string) {
+  return q<AccountRow[]>`
+    select id, google_sub, email, name, state, paid_until::text as paid_until,
+           is_admin, session_version, telegram_chat_id,
+           consent_at::text as consent_at
+    from accounts where id = ${id}::uuid limit 1`;
+}
+
+/** The same read, mapped. Runs on whatever connection or transaction it is given. */
+export async function accountByIdIn(q: Sql, id: string): Promise<Account | null> {
+  const rows = await selectAccountById(q, id);
+  const row = rows[0];
+  return row ? toAccount(row) : null;
+}
+
 export function postgresAccounts(sql: Sql): AccountStore {
+  const one = (id: string): Promise<Account | null> =>
+    withAccount(sql, id, (tx) => accountByIdIn(tx, id));
+
   return {
     async findByGoogleSub(sub) {
-      const rows = await sql<AccountRow[]>`
-        select id, google_sub, email, name, state, paid_until::text as paid_until,
-               is_admin, session_version, telegram_chat_id,
-               consent_at::text as consent_at
-        from accounts where google_sub = ${sub} limit 1`;
-      const row = rows[0];
-      return row ? toAccount(row) : null;
+      // The subject is all sign-in has before it knows the account, so the id
+      // comes from the one function allowed to look it up outside a scoped
+      // transaction (016). The row itself is read under that account, so the
+      // policy still decides what is visible.
+      const found = await sql<{ id: string | null }[]>`
+        select app_account_id_by_google_sub(${sub})::text as id`;
+      const id = found[0]?.id ?? null;
+      return id ? one(id) : null;
     },
     async getById(id) {
-      const rows = await sql<AccountRow[]>`
-        select id, google_sub, email, name, state, paid_until::text as paid_until,
-               is_admin, session_version, telegram_chat_id,
-               consent_at::text as consent_at
-        from accounts where id = ${id} limit 1`;
-      const row = rows[0];
-      return row ? toAccount(row) : null;
+      return one(id);
     },
     async createFromGoogle(identity, opts) {
-      const rows = await sql<AccountRow[]>`
-        insert into accounts (google_sub, email, name, state, is_admin, consent_at)
-        values (${identity.sub}, ${identity.email}, ${identity.name},
+      // The id is ours before the insert: the policy checks the new row against
+      // the account the transaction carries, so it has to be known first.
+      const id = crypto.randomUUID();
+      const rows = await withAccount(sql, id, (tx) => tx<AccountRow[]>`
+        insert into accounts (id, google_sub, email, name, state, is_admin, consent_at)
+        values (${id}::uuid, ${identity.sub}, ${identity.email}, ${identity.name},
                 ${opts.isAdmin ? 'active' : 'pendingApproval'}, ${opts.isAdmin}, now())
         returning id, google_sub, email, name, state, paid_until::text as paid_until,
                   is_admin, session_version, telegram_chat_id,
-                  consent_at::text as consent_at`;
+                  consent_at::text as consent_at`);
       const row = rows[0];
       if (!row) throw new ApiError(500, 'account_create_failed', 'تعذّر إنشاء الحساب.');
       return toAccount(row);
@@ -104,22 +128,27 @@ export function postgresAccounts(sql: Sql): AccountStore {
       return result;
     },
     async recordSession(accountId, sessionId, userAgent) {
-      await sql`
-        insert into sessions (id, account_id, user_agent, last_seen_at)
-        values (${sessionId}::uuid, ${accountId}::uuid, ${userAgent}, now())`;
-      // The account carries the last login as well, so it survives pruning.
-      await sql`update accounts set last_login_at = now() where id = ${accountId}::uuid`;
-      // Prune, bounded and on a write: this account only, at most 500 rows, and
-      // only rows that are already dead - past the session lifetime, or revoked
-      // more than a day ago. No cron, no scheduled job.
-      await sql`
-        delete from sessions
-         where id in (
-           select id from sessions
-            where account_id = ${accountId}::uuid
-              and (created_at < now() - interval '7 days'
-                   or (revoked_at is not null and created_at < now() - interval '1 day'))
-            limit 500)`;
+      // One transaction for the three statements: the session row, the login
+      // stamp and the prune. Outside one they were three separate connections,
+      // each without the account id the policy needs.
+      await withAccount(sql, accountId, async (tx) => {
+        await tx`
+          insert into sessions (id, account_id, user_agent, last_seen_at)
+          values (${sessionId}::uuid, ${accountId}::uuid, ${userAgent}, now())`;
+        // The account carries the last login as well, so it survives pruning.
+        await tx`update accounts set last_login_at = now() where id = ${accountId}::uuid`;
+        // Prune, bounded and on a write: this account only, at most 500 rows, and
+        // only rows that are already dead - past the session lifetime, or revoked
+        // more than a day ago. No cron, no scheduled job.
+        await tx`
+          delete from sessions
+           where id in (
+             select id from sessions
+              where account_id = ${accountId}::uuid
+                and (created_at < now() - interval '7 days'
+                     or (revoked_at is not null and created_at < now() - interval '1 day'))
+              limit 500)`;
+      });
     },
     async revokeSession(accountId: string, sessionId: string): Promise<void> {
       await sql`

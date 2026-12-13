@@ -9,11 +9,22 @@ import type { Account } from '../src/accounts';
  */
 function recordingSql(rows: unknown[] = []) {
   const statements: string[] = [];
+  // The account id the transaction carries is plumbing, not one of the writes
+  // under test, so it is not recorded.
+  const record = (text: string) => {
+    if (!text.startsWith('select set_config')) statements.push(text);
+  };
   const tag = (strings: TemplateStringsArray) => {
-    statements.push(strings.join(' ? ').replace(/\s+/g, ' ').trim());
+    record(strings.join(' ? ').replace(/\s+/g, ' ').trim());
     return Promise.resolve(rows);
   };
-  return { sql: tag as unknown as Sql, statements };
+  const sql = tag as unknown as Sql;
+  (sql as unknown as { unsafe: unknown }).unsafe = (text: string) => {
+    record(text.replace(/\s+/g, ' ').trim());
+    return Promise.resolve(rows);
+  };
+  (sql as unknown as { begin: unknown }).begin = (fn: (tx: Sql) => Promise<unknown>) => fn(sql);
+  return { sql, statements };
 }
 
 const ACCOUNT = '11111111-1111-1111-1111-111111111111';

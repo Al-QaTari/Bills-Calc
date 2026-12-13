@@ -9,9 +9,10 @@ import type { Sql } from '../src/db';
  * SQL window, not a mock's idea of one.
  */
 const PGLITE = '@electric-sql/pglite';
-type PGliteLike = {
+type Queryable = { query<T>(sql: string, params?: unknown[]): Promise<{ rows: T[] }> };
+type PGliteLike = Queryable & {
   exec(sql: string): Promise<unknown>;
-  query<T>(sql: string, params?: unknown[]): Promise<{ rows: T[] }>;
+  transaction<T>(fn: (tx: unknown) => Promise<T>): Promise<T>;
   close(): Promise<void>;
 };
 const module_ = (await import(/* @vite-ignore */ PGLITE).catch(() => null)) as
@@ -21,7 +22,7 @@ const PGlite = module_?.PGlite ?? null;
 const live = PGlite ? describe : describe.skip;
 if (!PGlite) console.log('pglite not installed: skipping the throttle checks');
 
-function shim(db: PGliteLike): Sql {
+function shim(db: Queryable): Sql {
   const tag = ((strings: TemplateStringsArray, ...values: unknown[]) => {
     let text = strings[0] ?? '';
     values.forEach((value, index) => {
@@ -31,6 +32,8 @@ function shim(db: PGliteLike): Sql {
   }) as unknown as Sql;
   (tag as unknown as { unsafe: unknown }).unsafe = (text: string, values: unknown[] = []) =>
     db.query(text, values).then((result) => result.rows as unknown[]);
+  (tag as unknown as { begin: unknown }).begin = (fn: (tx: Sql) => Promise<unknown>) =>
+    (db as unknown as PGliteLike).transaction((tx) => fn(shim(tx as Queryable)));
   return tag;
 }
 
