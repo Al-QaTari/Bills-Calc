@@ -4,6 +4,7 @@ import sessionsSql from '../sql/003_sessions_devices.sql?raw';
 import consentSql from '../sql/008_consent.sql?raw';
 import deletedBillsSql from '../sql/011_deleted_bill_exports.sql?raw';
 import throttleSql from '../sql/006_auth_throttle.sql?raw';
+import lookupSql from '../sql/016_auth_lookup.sql?raw';
 import { postGoogle } from '../src/handlers/auth';
 import { postConsent } from '../src/handlers/account';
 import { signSession } from '../src/session';
@@ -141,7 +142,9 @@ live('Google sign-in consent', () => {
     const db = new PGlite!();
     try {
       await db.exec("create role bills_api");
-      for (const sql of [accountsSql, sessionsSql, consentSql, throttleSql]) await db.exec(sql);
+      // 016: sign-in finds the account by subject through the one function
+      // allowed outside a scoped transaction.
+      for (const sql of [accountsSql, sessionsSql, consentSql, throttleSql, lookupSql]) await db.exec(sql);
       const ctx = { db: () => shim(db) } as unknown as RequestContext;
       const envForTest = { ...env, ADMIN_GOOGLE_SUB: 'admin-test' };
       const request = (accepted: boolean) => new Request('https://api.example.invalid/v1/auth/google', {
