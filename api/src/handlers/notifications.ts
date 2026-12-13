@@ -1,5 +1,5 @@
 import { withAccount } from '../db';
-import { json } from '../http';
+import { json, readJsonOptional } from '../http';
 import type { Env } from '../env';
 import type { RequestContext } from '../request-context';
 import { requireActive, requireSession } from './auth';
@@ -9,18 +9,13 @@ export async function postMarkRead(request: Request, env: Env, ctx: RequestConte
   const session = await requireSession(request, env, ctx);
   const account = requireActive(session);
 
-  let ids: string[] | null = null;
-  const raw = await request.text();
-  if (raw.trim().length > 0) {
-    const body = JSON.parse(raw) as { ids?: unknown };
-    if (Array.isArray(body.ids)) {
-      const list = body.ids.filter((id): id is string => typeof id === 'string');
-      if (list.length > 0) ids = list;
-    }
-  }
+  const body = await readJsonOptional<{ ids?: unknown }>(request);
+  const ids = Array.isArray(body.ids)
+    ? body.ids.filter((id): id is string => typeof id === 'string')
+    : null;
 
   const updated = await withAccount(ctx.db(), account.id, async (tx) => {
-    if (ids) {
+    if (ids !== null && ids.length > 0) {
       return tx.unsafe<{ id: string }[]>(
         `update notifications set read_at = now()
           where account_id = $1::uuid and read_at is null and id = any($2::uuid[])

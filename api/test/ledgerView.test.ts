@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { billStatus, expectedNet, netAtMaturity, walletBill, walletView, type BillRow } from '../src/ledgerView';
+import { billStatus, entriesPage, expectedNet, netAtMaturityOf, sortedEntries, walletBill, walletView, type BillRow } from '../src/ledgerView';
 
 const TODAY = '2026-12-11';
 
@@ -60,11 +60,11 @@ describe('expected net profit', () => {
 
 describe('what lands at maturity', () => {
   it('is face value minus tax and the fees charged then', () => {
-    expect(netAtMaturity(bill())).toBe(493579.18);
+    expect(netAtMaturityOf(bill())).toBe(493579.18);
   });
 
   it('prefers the statement figures when they exist', () => {
-    expect(netAtMaturity(bill({ actualTaxDebit: 6000, actualProceeds: 500_000 }))).toBe(493475.07);
+    expect(netAtMaturityOf(bill({ actualTaxDebit: 6000, actualProceeds: 500_000 }))).toBe(493475.07);
   });
 });
 
@@ -86,31 +86,39 @@ describe('wallet block', () => {
     });
   });
 
-  it('carries the title and subtitle the app renders as they are', () => {
-    expect(wallet.entries[0]).toMatchObject({
-      title: 'شراء إذن 91 يومًا',
-      subtitle: '10/12/2026 · 500,000 اسمي',
-    });
-    expect(wallet.entries[1]).toMatchObject({
-      title: 'استحقاق إذن 91',
-      subtitle: '11/03/2027 · باقي 90 يومًا',
-    });
-    expect(wallet.entries[2]).toMatchObject({ title: 'خصم الضريبة', subtitle: '11/03/2027' });
-    expect(wallet.entries[3]).toMatchObject({ title: 'خصم مصاريف أوراق مالية' });
+  it('sends typed movement data without display copy', () => {
+    const entries = sortedEntries([bill()], TODAY);
+    expect(entries[0]).toMatchObject({ kind: 'purchase', date: '2026-12-10', tenorDays: 91, faceValue: 500000 });
+    expect(entries[1]).toMatchObject({ kind: 'maturity', date: '2027-03-11', daysLeft: 90 });
+    expect(entries[0]).not.toHaveProperty('title');
+    expect(entries[0]).not.toHaveProperty('subtitle');
   });
 
   it('lists the purchase as a debit and the maturity as a credit', () => {
-    const kinds = wallet.entries.map((e) => e.kind);
+    const entries = sortedEntries([bill()], TODAY);
+    const kinds = entries.map((e) => e.kind);
     expect(kinds).toEqual(['purchase', 'maturity', 'tax', 'redemptionFee']);
-    expect(wallet.entries[0]).toMatchObject({ amount: -470520.53, isCredit: false, date: '2026-12-10' });
-    expect(wallet.entries[1]).toMatchObject({ amount: 500000, isCredit: true, date: '2027-03-11' });
+    expect(entries[0]).toMatchObject({ amount: -470520.53, isCredit: false, date: '2026-12-10' });
+    expect(entries[1]).toMatchObject({ amount: 500000, isCredit: true, date: '2027-03-11' });
   });
 
-  it('drops a sold bill from the held total but keeps it in the timeline', () => {
-    const sold = bill({ id: 'b2', soldOn: '2027-01-20', saleNet: 5000 });
+  it('drops a sold bill from the held total and shows the sale, not a maturity', () => {
+    const sold = bill({ id: 'b2', soldOn: '2027-01-20', saleNet: 5000, salePrice: 480000, saleTax: 1200 });
     const w = walletView([bill(), sold], TODAY);
     expect(w.summary.nominal).toBe(500_000);
-    expect(w.entries.filter((e) => e.billId === 'b2').length).toBe(4);
+    const own = sortedEntries([bill(), sold], TODAY).filter((e) => e.billId === 'b2');
+    // The purchase, then the sale: no maturity credit, no maturity tax and no
+    // redemption fee for a bill that was sold before it matured.
+    expect(own.some((e) => e.kind === 'sale')).toBe(true);
+    expect(own.some((e) => e.kind === 'maturity')).toBe(false);
+    expect(own.some((e) => e.kind === 'redemptionFee')).toBe(false);
+    // ح٠٦: the sale is two movements - the money in and its tax out - and the
+    // tax is the sale's own tax, not the maturity's.
+    const sale = own.find((e) => e.kind === 'sale');
+    const saleTax = own.filter((e) => e.kind === 'saleTax');
+    expect(sale).toMatchObject({ amount: 480000, isCredit: true, date: '2027-01-20' });
+    expect(saleTax).toHaveLength(1);
+    expect(saleTax[0]).toMatchObject({ amount: -1200, isCredit: false, date: '2027-01-20' });
   });
 
   it('returns an empty wallet without inventing a maturity', () => {
@@ -158,7 +166,9 @@ describe('the bills array the app edits and sells from', () => {
     expect(view.bills[1]!.version).toBe(3);
     // The old fields are untouched.
     expect(view.billsCount).toBe(2);
-    expect(view.entries.length).toBeGreaterThan(0);
+    // ف٠١: no movements in the snapshot; the log has its own page.
+    expect(view.entries).toEqual([]);
+    expect(entriesPage([bill(), bill({ id: 'b2' })], TODAY).total).toBeGreaterThan(0);
     expect(view.summary.nominal).toBe(1_000_000);
   });
 

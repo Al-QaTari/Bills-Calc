@@ -1,7 +1,7 @@
 import { ApiError } from './errors';
 import { daysBetweenDates } from './format';
 import { cairoToday } from './market';
-import type { Sql } from './db';
+import { withAccount, type Sql } from './db';
 import type { Env } from './env';
 import type { GoogleIdentity } from './google';
 
@@ -17,14 +17,21 @@ export interface Account {
   isAdmin: boolean;
   sessionVersion: number;
   telegramChatId: string | null;
+  /** خ٠١: when the privacy notice was accepted, or null. */
+  consentAt?: string | null;
 }
 
 export interface AccountStore {
   findByGoogleSub(sub: string): Promise<Account | null>;
   getById(id: string): Promise<Account | null>;
   createFromGoogle(identity: GoogleIdentity, opts: { isAdmin: boolean }): Promise<Account>;
+  recordConsent(accountId: string): Promise<string>;
   recordSession(accountId: string, sessionId: string, userAgent: string | null): Promise<void>;
   bumpSessionVersion(accountId: string): Promise<number>;
+  /** Ends one device's session: the row is marked, and the token stops working. */
+  revokeSession(accountId: string, sessionId: string): Promise<void>;
+  /** False once the session row is revoked or past the seven-day lifetime. */
+  isSessionLive(accountId: string, sessionId: string): Promise<boolean>;
 }
 
 interface AccountRow {
@@ -37,6 +44,7 @@ interface AccountRow {
   is_admin: boolean;
   session_version: number;
   telegram_chat_id: string | null;
+  consent_at: string | null;
 }
 
 function toAccount(row: AccountRow): Account {
@@ -50,6 +58,7 @@ function toAccount(row: AccountRow): Account {
     isAdmin: row.is_admin,
     sessionVersion: Number(row.session_version),
     telegramChatId: row.telegram_chat_id,
+    consentAt: row.consent_at ?? null,
   };
 }
 
@@ -58,7 +67,8 @@ export function postgresAccounts(sql: Sql): AccountStore {
     async findByGoogleSub(sub) {
       const rows = await sql<AccountRow[]>`
         select id, google_sub, email, name, state, paid_until::text as paid_until,
-               is_admin, session_version, telegram_chat_id
+               is_admin, session_version, telegram_chat_id,
+               consent_at::text as consent_at
         from accounts where google_sub = ${sub} limit 1`;
       const row = rows[0];
       return row ? toAccount(row) : null;
@@ -66,21 +76,32 @@ export function postgresAccounts(sql: Sql): AccountStore {
     async getById(id) {
       const rows = await sql<AccountRow[]>`
         select id, google_sub, email, name, state, paid_until::text as paid_until,
-               is_admin, session_version, telegram_chat_id
+               is_admin, session_version, telegram_chat_id,
+               consent_at::text as consent_at
         from accounts where id = ${id} limit 1`;
       const row = rows[0];
       return row ? toAccount(row) : null;
     },
     async createFromGoogle(identity, opts) {
       const rows = await sql<AccountRow[]>`
-        insert into accounts (google_sub, email, name, state, is_admin)
+        insert into accounts (google_sub, email, name, state, is_admin, consent_at)
         values (${identity.sub}, ${identity.email}, ${identity.name},
-                ${opts.isAdmin ? 'active' : 'pendingApproval'}, ${opts.isAdmin})
+                ${opts.isAdmin ? 'active' : 'pendingApproval'}, ${opts.isAdmin}, now())
         returning id, google_sub, email, name, state, paid_until::text as paid_until,
-                  is_admin, session_version, telegram_chat_id`;
+                  is_admin, session_version, telegram_chat_id,
+                  consent_at::text as consent_at`;
       const row = rows[0];
       if (!row) throw new ApiError(500, 'account_create_failed', 'تعذّر إنشاء الحساب.');
       return toAccount(row);
+    },
+    async recordConsent(accountId) {
+      const rows = await withAccount(sql, accountId, (tx) => tx<{ consent_at: string }[]>`
+        update accounts set consent_at = coalesce(consent_at, now())
+        where id = ${accountId}::uuid
+        returning consent_at::text as consent_at`);
+      const result = rows[0]?.consent_at;
+      if (!result) throw new ApiError(500, 'consent_not_saved', 'تعذّر تسجيل الموافقة.');
+      return result;
     },
     async recordSession(accountId, sessionId, userAgent) {
       await sql`
@@ -99,6 +120,20 @@ export function postgresAccounts(sql: Sql): AccountStore {
               and (created_at < now() - interval '7 days'
                    or (revoked_at is not null and created_at < now() - interval '1 day'))
             limit 500)`;
+    },
+    async revokeSession(accountId: string, sessionId: string): Promise<void> {
+      await sql`
+        update sessions set revoked_at = now()
+        where id = ${sessionId}::uuid and account_id = ${accountId}::uuid
+          and revoked_at is null`;
+    },
+    async isSessionLive(accountId: string, sessionId: string): Promise<boolean> {
+      const rows = await sql<{ id: string }[]>`
+        select id::text as id from sessions
+         where id = ${sessionId}::uuid and account_id = ${accountId}::uuid
+           and revoked_at is null
+           and created_at > now() - interval '7 days'`;
+      return rows.length > 0;
     },
     async bumpSessionVersion(accountId) {
       const rows = await sql<{ session_version: number }[]>`
@@ -153,5 +188,8 @@ export function accountSummary(account: Account): Record<string, unknown> {
     // shows it without having to do date arithmetic on a timestamp.
     paidDaysLeft: account.paidUntil ? daysBetweenDates(cairoToday(), account.paidUntil) : null,
     state: account.state,
+    // خ٠١: when he accepted the privacy notice, or null when he has not yet.
+    // The app asks once and records the answer with the account.
+    consentAt: account.consentAt ?? null,
   };
 }

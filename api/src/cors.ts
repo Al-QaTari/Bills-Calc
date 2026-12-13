@@ -16,7 +16,7 @@ export function corsHeaders(origin: string | null, allowed: string[]): Record<st
     Vary: 'Origin',
     'Access-Control-Allow-Methods': 'GET,POST,PATCH,DELETE,OPTIONS',
     'Access-Control-Allow-Headers': 'authorization,content-type,if-none-match',
-    'Access-Control-Expose-Headers': 'etag',
+    'Access-Control-Expose-Headers': 'etag, content-disposition',
     'Access-Control-Max-Age': '86400',
   };
   if (origin && allowed.includes(origin)) {

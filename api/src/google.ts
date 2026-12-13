@@ -36,6 +36,15 @@ const KEY_CACHE_MS = 60 * 60 * 1000;
 /** Per-isolate cache. Keys are public; an isolate restart simply refetches. */
 let keyCache: { url: string; keys: Map<string, CryptoKey>; expiresAt: number } | null = null;
 
+/**
+ * When the cache was last dropped for an unknown key id. An unknown kid used to
+ * clear the cache and call Google again, twice per request, with no ceiling: one
+ * unauthenticated caller could make the Worker hammer Google. Now at most one
+ * forced refresh a minute, and never more than one per request.
+ */
+let lastForcedRefreshAt = 0;
+const FORCED_REFRESH_MIN_MS = 60_000;
+
 /** Tests only: forget cached keys between cases. */
 export function __resetKeyCache(): void {
   keyCache = null;
@@ -115,12 +124,18 @@ export async function verifyGoogleIdToken(
   const keys = await loadKeys(options.jwksUrl ?? DEFAULT_JWKS_URL, fetchImpl, nowMs);
   const key = keys.get(header.kid);
   if (!key) {
-    // A key rotation can land between fetches: drop the cache once and retry.
-    keyCache = null;
-    const refreshed = await loadKeys(options.jwksUrl ?? DEFAULT_JWKS_URL, fetchImpl, nowMs);
-    const retried = refreshed.get(header.kid);
-    if (!retried) throw new ApiError(401, 'google_token_invalid', 'تعذّر التحقق من حساب جوجل.');
-    return verifyWithKey(retried, `${headerB64}.${payloadB64}`, signatureB64, claims, options.clientId, now);
+    // A key rotation can land between fetches: drop the cache and retry, but at
+    // most once a minute, so an unknown kid cannot turn into a fetch storm.
+    if (nowMs - lastForcedRefreshAt >= FORCED_REFRESH_MIN_MS) {
+      lastForcedRefreshAt = nowMs;
+      keyCache = null;
+      const refreshed = await loadKeys(options.jwksUrl ?? DEFAULT_JWKS_URL, fetchImpl, nowMs);
+      const retried = refreshed.get(header.kid);
+      if (retried) {
+        return verifyWithKey(retried, `${headerB64}.${payloadB64}`, signatureB64, claims, options.clientId, now);
+      }
+    }
+    throw new ApiError(401, 'google_token_invalid', 'تعذّر التحقق من حساب جوجل.');
   }
   return verifyWithKey(key, `${headerB64}.${payloadB64}`, signatureB64, claims, options.clientId, now);
 }

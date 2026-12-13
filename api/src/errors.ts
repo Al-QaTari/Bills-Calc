@@ -57,8 +57,15 @@ export function mapDatabaseError(error: unknown): ApiError | null {
 }
 
 export function jsonError(err: ApiError): Response {
+  // أ٠٤: a 429 must say how long to wait in the header a client already reads,
+  // not only inside the body. Every other error keeps the plain shape.
+  const headers: Record<string, string> = {};
+  const retryAfter = err.extra.retryAfter;
+  if (err.status === 429 && typeof retryAfter === 'number' && Number.isFinite(retryAfter)) {
+    headers['Retry-After'] = String(Math.max(1, Math.ceil(retryAfter)));
+  }
   return Response.json(
     { error: { code: err.code, message: err.message }, ...err.extra },
-    { status: err.status },
+    { status: err.status, headers },
   );
 }

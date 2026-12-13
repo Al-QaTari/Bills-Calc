@@ -1,13 +1,14 @@
 import { withAccount, type Sql } from '../db';
 import type { Env } from '../env';
 import type { RequestContext } from '../request-context';
-import { buildMarket, cairoToday, type AuctionRowInput } from '../market';
-import { ISO_TIMESTAMP_SQL, cairoClock, daysBetweenDates, daysLeft, groupThousands, hoursLeft } from '../format';
+import { AUCTION_ROWS_LIMIT, SERIES_POINTS, TENORS, buildMarket, cairoToday, type AuctionRowInput } from '../market';
+import { ISO_TIMESTAMP_SQL, arabicCount, cairoClock, cairoStamp, daysBetweenDates, daysLeft, groupThousands, hoursLeft } from '../format';
 import { SESSION_TTL_DAYS, summarizeSessions } from '../session';
 import { walletView, type BillRow } from '../ledgerView';
 import { accountSummary } from '../accounts';
 import type { Account } from '../accounts';
 import { requireActive, requireAdmin, requireSession } from './auth';
+import { cacheDelete, cacheGet, cacheSet, snapshotKey } from '../redis';
 
 /**
  * The one call the app makes to fill every screen.
@@ -117,7 +118,7 @@ export function toBillRow(raw: RawBill): BillRow {
 export async function loadBills(tx: Sql, accountId: string): Promise<BillRow[]> {
   const rows = await tx.unsafe<RawBill[]>(
     `select ${BILL_COLUMNS} from tbill_purchases
-      where account_id = $1::uuid
+      where account_id = $1::uuid and deleted_at is null
       order by issue_date desc, created_on desc
       limit 20000`,
     [accountId],
@@ -125,11 +126,30 @@ export async function loadBills(tx: Sql, accountId: string): Promise<BillRow[]> 
   return rows.map(toBillRow);
 }
 
-export async function loadMarketRows(tx: Sql): Promise<AuctionRowInput[]> {
-  const rows = await tx.unsafe<{ tenor: number; session_date: string; yield: number }[]>(
-    `select tenor, session_date, "yield"::float8 as yield from cbe_t_bills limit 20000`,
-  );
-  return rows.map((row) => ({ tenor: row.tenor, sessionDate: row.session_date, yield: row.yield }));
+export async function loadMarketRows(tx: Sql): Promise<{
+  recent: AuctionRowInput[];
+  history: AuctionRowInput[];
+  total: number;
+}> {
+  type RawAuction = { tenor: number; session_date: string; yield: number };
+  const unpack = (rows: RawAuction[]) => rows.map((row) => ({
+    tenor: row.tenor, sessionDate: row.session_date, yield: row.yield,
+  }));
+  const [recent, history, count] = await Promise.all([
+    tx.unsafe<RawAuction[]>(`select limited.* from unnest($1::int[]) t(tenor)
+      cross join lateral (
+        select tenor, session_date, "yield"::float8 as yield
+        from cbe_t_bills where tenor = t.tenor and auction_date_key(session_date) is not null
+        order by auction_date_key(session_date) desc nulls last
+        limit $2
+      ) limited`, [[...TENORS], SERIES_POINTS]),
+    tx.unsafe<RawAuction[]>(`select tenor, session_date, "yield"::float8 as yield from cbe_t_bills
+      where auction_date_key(session_date) is not null
+      order by auction_date_key(session_date) desc nulls last, tenor limit $1`, [AUCTION_ROWS_LIMIT + 64]),
+    tx.unsafe<{ total: number }[]>(`select count(*)::int as total from cbe_t_bills
+      where auction_date_key(session_date) is not null`),
+  ]);
+  return { recent: unpack(recent), history: unpack(history), total: count[0]?.total ?? 0 };
 }
 
 export interface SnapshotBody {
@@ -143,6 +163,7 @@ export interface SnapshotBody {
   dataUpdatedAt: string;
   dataSource: 'live' | 'snapshot';
   writesEnabled: boolean;
+  lastRun: { kind: string; inputs: unknown; result: unknown; ranAt: string; ranAtText: string } | null;
 }
 
 interface RawNotification {
@@ -250,9 +271,10 @@ async function adminBlock(tx: Sql, account: Account, today: string) {
     ),
     // A security-definer function that returns aggregates only, never a customer's
     // bill rows. His rule: he sees their totals, not their portfolios.
-    tx.unsafe<RawStats[]>(`select account_id::text as account_id, bills, nominal from admin_client_stats()`),
-    tx.unsafe<{ name: string; issued_at: string; expires_at: string }[]>(
-      `select a.name,
+    tx.unsafe<RawStats[]>(`select account_id::text as account_id, bills, nominal::float8 as nominal from admin_client_stats()`),
+    tx.unsafe<{ account_id: string; name: string; issued_at: string; expires_at: string }[]>(
+      `select a.id::text as account_id,
+              a.name,
               ${ISO_TIMESTAMP_SQL('c.issued_at')} as issued_at,
               ${ISO_TIMESTAMP_SQL('c.expires_at')} as expires_at
          from access_codes c join accounts a on a.id = c.account_id
@@ -284,6 +306,9 @@ async function adminBlock(tx: Sql, account: Account, today: string) {
     // The plain code is shown once, when it is issued; only its hash is stored.
     code: codes[0]
       ? {
+          // س٠٢: the panel issues the next code for this exact account, so the
+          // card carries its id instead of guessing from the name.
+          accountId: codes[0].account_id,
           clientName: codes[0].name,
           issuedAt: codes[0].issued_at,
           expiresAt: codes[0].expires_at,
@@ -313,7 +338,7 @@ async function adminBlock(tx: Sql, account: Account, today: string) {
         status,
         detail: row.is_admin
           ? `أدمن · ${groupThousands(nominal)} اسمي`
-          : `${groupThousands(nominal)} اسمي · ${billsCount} أذون`,
+          : `${groupThousands(nominal)} اسمي · ${arabicCount(billsCount)} أذون`,
         isAdmin: row.is_admin,
         isMe: row.id === account.id,
         paidUntil: row.paid_until,
@@ -333,29 +358,48 @@ async function adminBlock(tx: Sql, account: Account, today: string) {
 export async function assemble(
   tx: Sql,
   account: Account,
-  options: { currentSessionId?: string | null } = {},
+  options: { currentSessionId?: string | null; multiAccountEnabled?: boolean } = {},
 ): Promise<SnapshotBody> {
   const today = cairoToday();
-  const [bills, marketRows, notifications, admin] = await Promise.all([
+  const [bills, marketRows, notifications, admin, lastRunRows] = await Promise.all([
     loadBills(tx, account.id),
     loadMarketRows(tx),
     notificationsBlock(tx, account, options.currentSessionId ?? null),
     adminBlock(tx, account, today),
+    tx.unsafe<{ kind: string; inputs: unknown; result: unknown; ran_at: string }[]>(
+      `select kind, inputs, result, to_char(ran_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as ran_at
+         from calc_last_run where account_id = $1::uuid`,
+      [account.id],
+    ),
   ]);
-  const market = buildMarket(marketRows, today);
+  const market = buildMarket(marketRows.recent, today);
+  const history = buildMarket(marketRows.history, today);
+  market.market.totalAuctions = marketRows.total;
   const wallet = walletView(bills, today);
 
   return {
     account: accountSummary(account),
     market: market.market,
-    auctionRows: market.auctionRows,
+    auctionRows: history.auctionRows,
     yieldSeries: market.yieldSeries,
     wallet,
     notifications,
-    admin,
-    dataUpdatedAt: new Date().toISOString(),
+    admin: admin === null ? null : { ...admin, multiAccountEnabled: options.multiAccountEnabled ?? false },
+    // ف٠٢: the freshness line is the newest real change, not the moment of the
+    // request. It used to be `new Date()`, which changed on every call - so the
+    // ETag never matched and a 304 could never be sent.
+    dataUpdatedAt: wallet.dataUpdatedAt,
     dataSource: 'live',
     writesEnabled: true,
+    lastRun: lastRunRows[0]
+      ? {
+          kind: lastRunRows[0].kind,
+          inputs: lastRunRows[0].inputs,
+          result: lastRunRows[0].result,
+          ranAt: lastRunRows[0].ran_at,
+          ranAtText: cairoStamp(lastRunRows[0].ran_at),
+        }
+      : null,
   };
 }
 
@@ -375,6 +419,23 @@ export async function getSnapshot(request: Request, env: Env, ctx: RequestContex
   const session = await requireSession(request, env, ctx);
   const account = requireActive(session);
 
+  // Read-through cache: the same snapshot for every device of this account for a
+  // few seconds. Every write deletes the key (snapshotAfter below), so a stale
+  // screen cannot outlive the write that changed it.
+  const cached = await cacheGet(env, snapshotKey(account.id));
+  if (cached !== null) {
+    try {
+      const parsed = JSON.parse(cached) as SnapshotBody;
+      const cachedEtag = await etagFor(account.id, parsed);
+      if (request.headers.get('if-none-match') === cachedEtag) {
+        return new Response(null, { status: 304, headers: { ETag: cachedEtag, 'x-cache': 'HIT' } });
+      }
+      return Response.json(parsed, { headers: { ETag: cachedEtag, 'x-cache': 'HIT' } });
+    } catch {
+      await cacheDelete(env, snapshotKey(account.id));
+    }
+  }
+
   // A read, plus one idempotent write (the session touch), so a single retry is safe.
   const body = await withAccount(
     ctx.db(),
@@ -386,7 +447,7 @@ export async function getSnapshot(request: Request, env: Env, ctx: RequestContex
           where id = $1::uuid and last_seen_at < now() - interval '1 hour'`,
         [session.claims.sid],
       );
-      return assemble(tx, account, { currentSessionId: session.claims.sid });
+      return assemble(tx, account, { currentSessionId: session.claims.sid, multiAccountEnabled: env.MULTI_ACCOUNT_ENABLED === '1' });
     },
     { retry: true },
   );
@@ -395,7 +456,8 @@ export async function getSnapshot(request: Request, env: Env, ctx: RequestContex
   if (request.headers.get('if-none-match') === etag) {
     return new Response(null, { status: 304, headers: { ETag: etag } });
   }
-  return Response.json(body, { headers: { ETag: etag } });
+  await cacheSet(env, snapshotKey(account.id), JSON.stringify(body), SNAPSHOT_CACHE_SECONDS);
+  return Response.json(body, { headers: { ETag: etag, 'x-cache': 'MISS' } });
 }
 
 /**
@@ -420,7 +482,7 @@ export async function postRefresh(request: Request, env: Env, ctx: RequestContex
           where id = $1::uuid and last_seen_at < now() - interval '1 hour'`,
         [session.claims.sid],
       );
-      return assemble(tx, account, { currentSessionId: session.claims.sid });
+      return assemble(tx, account, { currentSessionId: session.claims.sid, multiAccountEnabled: env.MULTI_ACCOUNT_ENABLED === '1' });
     },
     { retry: true },
   );
@@ -433,6 +495,13 @@ export async function snapshotAfter(
   tx: Sql,
   account: Account,
   currentSessionId: string | null = null,
+  env?: Env,
 ): Promise<SnapshotBody> {
-  return assemble(tx, account, { currentSessionId });
+  // Every mutation comes through here, so this is the one place the cache has to
+  // be told that this account's snapshot is no longer what the server would say.
+  if (env) await cacheDelete(env, snapshotKey(account.id));
+  return assemble(tx, account, { currentSessionId, multiAccountEnabled: env?.MULTI_ACCOUNT_ENABLED === '1' });
 }
+
+/** How long one snapshot may be reused. Short on purpose: writes clear it anyway. */
+export const SNAPSHOT_CACHE_SECONDS = 20;

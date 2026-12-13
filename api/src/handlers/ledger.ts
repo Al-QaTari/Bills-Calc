@@ -1,12 +1,15 @@
+import { arabicCount } from '../format';
+import { calculateFeeSettings, readFeeSettings, type FeeSettings } from '../fee-settings';
 import { withAccount, type Sql } from '../db';
 import { ApiError } from '../errors';
 import { json, readJson } from '../http';
 import type { Env } from '../env';
 import type { RequestContext } from '../request-context';
 import { cairoToday } from '../market';
-import { maturityDate, primaryYield, round2 } from '../money';
-import { feesFor } from '../ledgerView';
+import { feesFor, feesTotal, maturityDate, netAfterFees, netAtMaturity, primaryYield, round2, secondarySale, type SecondaryInput } from '../money';
+import { entriesPage, walletView, WALLET_PAGE_SIZE } from '../ledgerView';
 import { billsCsvBytes } from '../csv';
+import { billsXlsx } from '../xlsx';
 import { insertBill } from '../bills';
 import { requireActive, requireSession, type Session } from './auth';
 import { snapshotAfter, loadBills } from './snapshot';
@@ -47,12 +50,12 @@ function note(value: unknown): string | null {
   if (value === null || value === undefined) return null;
   if (typeof value !== 'string') throw new ApiError(400, 'invalid_input', 'الملاحظة يجب أن تكون نصًا.');
   if (value.length > NOTE_MAX) {
-    throw new ApiError(400, 'note_too_long', `الملاحظة أطول من ${NOTE_MAX} حرف.`);
+    throw new ApiError(400, 'note_too_long', `الملاحظة أطول من ${arabicCount(NOTE_MAX)} حرف.`);
   }
   return value;
 }
 
-function computeBill(input: BillInput) {
+export function computeBill(input: BillInput, settings?: FeeSettings) {
   const issueDate = isoDate(input.issueDate, 'issueDate');
   const tenorDays = Math.trunc(Number(input.tenorDays));
   if (!Number.isFinite(tenorDays) || tenorDays <= 0 || tenorDays > 1000) {
@@ -64,25 +67,33 @@ function computeBill(input: BillInput) {
     tenorDays,
     taxRate: Number(input.taxRate),
   });
-  const fees = feesFor(Number(input.faceValue), tenorDays);
-  const netAfterFees = round2(
-    result.netReturn - fees.purchase - fees.redemption - fees.custody,
-  );
+  const fees = settings === undefined ? feesFor(Number(input.faceValue), tenorDays) : calculateFeeSettings(Number(input.faceValue), tenorDays, settings);
+  // The rounded figures are the ones that get stored, and the wallet rebuilds
+  // its expected profit from them. Working from the unrounded values here made
+  // the same bill read 23,046.14 in the wallet and 23,046.15 in the calculator.
+  const grossReturn = round2(result.grossReturn);
+  const taxAmount = round2(result.taxAmount);
+  const netProfitAfterFees = netAfterFees(grossReturn, taxAmount, fees);
+  // What lands at maturity, from the same function the wallet uses for a
+  // stored bill. The calculator must not be a second opinion.
+  const netRecovered = netAtMaturity(result.totalPayout, taxAmount, fees);
 
   return {
     issueDate,
     tenorDays,
     maturityDate: maturityDate(issueDate, tenorDays),
     purchasePrice: round2(result.purchasePrice),
-    grossReturn: round2(result.grossReturn),
-    taxAmount: round2(result.taxAmount),
-    netReturn: round2(result.netReturn),
+    grossReturn,
+    taxAmount,
+    netReturn: round2(grossReturn - taxAmount),
     totalPayout: result.totalPayout,
     realProfitPercent: round2(result.realProfitPercent),
     fees,
-    netAfterFees,
-    // Legacy aliases for the older client: same values, older names.
-    netProfitAfterFees: netAfterFees,
+    feesTotal: feesTotal(fees),
+    netAfterFees: netProfitAfterFees,
+    netProfitAfterFees,
+    netRecovered,
+    // Legacy alias for the older client: same value, older name.
     profitRatio: round2(result.realProfitPercent),
   };
 }
@@ -90,9 +101,141 @@ function computeBill(input: BillInput) {
 /** POST /v1/ledger/preview: the confirm card's numbers, nothing stored. */
 export async function postPreview(request: Request, env: Env, ctx: RequestContext): Promise<Response> {
   const session = await requireSession(request, env, ctx);
-  requireActive(session);
+  const account = requireActive(session);
   const body = await readJson<BillInput>(request);
-  return json(computeBill(body));
+  const settings = await readFeeSettings(ctx.db(), isoDate(body?.issueDate, 'issueDate'));
+  const result = computeBill(body, settings);
+  await recordLastRun(ctx, account.id, 'primary', body, result);
+  return json(result);
+}
+
+/** GET /v1/ledger/trash: what was deleted in the last 30 days. */
+export async function getTrash(request: Request, env: Env, ctx: RequestContext): Promise<Response> {
+  const session = await requireSession(request, env, ctx);
+  const account = requireActive(session);
+  const rows = await withAccount(ctx.db(), account.id, tx => tx.unsafe(
+    `select id::text as id, face_value::float8 as "faceValue", tenor_days as "tenorDays",
+        issue_date::text as "issueDate", maturity_date::text as "maturityDate",
+        deleted_at as "deletedAt",
+        greatest(0, 30 - floor(extract(epoch from (now() - deleted_at)) / 86400))::int as "daysLeft"
+      from tbill_purchases where account_id = $1::uuid and deleted_at is not null
+      order by deleted_at desc limit 200`,
+    [account.id],
+  ), { retry: true });
+  return json({ bills: rows });
+}
+
+/** POST /v1/ledger/trash/{id}/restore */
+export async function postRestoreBill(request: Request, env: Env, id: string, ctx: RequestContext): Promise<Response> {
+  const session = await requireSession(request, env, ctx);
+  const account = requireActive(session);
+  const billId = parseBillId(id);
+  const result = await withAccount(ctx.db(), account.id, async (tx) => {
+    const restored = await tx.unsafe<{ id: string }[]>(
+      `update tbill_purchases set deleted_at = null, version = version + 1, updated_at = now()
+        where id = $1::int and account_id = $2::uuid and deleted_at is not null
+        returning id::text as id`,
+      [billId, account.id],
+    );
+    if (restored.length === 0) throw new ApiError(404, 'bill_not_found', 'هذا الإذن ليس في سلة المحذوفات.');
+    await tx`delete from deleted_bill_exports where account_id = ${account.id}::uuid and bill_id = ${billId}`;
+    return snapshotAfter(tx, account, null, env);
+  });
+  return json({ snapshot: result });
+}
+
+/** The scheduled purge: anything past 30 days goes for good. */
+export async function purgeExpiredTrash(db: Sql): Promise<number> {
+  const rows = await db.unsafe<{ id: number }[]>(
+    `delete from tbill_purchases where deleted_at is not null and deleted_at < now() - interval '30 days' returning id`,
+  );
+  return rows.length;
+}
+
+/** Compute the secondary-market estimate without writing a bill. */
+export async function postSecondaryPreview(request: Request, env: Env, ctx: RequestContext): Promise<Response> {
+  const account = requireActive(await requireSession(request, env, ctx));
+  const input = await readJson<SecondaryInput>(request);
+  if (!input || !Number.isSafeInteger(input.holdingDays) || !Number.isSafeInteger(input.originalTenorDays)) {
+    throw new ApiError(400, 'invalid_input', 'أدخل أجل الإذن وأيام الاحتفاظ بأعداد صحيحة.');
+  }
+  const estimate = secondarySale(input);
+  const salePrice = round2(estimate.salePrice);
+  const taxAmount = round2(estimate.taxAmount);
+  const answer = {
+    originalPurchasePrice: round2(estimate.originalPurchasePrice),
+    salePrice,
+    grossProfit: round2(estimate.grossProfit),
+    taxAmount,
+    netProfit: round2(estimate.netProfit),
+    saleNet: round2(salePrice - taxAmount),
+    periodYield: estimate.periodYieldPercent,
+    remainingDays: input.originalTenorDays - input.holdingDays,
+  };
+  await recordLastRun(ctx, account.id, 'secondary', input, answer);
+  return json(answer);
+}
+
+/** Keeps the last calculation per account; the snapshot returns it as lastRun. */
+async function recordLastRun(ctx: RequestContext, accountId: string, kind: 'primary' | 'secondary', inputs: unknown, result: unknown): Promise<void> {
+  await withAccount(ctx.db(), accountId, (tx) => tx.unsafe(
+    `insert into calc_last_run (account_id, kind, inputs, result, ran_at)
+     values ($1::uuid, $2, $3::jsonb, $4::jsonb, now())
+     on conflict (account_id) do update
+       set kind = excluded.kind, inputs = excluded.inputs, result = excluded.result, ran_at = now()`,
+    [accountId, kind, JSON.stringify(inputs), JSON.stringify(result)],
+  ));
+}
+
+/**
+ * GET /v1/ledger/bills?offset=&limit=
+ *
+ * One page of the account's own bills, in the same order the snapshot uses. The
+ * wallet asks for the next page as he scrolls instead of receiving every bill
+ * in one body.
+ */
+/**
+ * GET /v1/ledger/entries?offset=&limit=
+ *
+ * ف٠١: the wallet's log, a page at a time. The snapshot no longer carries every
+ * movement; this is where they come from.
+ */
+export async function getEntriesPage(
+  request: Request,
+  env: Env,
+  ctx: RequestContext,
+): Promise<Response> {
+  const session = await requireSession(request, env, ctx);
+  const account = requireActive(session);
+  const url = new URL(request.url);
+  const offset = Number.parseInt(url.searchParams.get('offset') ?? '0', 10);
+  const limit = Number.parseInt(url.searchParams.get('limit') ?? '60', 10);
+  return withAccount(ctx.db(), account.id, async (tx) => {
+    const rows = await loadBills(tx, account.id);
+    const page = entriesPage(rows, cairoToday(), {
+      offset: Number.isFinite(offset) ? offset : 0,
+      limit: Number.isFinite(limit) ? limit : 60,
+    });
+    return json(page);
+  });
+}
+
+export async function getBillsPage(
+  request: Request,
+  env: Env,
+  ctx: RequestContext,
+): Promise<Response> {
+  const session = await requireSession(request, env, ctx);
+  const account = requireActive(session);
+  const url = new URL(request.url);
+  const offset = Number.parseInt(url.searchParams.get('offset') ?? '0', 10);
+  const limit = Number.parseInt(url.searchParams.get('limit') ?? String(WALLET_PAGE_SIZE), 10);
+  if (!Number.isFinite(offset) || offset < 0) {
+    throw new ApiError(400, 'bad_cursor', 'موضع الصفحة غير صحيح.');
+  }
+  const rows = await withAccount(ctx.db(), account.id, (tx) => loadBills(tx, account.id));
+  const view = walletView(rows, cairoToday(), { offset, limit });
+  return json({ bills: view.bills, nextCursor: view.nextCursor, billsCount: view.billsCount });
 }
 
 /** POST /v1/ledger/bills */
@@ -100,18 +243,20 @@ export async function postBill(request: Request, env: Env, ctx: RequestContext):
   const session = await requireSession(request, env, ctx);
   const account = requireActive(session);
   const body = await readJson<BillInput>(request);
-  const computed = computeBill(body);
+  const issueDate = isoDate(body?.issueDate, 'issueDate');
   const text = note(body.note);
 
   const result = await withAccount(ctx.db(), account.id, async (tx) => {
     const count = await tx.unsafe<{ n: number }[]>(
-      `select count(*)::int as n from tbill_purchases where account_id = $1::uuid`,
+      `select count(*)::int as n from tbill_purchases where account_id = $1::uuid and deleted_at is null`,
       [account.id],
     );
     if ((count[0]?.n ?? 0) >= BILLS_MAX) {
       throw new ApiError(400, 'too_many_bills', 'وصلت المحفظة إلى الحد الأقصى لعدد الأذون.');
     }
 
+    const feeSettings = await readFeeSettings(tx, issueDate);
+    const computed = computeBill(body, feeSettings);
     const id = await insertBill(tx, {
       accountId: account.id,
       createdOn: cairoToday(),
@@ -128,12 +273,34 @@ export async function postBill(request: Request, env: Env, ctx: RequestContext):
       redemptionFee: computed.fees.redemption,
       custodyFee: computed.fees.custody,
       note: text,
+      feeSettings,
     });
 
-    return { id, snapshot: await snapshotAfter(tx, account) };
+    return { id, computed, snapshot: await snapshotAfter(tx, account, null, env) };
   });
 
-  return json({ bill: { id: result.id, ...computed }, snapshot: result.snapshot }, { status: 201 });
+  return json({ bill: { id: result.id, ...result.computed }, snapshot: result.snapshot }, { status: 201 });
+}
+
+/**
+ * ح٠٥: the rule for a recorded sale, in one place. A price or a net of zero is
+ * not a sale, and the net has to be the price minus its tax to the piaster.
+ */
+export function assertSaleAmounts(input: {
+  price: number | null;
+  net: number | null;
+  tax?: number | null;
+}): void {
+  for (const value of [input.price, input.net]) {
+    if (value !== null && value <= 0) {
+      throw new ApiError(400, 'sale_amount_invalid', 'سعر البيع وصافي البيع يجب أن يكونا أكبر من صفر.');
+    }
+  }
+  if (input.price === null || input.net === null) return;
+  const expected = round2(input.price - (input.tax ?? 0));
+  if (Math.abs(expected - input.net) > 0.01) {
+    throw new ApiError(400, 'sale_net_mismatch', 'صافي البيع لا يساوي سعر البيع بعد الضريبة. راجع الأرقام.');
+  }
 }
 
 const PATCH_COLUMNS: Record<string, { column: string; kind: 'date' | 'money' | 'text' }> = {
@@ -210,7 +377,33 @@ export async function patchBill(request: Request, env: Env, id: string, ctx: Req
 
   if (sets.length === 0) throw new ApiError(400, 'nothing_to_update', 'لا يوجد ما يُعدّل.');
 
+  // ح٠٥: a sale is money. A zero or negative price, or a net that is not the
+  // price minus its tax, is refused here rather than stored and shown in the
+  // ledger as if it were real.
+  const saleTouched = ['salePrice', 'saleTax', 'saleNet'].some((key) => key in body);
+  if (saleTouched) {
+    assertSaleAmounts({
+      price: 'salePrice' in body ? optionalMoney(body.salePrice, 'salePrice') : null,
+      net: 'saleNet' in body ? optionalMoney(body.saleNet, 'saleNet') : null,
+    });
+  }
+
   const result = await withAccount(ctx.db(), account.id, async (tx) => {
+    if (saleTouched) {
+      const current = await tx.unsafe<{ sale_price: number | null; sale_tax: number | null; sale_net: number | null }[]>(
+        `select sale_price::float8 as sale_price, sale_tax::float8 as sale_tax, sale_net::float8 as sale_net
+           from tbill_purchases where id = $1::int and account_id = $2::uuid`,
+        [billId, account.id],
+      );
+      const row = current[0];
+      if (!row) throw new ApiError(404, 'bill_not_found', 'الإذن غير موجود.');
+      const merged = {
+        price: 'salePrice' in body ? optionalMoney(body.salePrice, 'salePrice') : row.sale_price,
+        tax: 'saleTax' in body ? optionalMoney(body.saleTax, 'saleTax') : row.sale_tax,
+        net: 'saleNet' in body ? optionalMoney(body.saleNet, 'saleNet') : row.sale_net,
+      };
+      assertSaleAmounts(merged);
+    }
     if (recomputeMaturity) {
       const current = await tx.unsafe<{ tenor_days: number; issue_date: string }[]>(
         `select tenor_days, issue_date::text as issue_date from tbill_purchases
@@ -245,7 +438,7 @@ export async function patchBill(request: Request, env: Env, id: string, ctx: Req
       throw new ApiError(409, 'stale_version', 'تم تعديل هذا الإذن من مكان آخر، أعد التحميل ثم حاول.');
     }
 
-    return snapshotAfter(tx, account);
+    return snapshotAfter(tx, account, null, env);
   });
 
   return json({ snapshot: result });
@@ -294,7 +487,7 @@ export async function postConfirm(request: Request, env: Env, id: string, ctx: R
       throw new ApiError(409, 'stale_version', 'تم تعديل هذا الإذن من مكان آخر، أعد التحميل ثم حاول.');
     }
 
-    return snapshotAfter(tx, account);
+    return snapshotAfter(tx, account, null, env);
   });
 
   return json({ snapshot: result });
@@ -313,27 +506,32 @@ export async function deleteBill(request: Request, env: Env, id: string, ctx: Re
   }
 
   const result = await withAccount(ctx.db(), account.id, async (tx) => {
-    const deleted = await tx.unsafe<{ id: string }[]>(
-      `delete from tbill_purchases
-        where id = $1::int and account_id = $2::uuid and version = $3
-        returning id::text as id`,
+    const trashed = await tx.unsafe<{ id: string }[]>(
+      `with original as (
+         update tbill_purchases b
+            set deleted_at = now(), version = b.version + 1, updated_at = now()
+          where b.id = $1::int and b.account_id = $2::uuid and b.version = $3 and b.deleted_at is null
+          returning b.*
+       ) insert into deleted_bill_exports (account_id, bill_id, row_data)
+         select account_id, id, to_jsonb(original) from original
+         returning bill_id::text as id`,
       [billId, account.id, version],
     );
-    if (deleted.length === 0) {
+    if (trashed.length === 0) {
       const exists = await tx.unsafe<{ n: number }[]>(
-        `select count(*)::int as n from tbill_purchases where id = $1::int and account_id = $2::uuid`,
+        `select count(*)::int as n from tbill_purchases
+          where id = $1::int and account_id = $2::uuid and deleted_at is null`,
         [billId, account.id],
       );
       if ((exists[0]?.n ?? 0) === 0) throw new ApiError(404, 'bill_not_found', 'الإذن غير موجود.');
       throw new ApiError(409, 'stale_version', 'تم تعديل هذا الإذن من مكان آخر، أعد التحميل ثم حاول.');
     }
-    return snapshotAfter(tx, account);
+    return snapshotAfter(tx, account, null, env);
   });
 
   return json({ snapshot: result });
 }
 
-export type { Session };
 
 /**
  * GET /v1/ledger/export: the whole ledger as a CSV file.
@@ -348,6 +546,14 @@ export async function getExport(request: Request, env: Env, ctx: RequestContext)
 
   const rows = await withAccount(ctx.db(), account.id, (tx) => loadBills(tx, account.id), { retry: true });
   const today = cairoToday();
+  const format = new URL(request.url).searchParams.get('format');
+  if (format === 'xlsx') {
+    return new Response(billsXlsx(rows), { headers: {
+      'content-type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'content-disposition': `attachment; filename="bills-${today}.xlsx"`,
+    }});
+  }
+  if (format !== null && format !== 'csv') throw new ApiError(400, 'invalid_export_format', 'صيغة التصدير غير متاحة.');
 
   return new Response(billsCsvBytes(rows), {
     status: 200,

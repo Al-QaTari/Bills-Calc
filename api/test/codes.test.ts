@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { CODE_TTL_HOURS, CODE_TTL_MAX_HOURS, assertCodeTtlHours } from '../src/codes';
-import { CODE_MAX_ATTEMPTS, claimCode, codeState, generateCode, hashCode, type CodeRow } from '../src/codes';
+import {
+  CODE_MAX_ATTEMPTS,
+  CODE_TTL_HOURS,
+  CODE_TTL_MAX_HOURS,
+  assertCodeTtlHours,
+  claimCode,
+  codeState,
+  generateCode,
+  hashCode,
+  type CodeRow,
+} from '../src/codes';
 
 const SECRET = 'test-secret-not-the-real-one-0123456789';
 const ACCOUNT = '11111111-1111-1111-1111-111111111111';
@@ -138,5 +147,27 @@ describe('how long a code lasts, when he chooses', () => {
     expect(() => assertCodeTtlHours('two days')).toThrowError(/عددًا صحيحًا/);
     expect(() => assertCodeTtlHours({ hours: 3 })).toThrowError(/عددًا صحيحًا/);
     expect(() => assertCodeTtlHours(Number.NaN)).toThrowError(/عددًا صحيحًا/);
+  });
+});
+
+describe('أ١٠: the code generator does not lean on the modulo bias', () => {
+  it('always draws inside the six-digit range', () => {
+    for (let i = 0; i < 500; i += 1) {
+      const code = generateCode();
+      expect(code).toMatch(/^[1-9]\d{5}$/);
+      expect(Number(code)).toBeGreaterThanOrEqual(100000);
+      expect(Number(code)).toBeLessThanOrEqual(999999);
+    }
+  });
+
+  it('spreads across the whole range, not the low end', () => {
+    const buckets = new Array<number>(9).fill(0);
+    for (let i = 0; i < 900; i += 1) {
+      const bucket = Math.floor((Number(generateCode()) - 100000) / 100000);
+      buckets[bucket] = (buckets[bucket] ?? 0) + 1;
+    }
+    // Every bucket gets something: with the old modulo bias the top one was
+    // systematically short.
+    expect(buckets.every((count) => count > 40)).toBe(true);
   });
 });

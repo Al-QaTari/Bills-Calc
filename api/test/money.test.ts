@@ -132,3 +132,10 @@ describe('dates', () => {
     expect(round2(-0.005)).toBe(-0.01);
   });
 });
+
+describe('ح٠٨: the nominal has a ceiling', () => {
+  it('refuses a nominal above ten million', () => {
+    expect(() => primaryYield({ faceValue: 10_000_001, yieldRate: 25, tenorDays: 91, taxRate: 20 })).toThrow();
+    expect(primaryYield({ faceValue: 10_000_000, yieldRate: 25, tenorDays: 91, taxRate: 20 }).purchasePrice).toBeGreaterThan(0);
+  });
+});

@@ -1,12 +1,14 @@
+import { logWorkerError } from '../logging';
 import { ApiError } from '../errors';
-import { json, readJson } from '../http';
+import { json, readJson, readJsonOptional } from '../http';
 import { withAccount } from '../db';
 import { snapshotAfter } from './snapshot';
 import { accountSummary, mayCreateAccount, postgresAccounts } from '../accounts';
 import type { Account, AccountStore } from '../accounts';
 import { verifyGoogleIdToken } from '../google';
-import { signSession, verifySession } from '../session';
-import { assertCodeShape, claimCode, type CodeRow } from '../codes';
+import { accountSubject, checkThrottle, clearThrottle, ipSubject, recordFailure } from '../throttle';
+import { sessionKeys, signSession, verifySession } from '../session';
+import { assertCodeShape, claimCode, requireCodeSecret, type CodeRow } from '../codes';
 import type { SessionClaims } from '../session';
 import type { Env } from '../env';
 import type { RequestContext } from '../request-context';
@@ -23,11 +25,16 @@ export async function requireSession(request: Request, env: Env, ctx: RequestCon
   if (!scheme || scheme.toLowerCase() !== 'bearer' || !token) {
     throw new ApiError(401, 'session_missing', 'سجّل الدخول أولًا.');
   }
-  const claims = await verifySession(token, env.SESSION_SECRET);
+  const claims = await verifySession(token, sessionKeys(env));
   const store = postgresAccounts(ctx.db());
   const account = await store.getById(claims.sub);
   if (!account) throw new ApiError(401, 'session_invalid', 'الجلسة غير صالحة.');
   if (account.sessionVersion !== claims.sv) {
+    throw new ApiError(401, 'session_revoked', 'تم إنهاء هذه الجلسة، سجّل الدخول من جديد.');
+  }
+  // The session row itself: a token whose session was revoked (sign-out on that
+  // device) must stop working at once, not at its expiry seven days later.
+  if (claims.sid && !(await store.isSessionLive(account.id, claims.sid))) {
     throw new ApiError(401, 'session_revoked', 'تم إنهاء هذه الجلسة، سجّل الدخول من جديد.');
   }
   return { claims, account, store };
@@ -79,29 +86,61 @@ export function provisioningError(env: Env, identity: { sub: string }): ApiError
 }
 
 export async function postGoogle(request: Request, env: Env, ctx: RequestContext): Promise<Response> {
-  const body = await readJson<{ idToken?: string }>(request);
-  if (!body.idToken) throw new ApiError(400, 'id_token_missing', 'رمز تسجيل الدخول مطلوب.');
+  const body = await readJson<{ idToken?: string; consentAccepted?: unknown }>(request);
+  // Type first: `!body.idToken` passes for an object, and the token split then
+  // threw a 500 instead of a 400.
+  if (typeof body.idToken !== 'string' || body.idToken.trim() === '') {
+    throw new ApiError(400, 'id_token_missing', 'رمز تسجيل الدخول مطلوب.');
+  }
 
   // Bind the store first: a deployment without a database should say so at once,
   // rather than after a round trip to Google.
   const store = postgresAccounts(ctx.db());
-  const identity = await verifyGoogleIdToken(body.idToken, { clientId: env.GOOGLE_CLIENT_ID });
+
+  // Before any crypto and before Google is called: is this caller allowed to
+  // try at all? The row lives in the database, so it follows the address across
+  // colos and isolates, and it grows with every failure.
+  const subject = ipSubject(request);
+  const state = await checkThrottle(ctx.db(), subject);
+  if (state.blocked) {
+    throw new ApiError(
+      429,
+      'rate_limited',
+      'محاولات كثيرة من هذا الجهاز. حاول بعد قليل.',
+      { retryAfter: state.retryAfterSeconds },
+    );
+  }
+
+  let identity;
+  try {
+    identity = await verifyGoogleIdToken(body.idToken, { clientId: env.GOOGLE_CLIENT_ID });
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) {
+      await recordFailure(ctx.db(), subject);
+    }
+    throw error;
+  }
+  await clearThrottle(ctx.db(), subject);
 
   let account = await store.findByGoogleSub(identity.sub);
+  if (account?.state === 'blocked') {
+    throw new ApiError(403, 'account_blocked', 'هذا الحساب موقوف نهائيًا.');
+  }
+  if (!account?.consentAt && body.consentAccepted !== true) {
+    throw new ApiError(400, 'consent_required', 'وافق على إشعار الخصوصية قبل تسجيل الدخول.');
+  }
   if (!account) {
     const decision = mayCreateAccount(env, identity);
     if (!decision.allowed) throw provisioningError(env, identity);
     account = await store.createFromGoogle(identity, { isAdmin: decision.isAdmin });
-  }
-
-  if (account.state === 'blocked') {
-    throw new ApiError(403, 'account_blocked', 'هذا الحساب موقوف نهائيًا.');
+  } else if (!account.consentAt) {
+    account.consentAt = await store.recordConsent(account.id);
   }
 
   const sessionId = crypto.randomUUID();
   const { token, expiresAt } = await signSession(
     { sub: account.id, sid: sessionId, sv: account.sessionVersion },
-    env.SESSION_SECRET,
+    sessionKeys(env),
   );
   await store.recordSession(account.id, sessionId, request.headers.get('user-agent'));
 
@@ -118,13 +157,17 @@ export async function getMe(request: Request, env: Env, ctx: RequestContext): Pr
 
 export async function postLogout(request: Request, env: Env, ctx: RequestContext): Promise<Response> {
   const session = await requireSession(request, env, ctx);
-  let body: { allDevices?: boolean } = {};
-  if ((request.headers.get('content-length') ?? '0') !== '0') {
-    body = await readJson<{ allDevices?: boolean }>(request).catch(() => ({}));
-  }
+  // A Request that reached a Worker with a body carries no Content-Length, so
+  // the body is read through the shared reader; an empty body is no options.
+  const body = await readJsonOptional<{ allDevices?: boolean }>(request);
   if (body.allDevices === true) {
     const sessionVersion = await session.store.bumpSessionVersion(session.account.id);
     return json({ ok: true, sessionVersion });
+  }
+  // Signing out on one device ends that device's session. It used to return ok
+  // and touch nothing, so a copied token kept working for its full seven days.
+  if (session.claims.sid) {
+    await session.store.revokeSession(session.account.id, session.claims.sid);
   }
   return json({ ok: true });
 }
@@ -159,13 +202,33 @@ function toCodeRow(raw: RawCode): CodeRow {
  */
 export async function postClaimCode(request: Request, env: Env, ctx: RequestContext): Promise<Response> {
   const session = await requireSession(request, env, ctx);
-  if (session.account.state !== 'pendingApproval') {
+  // A pending account waiting for its first code, and an expired one renewing:
+  // both may claim a code. Only an account that is already active is refused.
+  if (session.account.state !== 'pendingApproval' && session.account.state !== 'expired') {
     throw new ApiError(400, 'already_active', 'هذا الحساب مفعّل بالفعل.');
   }
+  // أ٠٤: six attempts per ten minutes, keyed by the address and the account
+  // together, checked before the code table is touched.
+  const throttleSubject = accountSubject(request, session.account.id);
+  const throttle = await checkThrottle(ctx.db(), throttleSubject);
+  if (throttle.blocked) {
+    throw new ApiError(429, 'rate_limited', 'محاولات كثيرة على هذا الحساب. حاول بعد قليل.', {
+      retryAfter: throttle.retryAfterSeconds,
+    });
+  }
+
   const body = await readJson<{ code?: string }>(request);
   const submitted = assertCodeShape(body.code);
 
-  const result = await withAccount(ctx.db(), session.account.id, async (tx) => {
+  // The code row whose attempt failed, recorded so the counter can be written
+  // after the transaction rolls back. It used to be incremented inside the
+  // transaction that the refusal then rolled back, so a six-digit code could be
+  // guessed without limit.
+  let failedCodeId: string | null = null;
+
+  let result;
+  try {
+    result = await withAccount(ctx.db(), session.account.id, async (tx) => {
     const rows = await tx.unsafe<RawCode[]>(
       `select id::text as id, account_id::text as account_id, code_hash,
               issued_at::text as issued_at, expires_at::text as expires_at,
@@ -176,12 +239,10 @@ export async function postClaimCode(request: Request, env: Env, ctx: RequestCont
       [session.account.id],
     );
     const row = rows[0] ? toCodeRow(rows[0]) : null;
-    const claim = await claimCode(row, submitted, env.SESSION_SECRET);
+    const claim = await claimCode(row, submitted, requireCodeSecret(env));
 
     if (!claim.ok) {
-      if (row) {
-        await tx.unsafe(`update access_codes set attempts = attempts + 1 where id = $1::uuid`, [row.id]);
-      }
+      if (row) failedCodeId = row.id;
       const status = claim.code === 'too_many_attempts' ? 429 : 400;
       throw new ApiError(status, claim.code, claim.message);
     }
@@ -196,9 +257,24 @@ export async function postClaimCode(request: Request, env: Env, ctx: RequestCont
       session.account.id,
     ]);
     if (!fresh[0]) throw new ApiError(500, 'account_missing', 'تعذّر تفعيل الحساب.');
-    const account = { ...session.account, state: 'active' as const };
-    return { account, snapshot: await snapshotAfter(tx, account, session.claims.sid) };
-  });
+      const account = { ...session.account, state: 'active' as const };
+      return { account, snapshot: await snapshotAfter(tx, account, session.claims.sid, env) };
+    });
+  } catch (error) {
+    if (failedCodeId !== null) {
+      // Outside the rolled-back transaction, on its own connection: the attempt
+      // is recorded even though the request was refused.
+      try {
+        await ctx.db().unsafe(`update access_codes set attempts = attempts + 1 where id = $1::uuid`, [
+          failedCodeId,
+        ]);
+        await recordFailure(ctx.db(), throttleSubject);
+      } catch {
+        logWorkerError('code_counter_failed');
+      }
+    }
+    throw error;
+  }
 
   return json({ account: accountSummary(result.account), snapshot: result.snapshot });
 }

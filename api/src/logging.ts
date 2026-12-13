@@ -1,0 +1,22 @@
+/** Only fixed event codes and known SQL metadata belong in Worker logs. */
+export type WorkerEvent = 'database_rejected' | 'database_disconnected' | 'uncaught_error'
+  | 'code_counter_failed' | 'telegram_unreachable' | 'telegram_rejected'
+  | 'trash_purged' | 'trash_purge_failed';
+
+export function databaseErrorLog(error: unknown): Record<string, string> {
+  const source = (error ?? {}) as { code?: unknown; constraint?: unknown; column?: unknown };
+  const out: Record<string, string> = {
+    code: typeof source.code === 'string' && /^[A-Z0-9_]{4,48}$/.test(source.code) ? source.code : 'unknown',
+  };
+  if (typeof source.constraint === 'string' && /^[a-z][a-z_]{0,62}$/.test(source.constraint)) {
+    out.constraint = source.constraint;
+  }
+  if (typeof source.column === 'string' && /^[a-z][a-z_]{0,62}$/.test(source.column)) {
+    out.column = source.column;
+  }
+  return out;
+}
+
+export function logWorkerError(event: WorkerEvent, databaseError?: unknown): void {
+  console.error(event, databaseError === undefined ? {} : databaseErrorLog(databaseError));
+}

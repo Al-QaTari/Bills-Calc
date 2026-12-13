@@ -11,6 +11,8 @@ import { ApiError } from './errors';
  */
 
 export const DAYS_IN_YEAR = 365;
+/** ح٠٨: the largest nominal the app accepts, from constants.py (MAX = 10,000,000). */
+export const FACE_VALUE_MAX = 10_000_000;
 export const DEFAULT_TAX_RATE = 20;
 
 export const PURCHASE_FEE_RATE = 0.000025; // 2.5 per 100,000
@@ -59,8 +61,13 @@ export interface SecondaryResult {
  * a debit and a credit round differently.
  */
 export function round2(value: number): number {
+  if (!Number.isFinite(value)) return value;
   const sign = value < 0 ? -1 : 1;
-  return (sign * Math.round(Math.abs(value) * 100 + Number.EPSILON)) / 100;
+  // ح٠٤: multiply in decimal, not in binary. `1.005 * 100` is 100.49999999999
+  // in float64, so the old `Math.round(x * 100 + EPSILON)` rounded a piaster
+  // down; shifting the exponent in the string keeps the decimal digits intact.
+  const shifted = Math.round(Number(`${Math.abs(value)}e2`));
+  return (sign * Number(`${shifted}e-2`)) as number;
 }
 
 function assertNumber(
@@ -84,7 +91,12 @@ function assertNumber(
 
 export function validatePrimaryInput(input: PrimaryInput): PrimaryInput {
   return {
-    faceValue: assertNumber(input.faceValue, 'faceValue', { min: 0, exclusiveMin: true }),
+    // ح٠٨: a ceiling on the nominal, the same 10,000,000 the desktop app allows.
+    faceValue: assertNumber(input.faceValue, 'faceValue', {
+      min: 0,
+      exclusiveMin: true,
+      max: FACE_VALUE_MAX,
+    }),
     yieldRate: assertNumber(input.yieldRate, 'yieldRate', { min: 0, exclusiveMin: true }),
     tenorDays: assertNumber(input.tenorDays, 'tenorDays', { min: 0, exclusiveMin: true }),
     taxRate: assertNumber(input.taxRate, 'taxRate', { min: 0, max: 100 }),
@@ -115,7 +127,11 @@ export function primaryYield(raw: PrimaryInput): PrimaryResult {
 }
 
 export function secondarySale(raw: SecondaryInput): SecondaryResult {
-  const faceValue = assertNumber(raw.faceValue, 'faceValue', { min: 0, exclusiveMin: true });
+  const faceValue = assertNumber(raw.faceValue, 'faceValue', {
+    min: 0,
+    exclusiveMin: true,
+    max: FACE_VALUE_MAX,
+  });
   const originalYield = assertNumber(raw.originalYield, 'originalYield', { min: 0, exclusiveMin: true });
   const originalTenorDays = assertNumber(raw.originalTenorDays, 'originalTenorDays', { min: 0, exclusiveMin: true });
   const holdingDays = assertNumber(raw.holdingDays, 'holdingDays', { min: 0, exclusiveMin: true });
@@ -156,6 +172,39 @@ export function redemptionFee(faceValue: number): number {
 
 export function custodyFee(faceValue: number, days: number): number {
   return round2((faceValue * CUSTODY_ANNUAL_RATE * days) / DAYS_IN_YEAR);
+}
+
+export interface FeeSet {
+  purchase: number;
+  redemption: number;
+  custody: number;
+}
+
+/** The three estimated fees, from ledger.py's three formulas. */
+export function feesFor(faceValue: number, tenorDays: number): FeeSet {
+  return {
+    purchase: purchaseFee(faceValue),
+    redemption: redemptionFee(faceValue),
+    custody: custodyFee(faceValue, tenorDays),
+  };
+}
+
+export function feesTotal(fees: FeeSet): number {
+  return round2(fees.purchase + fees.redemption + fees.custody);
+}
+
+/**
+ * Expected net profit after fees, from ledger.py's expected_net(). The
+ * calculator's preview and the wallet's per-bill figure both call this: one
+ * function, so the two screens cannot disagree by a piaster.
+ */
+export function netAfterFees(grossReturn: number, taxAmount: number, fees: FeeSet): number {
+  return round2(grossReturn - taxAmount - feesTotal(fees));
+}
+
+/** What lands at maturity: face value minus tax and the fees charged then. */
+export function netAtMaturity(faceValue: number, taxAmount: number, fees: FeeSet): number {
+  return round2(faceValue - taxAmount - fees.redemption - fees.custody);
 }
 
 /** Maturity = issue date + tenor days, on the Cairo calendar. */

@@ -49,4 +49,15 @@ describe('session token', () => {
     const token = `${header}.${body}.${b64urlEncode(new Uint8Array(sig))}`;
     await expect(verifySession(token, SECRET, 2)).rejects.toMatchObject({ code: 'session_invalid' });
   });
+  it('selects current and previous HS256 keys by kid and refuses a retired key', async () => {
+    const previous = { kid: 'v1', secret: SECRET };
+    const current = { kid: 'v2', secret: 'rotated-unit-test-secret-only-two' };
+    const claims = { sub: 'account', sid: 'session', sv: 1 };
+    const old = await signSession(claims, { current: previous }, 1000);
+    const fresh = await signSession(claims, { current, previous }, 1000);
+    await expect(verifySession(old.token, { current, previous }, 1001)).resolves.toMatchObject(claims);
+    await expect(verifySession(fresh.token, { current, previous }, 1001)).resolves.toMatchObject(claims);
+    await expect(verifySession(old.token, { current }, 1001)).rejects.toMatchObject({ code: 'session_invalid' });
+  });
+
 });

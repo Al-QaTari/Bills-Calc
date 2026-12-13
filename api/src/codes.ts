@@ -1,6 +1,6 @@
 import { ApiError } from './errors';
 import { utf8 } from './http';
-import { ISO_TIMESTAMP_SQL } from './format';
+import { ISO_TIMESTAMP_SQL, arabicCount } from './format';
 import type { Sql } from './db';
 
 /**
@@ -23,10 +23,25 @@ export const CODE_TTL_MAX_HOURS = 365 * 24;
 export const CODE_MAX_ATTEMPTS = 5;
 
 export function generateCode(): string {
+  // أ١٠: rejection sampling. `x % 900000` is biased towards the low end because
+  // 2^32 is not a multiple of 900000, so a code could be predicted slightly
+  // better than chance; a draw in the last, short range is thrown away instead.
+  const range = 900000;
+  const limit = Math.floor(0x100000000 / range) * range;
   const bytes = new Uint32Array(1);
-  crypto.getRandomValues(bytes);
-  const value = 100000 + (bytes[0]! % 900000);
-  return String(value);
+  for (;;) {
+    crypto.getRandomValues(bytes);
+    const draw = bytes[0]!;
+    if (draw < limit) return String(100000 + (draw % range));
+  }
+}
+
+export function requireCodeSecret(env: { SECRET_CODE?: string; SESSION_SECRET: string }): string {
+  const value = env.SECRET_CODE;
+  if (!value || value.length < 32 || value === env.SESSION_SECRET) {
+    throw new ApiError(503, 'code_secret_not_configured', 'مفتاح أكواد الدخول غير مضبوط على الخادم.');
+  }
+  return value;
 }
 
 export async function hashCode(code: string, accountId: string, secret: string): Promise<string> {
@@ -97,7 +112,7 @@ export async function claimCode(
       code: 'code_invalid',
       message: burn
         ? 'الكود غير صحيح. استُنفدت المحاولات، اطلب كودًا جديدًا.'
-        : `الكود غير صحيح. بقي ${CODE_MAX_ATTEMPTS - row.attempts - 1} محاولة.`,
+        : `الكود غير صحيح. بقي ${arabicCount(CODE_MAX_ATTEMPTS - row.attempts - 1)} محاولة.`,
       burn,
     };
   }

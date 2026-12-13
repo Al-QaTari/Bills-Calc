@@ -42,51 +42,56 @@ export const CSV_HEADERS = [
   'تاريخ الاستحقاق الفعلي',
   'ملاحظة',
   'رقم النسخة',
+  'أساس الربح',
 ] as const;
 
 /** Excel needs the quotes doubled and the cell wrapped. */
 function cell(value: string | number | null): string {
   if (value === null) return '';
   if (typeof value === 'number') return Number.isFinite(value) ? String(value) : '';
-  if (/[",\r\n]/.test(value)) return `"${value.replace(/"/g, '""')}"`;
-  return value;
+  // A note beginning with = + - @ is a formula to Excel and Sheets. The leading
+  // apostrophe makes it text; the sheet he opens must never execute a note.
+  const safe = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
+  if (/[",\r\n]/.test(safe)) return `"${safe.replace(/"/g, '""')}"`;
+  return safe;
 }
 
 function date(value: string | null): string {
   return value ? dmy(value.slice(0, 10)) : '';
 }
 
-function rowOf(row: BillRow): string {
+export function billSheetCells(row: BillRow): (string | number | null)[] {
   return [
-    cell(row.id),
-    cell(date(row.createdAt)),
-    cell(row.faceValue),
-    cell(row.yieldRate),
-    cell(row.tenorDays),
-    cell(date(row.issueDate)),
-    cell(date(row.maturityDate)),
-    cell(row.purchasePrice),
-    cell(expectedNet(row)),
-    cell(row.taxAmount),
-    cell(row.purchaseFee),
-    cell(row.redemptionFee),
-    cell(row.custodyFee),
-    cell(STATUS_LABEL[billStatus(row)]),
-    cell(date(row.soldOn)),
-    cell(row.salePrice),
-    cell(row.saleTax),
-    cell(row.saleNet),
-    cell(row.actualProceeds),
-    cell(date(row.actualCreditDate)),
-    cell(row.note),
-    cell(row.version),
-  ].join(',');
+    row.id,
+    date(row.createdAt),
+    row.faceValue,
+    row.yieldRate,
+    row.tenorDays,
+    date(row.issueDate),
+    date(row.maturityDate),
+    row.purchasePrice,
+    expectedNet(row),
+    row.taxAmount,
+    row.purchaseFee,
+    row.redemptionFee,
+    row.custodyFee,
+    STATUS_LABEL[billStatus(row)],
+    date(row.soldOn),
+    row.salePrice,
+    row.saleTax,
+    row.saleNet,
+    row.actualProceeds,
+    date(row.actualCreditDate),
+    row.note,
+    row.version,
+    billStatus(row) === 'sold' ? 'بيع' : 'استحقاق',
+  ];
 }
 
 /** Header, then one line per bill. CRLF, because that is what spreadsheets expect. */
 export function billsCsv(rows: BillRow[]): string {
   const lines = [CSV_HEADERS.map((header) => cell(header)).join(',')];
-  for (const row of rows) lines.push(rowOf(row));
+  for (const row of rows) lines.push(billSheetCells(row).map(cell).join(','));
   return lines.join('\r\n');
 }
 

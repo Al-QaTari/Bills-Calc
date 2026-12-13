@@ -1,7 +1,21 @@
+import { writeFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import accountsSql from '../sql/001_accounts.sql?raw';
+import consentSql from '../sql/008_consent.sql?raw';
 import sessionsSql from '../sql/003_sessions_devices.sql?raw';
-import { assemble } from '../src/handlers/snapshot';
+import marketDatesSql from '../sql/009_market_dates.sql?raw';
+import trashSql from '../sql/014_bill_trash.sql?raw';
+import lastRunSql from '../sql/015_last_run.sql?raw';
+import feeSettingsSql from '../sql/013_fee_settings.sql?raw';
+import deletedBillsSql from '../sql/011_deleted_bill_exports.sql?raw';
+import billSequenceSql from '../sql/010_bill_sequence.sql?raw';
+import billIdsSql from '../sql/005_bill_ids.sql?raw';
+import { assemble, etagFor, getSnapshot, loadMarketRows } from '../src/handlers/snapshot';
+import { postBill, postSecondaryPreview } from '../src/handlers/ledger';
+import { postLogout } from '../src/handlers/auth';
+import { signSession } from '../src/session';
+import type { Env } from '../src/env';
+import type { RequestContext } from '../src/request-context';
 import { postgresAccounts } from '../src/accounts';
 import { insertCode } from '../src/codes';
 import { insertBill, type NewBill } from '../src/bills';
@@ -38,6 +52,7 @@ async function migrated(): Promise<PGliteLike> {
   if (!PGlite) throw new Error('pglite is not installed');
   const db = new PGlite();
   await db.exec(accountsSql);
+    await db.exec(consentSql);
   await db.exec(sessionsSql);
   await db.exec(`
     create table cbe_t_bills (tenor int, session_date text, "yield" numeric);
@@ -85,21 +100,39 @@ async function migrated(): Promise<PGliteLike> {
         from tbill_purchases group by 1
     $$;
   `);
+  // 005: the id allocator the insert now uses.
+  await db.exec(billIdsSql);
+  await db.exec(marketDatesSql);
+  await db.exec(billSequenceSql);
+  await db.exec(deletedBillsSql);
+  await db.exec(feeSettingsSql);
+  await db.exec(trashSql);
+  await db.exec(lastRunSql);
   return db;
 }
 
 /** The smallest postgres.js stand-in: tagged templates and .unsafe, both parameterised. */
-function shim(db: PGliteLike) {
+type Queryable = { query<T>(sql: string, params?: unknown[]): Promise<{ rows: T[] }> };
+
+function makeShim(q: Queryable): Sql {
   const build = (strings: TemplateStringsArray, values: unknown[]) => {
     let text = strings[0] ?? '';
     values.forEach((value, index) => {
       text += `$${index + 1}${strings[index + 1] ?? ''}`;
     });
-    return db.query(text, values).then((result) => result.rows as unknown[]);
+    return q.query(text, values).then((result) => result.rows as unknown[]);
   };
   const tag = ((strings: TemplateStringsArray, ...values: unknown[]) => build(strings, values)) as unknown as Sql;
   (tag as unknown as { unsafe: unknown }).unsafe = (text: string, values: unknown[] = []) =>
-    db.query(text, values).then((result) => result.rows as unknown[]);
+    q.query(text, values).then((result) => result.rows as unknown[]);
+  return tag;
+}
+
+function shim(db: PGliteLike) {
+  const tag = makeShim(db);
+  // The account-scoped writes run inside a transaction; PGlite's own serves it.
+  (tag as unknown as Record<string, unknown>).begin = (fn: (tx: Sql) => Promise<unknown>) =>
+    db.transaction((tx: unknown) => fn(makeShim(tx as Queryable)));
   return tag;
 }
 
@@ -114,6 +147,7 @@ async function insertOne(db: PGliteLike, bill: NewBill): Promise<string> {
 }
 
 const ADMIN = '11111111-1111-1111-1111-111111111111';
+const SECRET = 'test-secret-not-the-real-one-0123456789';
 const CLIENT = '33333333-3333-3333-3333-333333333333';
 const UA = 'Flutter/3.24 (dart:io)';
 
@@ -121,9 +155,11 @@ async function seeded() {
   const db = await migrated();
   await db.query(
     `insert into accounts (id, google_sub, email, name, state, is_admin, paid_until)
-     values ($1::uuid, 'sub-admin', 'a@example.com', 'محمد', 'active', true, current_date + 21),
-            ($2::uuid, 'sub-client', 'c@example.com', 'عميل', 'pendingApproval', false, current_date + 4)`,
-    [ADMIN, CLIENT],
+     values ($1::uuid, 'sub-admin', 'a@example.com', 'محمد', 'active', true, $3::date),
+            ($2::uuid, 'sub-client', 'c@example.com', 'عميل', 'pendingApproval', false, $4::date)`,
+    // Cairo days, not the database's current_date: at 00:30 Cairo the UTC date
+    // is still yesterday, and the count-down then reads one day short.
+    [ADMIN, CLIENT, cairoDayPlus(21), cairoDayPlus(4)],
   );
   // Eight sign-ins from one device, which is the defect: eight rows, one phone.
   for (let index = 0; index < 8; index += 1) {
@@ -191,6 +227,46 @@ function account(overrides: Partial<Account> = {}): Account {
 }
 
 live('the snapshot, against a real Postgres', () => {
+  it('selects dated fees and records the exact rates used for a new bill', async () => {
+    const db = await seeded();
+    try {
+      const { readFeeSettings, calculateFeeSettings } = await import('../src/fee-settings');
+      await db.exec(`insert into bill_fee_settings values ('2026-12-10', .00005, .002, .0001, 100, 100)`);
+      const original = await readFeeSettings(shim(db), '2026-12-09');
+      const changed = await readFeeSettings(shim(db), '2026-12-10');
+      expect(calculateFeeSettings(500000, 91, original).purchase).toBe(12.5);
+      expect(calculateFeeSettings(500000, 91, changed).purchase).toBe(25);
+      const saved = await insertOne(db, { ...newBill(500000), feeSettings: changed });
+      const row = await db.query<{ effective: string }>(`select applied_fee_settings->>'effectiveOn' as effective from tbill_purchases where id = $1`, [saved]);
+      expect(row.rows[0]?.effective).toBe('2026-12-10');
+    } finally { await db.close(); }
+  });
+  it('does not reuse a bill number after a deletion or migration re-run', async () => {
+    const db = await migrated();
+    try {
+      const next = async () => Number((await db.query<{ id: number }>('select next_bill_id() as id')).rows[0]?.id);
+      const first = await next();
+      await db.exec('delete from tbill_purchases');
+      await db.exec(billSequenceSql);
+      expect(await next()).toBeGreaterThan(first);
+    } finally { await db.close(); }
+  });
+  it('bounds series to 13 per tenor, orders both date formats, and preserves the full historical count', async () => {
+    const db = await migrated();
+    try {
+      await db.exec(`insert into cbe_t_bills
+        select t, to_char(date '2026-10-01' + n, case when n % 2 = 0 then 'DD/MM/YYYY' else 'YYYY-MM-DD' end), 24
+        from generate_series(1, 20) n cross join unnest(array[91,182,273,364]) t`);
+      const market = await loadMarketRows(shim(db));
+      expect(market.total).toBe(80);
+      expect(market.history).toHaveLength(80);
+      expect(market.recent).toHaveLength(52);
+      expect(market.recent.filter((row) => row.tenor === 91).map((row) => row.sessionDate)).toEqual([
+        '21/10/2026', '2026-10-20', '19/10/2026', '2026-10-18', '17/10/2026', '2026-10-16',
+        '15/10/2026', '2026-10-14', '13/10/2026', '2026-10-12', '11/10/2026', '2026-10-10', '09/10/2026',
+      ]);
+    } finally { await db.close(); }
+  });
   it('reports one device for eight sign-ins from one phone, and no dead rows', async () => {
     const db = await seeded();
     const sql = shim(db);
@@ -317,7 +393,8 @@ live('the snapshot, against a real Postgres', () => {
     });
     expect(typeof before.wallet.bills[0]!.expectedNet).toBe('number');
     // Additive: the movements are still there.
-    expect(before.wallet.entries.length).toBeGreaterThan(0);
+    // ف٠١: the snapshot carries no movements; the log is its own page.
+    expect(before.wallet.entries).toEqual([]);
 
     // The sale edit, exactly as PATCH writes it: values plus a version bump.
     await db.query(
@@ -345,6 +422,91 @@ live('the snapshot, against a real Postgres', () => {
     const settled = (await assemble(sql, account())) as { wallet: { bills: Record<string, unknown>[] } };
     const credited = settled.wallet.bills.find((row) => row.faceValue === 250000)!;
     expect(credited).toMatchObject({ status: 'settled', version: 4, isHeld: false });
+    await db.close();
+  });
+
+  it('smoke: a session reads the snapshot, adds a bill, signs out, and the token dies', async () => {
+    // تس٠٣ (القرار خ٦): the whole sequence on one database, in the order the app
+    // does it. The Google step cannot be driven here, so the session is minted
+    // the way the Worker mints it after Google answers.
+    const db = await seeded();
+    const sql = shim(db);
+    const ctx = { db: () => sql } as unknown as RequestContext;
+    const env = { SESSION_SECRET: SECRET, ALLOWED_ORIGINS: 'https://al-qatari.github.io' } as unknown as Env;
+    // A real session row, so the sign-out has something to revoke.
+    const session = await db.query<{ id: string }>(
+      `select id::text as id from sessions where account_id = $1::uuid order by created_at desc limit 1`,
+      [ADMIN],
+    );
+    const sid = session.rows[0]!.id;
+    const { token } = await signSession({ sub: ADMIN, sid, sv: 1 }, SECRET);
+    const auth = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
+
+    const preview = await postSecondaryPreview(new Request('https://api.example.invalid/v1/ledger/secondary-preview', {
+      method: 'POST', headers: auth,
+      body: JSON.stringify({ faceValue: 100000, originalYield: 25, originalTenorDays: 364, holdingDays: 90, secondaryYield: 23, taxRate: 20 }),
+    }), env, ctx);
+    expect(preview.status).toBe(200);
+    expect(await preview.json()).toMatchObject({ remainingDays: 274, saleNet: expect.any(Number) });
+
+    const { getDevices, deleteDevice } = await import('../src/handlers/devices');
+    const deviceResponse = await getDevices(new Request('https://api.example.invalid/v1/account/devices', { headers: auth }), env, ctx);
+    const devices = (await deviceResponse.json() as { devices: { id: string; current: boolean }[] }).devices;
+    expect(devices.some((device) => device.id === sid && device.current)).toBe(true);
+    const other = devices.find((device) => !device.current);
+    if (other) {
+      expect((await deleteDevice(new Request('https://api.example.invalid/v1/account/devices', { headers: auth }), env, ctx, other.id)).status).toBe(200);
+    }
+
+    // 1. the snapshot
+    const first = await getSnapshot(new Request('https://api.example.com/v1/snapshot', { headers: auth }), env, ctx);
+    expect(first.status).toBe(200);
+    const firstBody = (await first.json()) as { wallet: { billsCount: number } };
+    if (process.env.BILLS_CONTRACT_OUT) writeFileSync(process.env.BILLS_CONTRACT_OUT, JSON.stringify(firstBody));
+    expect(firstBody.wallet.billsCount).toBe(1);
+
+    // 2. add a bill
+    const created = await postBill(
+      new Request('https://api.example.com/v1/ledger/bills', {
+        method: 'POST',
+        headers: auth,
+        body: JSON.stringify({ faceValue: 300000, yieldRate: 25.13, tenorDays: 91, taxRate: 20, issueDate: cairoDayPlus(0) }),
+      }),
+      env,
+      ctx,
+    );
+    expect(created.status).toBe(201);
+
+    // 3. the snapshot shows it
+    const second = await getSnapshot(new Request('https://api.example.com/v1/snapshot', { headers: auth }), env, ctx);
+    const secondBody = (await second.json()) as { wallet: { billsCount: number } };
+    expect(secondBody.wallet.billsCount).toBe(2);
+
+    // 4. sign out
+    const out = await postLogout(new Request('https://api.example.com/v1/auth/logout', { method: 'POST', headers: auth }), env, ctx);
+    expect(out.status).toBe(200);
+
+    // 5. the same token is refused
+    await expect(
+      getSnapshot(new Request('https://api.example.com/v1/snapshot', { headers: auth }), env, ctx),
+    ).rejects.toMatchObject({ status: 401, code: 'session_revoked' });
+    await db.close();
+  });
+
+  it('gives the same freshness and the same validator twice when nothing changed', async () => {
+    // ف٠٢: dataUpdatedAt used to be `new Date()`, so two reads of an unchanged
+    // account produced two different bodies and the ETag never matched.
+    const db = await seeded();
+    const sql = shim(db);
+    const first = (await assemble(sql, account())) as { dataUpdatedAt: string };
+    const second = (await assemble(sql, account())) as { dataUpdatedAt: string };
+    expect(second.dataUpdatedAt).toBe(first.dataUpdatedAt);
+    expect(await etagFor(ADMIN, second)).toBe(await etagFor(ADMIN, first));
+    // And a real change moves it. The timestamps are second-precision, so the
+    // change is nudged an hour forward rather than written in the same second.
+    await db.query(`update tbill_purchases set updated_at = now() + interval '1 hour'`);
+    const third = (await assemble(sql, account())) as { dataUpdatedAt: string };
+    expect(third.dataUpdatedAt).not.toBe(first.dataUpdatedAt);
     await db.close();
   });
 
@@ -402,7 +564,7 @@ live('the snapshot, against a real Postgres', () => {
            (id, account_id, created_on, face_value, yield_rate, tenor_days, tax_rate,
             purchase_price, gross_return, tax_amount, issue_date, maturity_date,
             fees_confirmed, version, updated_at)
-         values (1, $1::uuid, current_date, 1000, 1, 91, 20, 900, 10, 2, current_date, current_date + 91, false, 1, now())`,
+         values ((select min(id) from tbill_purchases), $1::uuid, current_date, 1000, 1, 91, 20, 900, 10, 2, current_date, current_date + 91, false, 1, now())`,
         [ADMIN],
       );
     } catch (error) {
@@ -414,5 +576,59 @@ live('the snapshot, against a real Postgres', () => {
     expect(mapped!.status).toBe(409);
     expect(mapped!.code).toBe('db_conflict');
     await db.close();
+  });
+});
+
+live('the 30-day trash', () => {
+  it('hides a deleted bill, restores it, and purges only what is past 30 days', async () => {
+    const db = await seeded();
+    try {
+      const sql = shim(db);
+      const ctx = { db: () => sql } as unknown as RequestContext;
+      const session = await db.query<{ id: string }>(`select id::text as id from sessions where account_id = $1::uuid limit 1`, [ADMIN]);
+      const { token } = await signSession({ sub: ADMIN, sid: session.rows[0]!.id, sv: 1 }, SECRET);
+      const env2 = { SESSION_SECRET: SECRET, ALLOWED_ORIGINS: 'https://example.invalid' } as unknown as Env;
+      const auth = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
+      const { getTrash, postRestoreBill, purgeExpiredTrash, deleteBill } = await import('../src/handlers/ledger');
+      const billId = await insertOne(db, newBill(100000));
+      const removed = await deleteBill(new Request(`https://api.example.invalid/v1/ledger/bills/${billId}?version=1`, { method: 'DELETE', headers: auth }), env2, billId, ctx);
+      expect(removed.status).toBe(200);
+      const trash = await (await getTrash(new Request('https://api.example.invalid/v1/ledger/trash', { headers: auth }), env2, ctx)).json() as { bills: { id: string; daysLeft: number }[] };
+      expect(trash.bills.map(b => b.id)).toEqual([billId]);
+      expect(trash.bills[0]!.daysLeft).toBe(30);
+      const live = await db.query(`select id from tbill_purchases where id = $1 and deleted_at is null`, [Number(billId)]);
+      expect(live.rows).toHaveLength(0);
+      expect((await postRestoreBill(new Request(`https://api.example.invalid/v1/ledger/trash/${billId}/restore`, { method: 'POST', headers: auth }), env2, billId, ctx)).status).toBe(200);
+      expect((await db.query(`select id from tbill_purchases where id = $1 and deleted_at is null`, [Number(billId)])).rows).toHaveLength(1);
+      await db.query(`update tbill_purchases set deleted_at = now() - interval '31 days' where id = $1`, [Number(billId)]);
+      expect(await purgeExpiredTrash(sql)).toBeGreaterThanOrEqual(1);
+      expect((await db.query(`select id from tbill_purchases where id = $1`, [Number(billId)])).rows).toHaveLength(0);
+    } finally { await db.close(); }
+  });
+});
+
+live('the last calculation survives on the server (ب٦)', () => {
+  it('is empty before any run, then holds the latest run in the snapshot', async () => {
+    const db = await seeded();
+    try {
+      const { postSecondaryPreview } = await import('../src/handlers/ledger');
+      const SESSION = '99999999-9999-9999-9999-999999999999';
+      const env = { SESSION_SECRET: SECRET, SECRET_CODE: 'separate-code-key-for-testing-only-012345', MULTI_ACCOUNT_ENABLED: '1' } as unknown as Env;
+      await db.query(`insert into sessions (id, account_id, user_agent) values ($1::uuid, $2::uuid, 'Flutter/3.24')`, [SESSION, ADMIN]);
+      const ctx = { db: () => shim(db) } as unknown as RequestContext;
+      const { token } = await signSession({ sub: ADMIN, sid: SESSION, sv: 1 }, SECRET);
+      const before = (await (await getSnapshot(new Request('https://api.example.invalid/v1/snapshot', { headers: { authorization: `Bearer ${token}` } }), env, ctx)).json()) as { lastRun: unknown };
+      expect(before.lastRun).toBeNull();
+      const request = new Request('https://api.example.invalid/v1/ledger/secondary-preview', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ faceValue: 100000, originalYield: 25, originalTenorDays: 364, holdingDays: 90, secondaryYield: 23, taxRate: 20 }),
+      });
+      expect((await postSecondaryPreview(request, env, ctx)).status).toBe(200);
+      const after = (await (await getSnapshot(new Request('https://api.example.invalid/v1/snapshot', { headers: { authorization: `Bearer ${token}` } }), env, ctx)).json()) as { lastRun: { kind: string; inputs: { holdingDays: number }; ranAtText: string } };
+      expect(after.lastRun.kind).toBe('secondary');
+      expect(after.lastRun.inputs.holdingDays).toBe(90);
+      expect(after.lastRun.ranAtText).toMatch(/\d{2}\/\d{2}\/\d{4}/);
+    } finally { await db.close(); }
   });
 });

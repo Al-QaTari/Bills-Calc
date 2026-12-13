@@ -152,7 +152,7 @@ gets 403 and no row is created. It flips to `"1"` only when the Python side filt
 
 ## Deploy checklist (this path: two repo secrets, then push)
 
-0. Run `sql/003_sessions_devices.sql` in the Neon SQL editor **before** the deploy that follows.
+0. Apply the pending SQL migrations in numeric order in the Neon SQL editor **before** deploying the Worker. `sql/008_consent.sql` must be in place before the consent-aware Worker serves requests; deploy that Worker before allowing sign-in from the updated app.
    Then `GET /v1/admin/db` must show `"sessionsRevokedAt": true`.
 
 1. He creates a Cloudflare account at dash.cloudflare.com: email and password, no card, then
@@ -205,3 +205,35 @@ api/test/               169 tests: session, sessions, accounts, bills, scrape, c
                         skipped unless `npm i --no-save @electric-sql/pglite`.
 api/sql/                migrations
 ```
+
+### Retention
+
+Two periods only, and nothing else is claimed:
+
+- Worker application logs: seven days. That is what
+  [Cloudflare Workers Logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/)
+  keeps. Logs go through `src/logging.ts` and exclude account identifiers,
+  addresses, row values, request bodies, and upstream errors. Automatic
+  invocation logs are disabled. Do not enable a log destination that keeps them
+  longer without recording the new period here.
+- Deleted bills: thirty days in the trash, then the daily Cron (`15 2 * * *`)
+  removes them for good (`purgeExpiredTrash`).
+
+Neon point-in-time history is set by the Neon plan, not by this code. The Free
+plan keeps 6 hours of instant-restore history
+([Neon free plan limits](https://neon.com/faqs/free-plan-limits-and-quotas)).
+To read the real value for this project: Neon console, project, Settings,
+Instant restore (history window), or `neonctl projects get <id>` and read
+`history_retention_seconds`. It was not read here: there is no Neon access in
+the build environment.
+
+### Session key rotation and access codes
+
+Set `SECRET_CODE` as a Worker secret (at least 32 randomly generated characters,
+different from `SESSION_SECRET`) before deployment. Existing codes were hashed
+with the session key and must be reissued after the cutover; there is no fallback
+that would keep using the session key for codes. For session key rotation, set
+`SESSION_KID` with the new key, and set `PREVIOUS_SESSION_KID` and
+`PREVIOUS_SESSION_SECRET` to the old key's ID and secret. The default old ID is
+`v1`, including tokens issued with no key ID. Remove the two previous-key values
+once the last old session's seven-day lifetime has elapsed.

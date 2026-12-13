@@ -18,6 +18,14 @@ export function groupThousands(value: number): string {
   return sign + out;
 }
 
+/**
+ * A count inside an Arabic sentence ("بقي ٣ محاولات") uses Arabic-Indic digits.
+ * Amounts (groupThousands) and dates (dmy) stay Latin, which is what the app shows.
+ */
+export function arabicCount(value: number): string {
+  return String(Math.trunc(value)).replace(/[0-9]/g, (digit) => String.fromCharCode(0x0660 + Number(digit)));
+}
+
 /** "2026-12-11" -> "11/12/2026", the format the app shows everywhere. */
 export function dmy(iso: string): string {
   const [year, month, day] = iso.split('-');
