@@ -1,0 +1,98 @@
+name: API smoke
+
+# Two jobs. "local" runs the Worker under wrangler dev with a dummy database
+# string (the checks never reach the database) and needs no secrets, so it runs
+# on every change under api/. "staging" deploys a separate Worker named
+# bills-calc-api-staging and runs the same checks against it; it runs only when
+# started by hand, and only if the three values below exist.
+#
+# Repository secrets for "staging" (Settings, Secrets and variables, Actions):
+#   CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID  the same two deploy-api.yml uses
+#   STAGING_HYPERDRIVE_ID   id of a Hyperdrive config that points at a TEST
+#                           database, never the production one
+# Repository variable:
+#   STAGING_SESSION_SECRET is NOT needed: the smoke test signs nobody in.
+on:
+  pull_request:
+    paths: ['api/**', '.github/workflows/api-smoke.yml']
+  workflow_dispatch:
+    inputs:
+      staging:
+        description: 'Also deploy and test the staging Worker'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  local:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: api
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: api/package-lock.json
+      - run: npm ci
+      - name: Start the Worker locally
+        env:
+          CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_DB: postgres://smoke:smoke@127.0.0.1:5432/smoke
+        run: |
+          npx wrangler dev --port 8799 --local > /tmp/wrangler-dev.log 2>&1 &
+          for i in $(seq 1 40); do
+            curl -fs http://127.0.0.1:8799/v1/health >/dev/null && exit 0
+            sleep 1
+          done
+          cat /tmp/wrangler-dev.log
+          exit 1
+      - run: node scripts/smoke.mjs http://127.0.0.1:8799
+
+  staging:
+    if: github.event_name == 'workflow_dispatch' && inputs.staging
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: api
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      STAGING_HYPERDRIVE_ID: ${{ secrets.STAGING_HYPERDRIVE_ID }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: api/package-lock.json
+      - run: npm ci
+      - name: Require the staging values
+        run: |
+          for name in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID STAGING_HYPERDRIVE_ID; do
+            [ -n "${!name}" ] || { echo "missing $name"; exit 1; }
+          done
+      - name: Write the staging config (no Cron, test database only)
+        run: |
+          node -e '
+            const fs = require("fs");
+            const text = fs.readFileSync("wrangler.jsonc", "utf8").replace(/^\s*\/\/.*$/gm, "");
+            const cfg = JSON.parse(text);
+            cfg.name = "bills-calc-api-staging";
+            delete cfg.triggers;
+            cfg.hyperdrive = [{ binding: "DB", id: process.env.STAGING_HYPERDRIVE_ID }];
+            fs.writeFileSync("wrangler.staging.json", JSON.stringify(cfg, null, 2));
+          '
+      - name: Deploy staging
+        id: deploy
+        run: |
+          npx wrangler deploy --config wrangler.staging.json | tee /tmp/deploy.log
+          url=$(grep -oE 'https://[^ ]+\.workers\.dev' /tmp/deploy.log | head -1)
+          [ -n "$url" ] || { echo "no workers.dev URL in the deploy output"; exit 1; }
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+      - run: node scripts/smoke.mjs "${{ steps.deploy.outputs.url }}"

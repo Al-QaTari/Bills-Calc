@@ -74,6 +74,22 @@ def test_confirmed_key_without_value_is_ignored():
     assert ledger.confirmed_fields(r) == set()
 
 
+def test_confirmed_proceeds_with_null_saved_value_reports_changed():
+    # الصف القديم (من غير عمود confirmed_fields) بيتحسب فيه "proceeds" متأكد دايمًا،
+    # لكن عموده ممكن يكون NULL. الحالة دي كانت بتكسر شاشة تأكيد كشف الحساب:
+    # field_status -> float(None) -> TypeError.
+    r = _row(confirmed_fields=None, actual_proceeds=None)
+    assert "proceeds" in ledger.confirmed_fields(r)
+    assert r["actual_proceeds"] is None
+    assert ledger.field_status(r, "proceeds", 100000.0) == "changed"
+
+
+def test_confirmed_field_with_empty_current_value_reports_changed():
+    # نفس الحماية لما القيمة الحالية تبقى فاضية (حقل رقمي فاضي في الشاشة)
+    r = _row(actual_tax_debit=600.0, confirmed_fields="tax")
+    assert ledger.field_status(r, "tax", None) == "changed"
+
+
 def test_legacy_row_without_column_still_counts():
     r = _row(
         confirmed_fields=None,

@@ -1,0 +1,975 @@
+diff --git a/api/sql/017_telegram_link.sql b/api/sql/017_telegram_link.sql
+new file mode 100644
+index 0000000..b0eee6a
+--- /dev/null
++++ b/api/sql/017_telegram_link.sql
+@@ -0,0 +1,53 @@
++-- 017: linking a Telegram chat to an account, without a developer in the loop.
++--
++-- The app asks for a one-time code, opens t.me/<bot>?start=<code>, the person
++-- presses Start, and the bot's webhook records that chat on the account. Nobody
++-- copies a chat id by hand.
++--
++-- Safe to re-run. Apply after 004 (the accounts policy).
++
++create table if not exists telegram_link_codes (
++  code        text primary key,
++  account_id  uuid not null references accounts(id) on delete cascade,
++  created_at  timestamptz not null default now(),
++  used_at     timestamptz
++);
++
++create index if not exists telegram_link_codes_account_idx
++  on telegram_link_codes (account_id, created_at desc);
++
++-- One code per account is enough: issuing a new one retires the previous.
++alter table telegram_link_codes enable row level security;
++
++drop policy if exists telegram_link_codes_owner on telegram_link_codes;
++create policy telegram_link_codes_owner on telegram_link_codes
++  for all to bills_api
++  using (account_id = app_account_id() or app_is_admin())
++  with check (account_id = app_account_id() or app_is_admin());
++
++grant select, insert, update, delete on telegram_link_codes to bills_api;
++
++-- The webhook has no session, so it cannot set app.account_id before it knows
++-- whose code it is looking at. This is the smallest opening that answers that
++-- one question, the same shape as 016.
++create or replace function app_account_id_by_telegram_code(link_code text)
++returns uuid
++language sql
++stable
++security definer
++set search_path = public, pg_temp
++as $$
++  select account_id from telegram_link_codes
++   where code = link_code and used_at is null
++     and created_at > now() - interval '15 minutes'
++   limit 1
++$$;
++
++revoke all on function app_account_id_by_telegram_code(text) from public;
++
++do $$
++begin
++  if exists (select 1 from pg_roles where rolname = 'bills_api') then
++    grant execute on function app_account_id_by_telegram_code(text) to bills_api;
++  end if;
++end $$;
+diff --git a/api/src/env.ts b/api/src/env.ts
+index a0409e7..fa7b22e 100644
+--- a/api/src/env.ts
++++ b/api/src/env.ts
+@@ -24,6 +24,10 @@ export interface Env {
+    * /v1/admin/telegram/send then answers 503 instead of pretending to send.
+    */
+   TELEGRAM_BOT_TOKEN?: string;
++  /** The bot's @username, without the @: what the link button opens. */
++  TELEGRAM_BOT_USERNAME?: string;
++  /** Compared with the secret Telegram calls the webhook with. */
++  TELEGRAM_WEBHOOK_SECRET?: string;
+   /**
+    * The Upstash Redis REST endpoint and token, the same database the Python side
+    * uses. Both absent is a normal state: the API then caches nothing.
+diff --git a/api/src/handlers/admin.ts b/api/src/handlers/admin.ts
+index 039fcd1..b3908ce 100644
+--- a/api/src/handlers/admin.ts
++++ b/api/src/handlers/admin.ts
+@@ -273,7 +273,7 @@ export async function getDbDiagnostics(request: Request, env: Env, ctx: RequestC
+               current_setting('row_security') as row_security,
+               (select relrowsecurity from pg_class where relname = 'tbill_purchases') as rls_enabled,
+               (select relforcerowsecurity from pg_class where relname = 'tbill_purchases') as rls_forced,
+-              (select count(*)::int from tbill_purchases) as visible_bills,
++              (select count(*)::int from tbill_purchases where deleted_at is null) as visible_bills,
+               (select count(*)::int from accounts) as accounts,
+               -- Whether migration 003 has run: without this column the snapshot's
+               -- session query fails, so it is worth one field to check.
+diff --git a/api/src/handlers/auth.ts b/api/src/handlers/auth.ts
+index b7f101d..4deac32 100644
+--- a/api/src/handlers/auth.ts
++++ b/api/src/handlers/auth.ts
+@@ -162,7 +162,20 @@ export async function postLogout(request: Request, env: Env, ctx: RequestContext
+   const body = await readJsonOptional<{ allDevices?: boolean }>(request);
+   if (body.allDevices === true) {
+     const sessionVersion = await session.store.bumpSessionVersion(session.account.id);
+-    return json({ ok: true, sessionVersion });
++    // Bumping the version voids every token, including the one on this device.
++    // He asked to keep the session he is on, so the same call hands back a fresh
++    // one at the new version: every other device is out, this one stays in.
++    const sessionId = crypto.randomUUID();
++    const { token, expiresAt } = await signSession(
++      { sub: session.account.id, sid: sessionId, sv: sessionVersion },
++      sessionKeys(env),
++    );
++    await session.store.recordSession(
++      session.account.id,
++      sessionId,
++      request.headers.get('user-agent'),
++    );
++    return json({ ok: true, sessionVersion, sessionToken: token, expiresAt });
+   }
+   // Signing out on one device ends that device's session. It used to return ok
+   // and touch nothing, so a copied token kept working for its full seven days.
+diff --git a/api/src/handlers/feed.ts b/api/src/handlers/feed.ts
+new file mode 100644
+index 0000000..629ad80
+--- /dev/null
++++ b/api/src/handlers/feed.ts
+@@ -0,0 +1,122 @@
++import { json } from '../http';
++import { TENORS } from '../market';
++import type { RequestContext } from '../request-context';
++
++/**
++ * GET /v1/feed: the public market feed.
++ *
++ * The app used to read a JSON file committed to the repository, so the numbers
++ * on the sign-in screen came from whatever the last pipeline run wrote, while
++ * the screens after sign-in read the database. Two screens, two answers, and
++ * the same person looking at both.
++ *
++ * This route returns the shape the app already decodes
++ * (`lib/data/feed.dart`, schema 1) from the same `cbe_t_bills` rows the
++ * authenticated snapshot reads, so the landing page and the market screen show
++ * the same figures for the same tenors.
++ *
++ * What it may return: market data only, and nothing else. No account, no bill,
++ * no session, no count of either. The query touches one table, and the test
++ * beside this file fails if a user or bill field can reach the answer.
++ */
++interface RawRow {
++  tenor: number;
++  session_date: string;
++  yield: number;
++}
++
++const WEEKDAYS = [
++  'sunday',
++  'monday',
++  'tuesday',
++  'wednesday',
++  'thursday',
++  'friday',
++  'saturday',
++] as const;
++
++const CACHE_SECONDS = 300;
++
++/** The newest session per tenor, and the one before it, for the change. */
++function latestByTenor(rows: RawRow[]): Map<number, RawRow[]> {
++  const byTenor = new Map<number, RawRow[]>();
++  for (const row of rows) {
++    const list = byTenor.get(row.tenor) ?? [];
++    list.push(row);
++    byTenor.set(row.tenor, list);
++  }
++  return byTenor;
++}
++
++function weekdayOf(isoDate: string): string {
++  const date = new Date(`${isoDate}T00:00:00Z`);
++  return WEEKDAYS[date.getUTCDay()] ?? 'sunday';
++}
++
++function addDays(isoDate: string, days: number): string {
++  const date = new Date(`${isoDate}T00:00:00Z`);
++  date.setUTCDate(date.getUTCDate() + days);
++  return date.toISOString().slice(0, 10);
++}
++
++export async function getFeed(request: Request, ctx: RequestContext): Promise<Response> {
++  const rows = await ctx.db().unsafe<RawRow[]>(
++    `select tenor, session_date, "yield"::float8 as yield
++       from cbe_t_bills
++      where auction_date_key(session_date) is not null
++      order by auction_date_key(session_date) desc nulls last, tenor
++      limit 4000`,
++  );
++
++  const sessions: { date: string; yields: Record<string, number> }[] = [];
++  const seen = new Map<string, Record<string, number>>();
++  for (const row of rows) {
++    let bucket = seen.get(row.session_date);
++    if (!bucket) {
++      bucket = {};
++      seen.set(row.session_date, bucket);
++      sessions.push({ date: row.session_date, yields: bucket });
++    }
++    bucket[String(row.tenor)] = row.yield;
++  }
++
++  const byTenor = latestByTenor(rows);
++  const tenors = TENORS.map((days) => {
++    const series = byTenor.get(days) ?? [];
++    const latest = series[0];
++    if (!latest) return { days, auction_day: 'sunday', latest: null };
++    const previous = series[1];
++    return {
++      days,
++      auction_day: weekdayOf(latest.session_date),
++      latest: {
++        session: latest.session_date,
++        yield: latest.yield,
++        change_pp: previous ? Number((latest.yield - previous.yield).toFixed(3)) : 0,
++      },
++    };
++  });
++
++  const dataAsOf = sessions[0]?.date ?? addDays(new Date().toISOString().slice(0, 10), -1);
++  // The next auction falls on the weekday the sessions actually run on: read it
++  // from the data rather than assume a calendar.
++  const auctionWeekday = weekdayOf(dataAsOf);
++  let nextDate = addDays(dataAsOf, 1);
++  for (let step = 0; step < 7; step += 1) {
++    if (weekdayOf(nextDate) === auctionWeekday) break;
++    nextDate = addDays(nextDate, 1);
++  }
++
++  return json(
++    {
++      schema: 1,
++      generated_at: new Date().toISOString(),
++      basis_days: 365,
++      data_as_of: dataAsOf,
++      next_auction: { date: nextDate, day: auctionWeekday },
++      tenors,
++      sessions,
++    },
++    { headers: { 'cache-control': `public, max-age=${CACHE_SECONDS}` } },
++  );
++}
+diff --git a/api/src/handlers/investment.ts b/api/src/handlers/investment.ts
+new file mode 100644
+index 0000000..10765aa
+--- /dev/null
++++ b/api/src/handlers/investment.ts
+@@ -0,0 +1,111 @@
++import type { Env } from '../env';
++import { ApiError } from '../errors';
++import { json, readJson } from '../http';
++import { calculateFeeSettings, readFeeSettings } from '../fee-settings';
++import { TENORS, cairoToday } from '../market';
++import {
++  feesTotal,
++  maturityDate,
++  netAfterFees,
++  netAtMaturity,
++  primaryYield,
++  round2,
++} from '../money';
++import type { RequestContext } from '../request-context';
++import { requireActive, requireSession } from './auth';
++
++/**
++ * POST /v1/ledger/investment-preview: «لو استثمرت».
++ *
++ * One amount, the four tenors, the newest yield of each. The app shows the
++ * answer as the server states it: the arithmetic (the discount price, the tax,
++ * the three fees, what lands at maturity) is the same code the calculator and
++ * the wallet use, so the comparison card cannot disagree with them by a
++ * piaster. Nothing here is a second opinion.
++ */
++interface Body {
++  amount?: unknown;
++  taxRate?: unknown;
++}
++
++const AMOUNT_MAX = 100_000_000;
++
++export async function postInvestmentPreview(
++  request: Request,
++  env: Env,
++  ctx: RequestContext,
++): Promise<Response> {
++  const account = requireActive(await requireSession(request, env, ctx));
++  const body = (await readJson<Body>(request)) ?? {};
++  const amount = Number(body.amount);
++  if (!Number.isFinite(amount) || amount <= 0 || amount > AMOUNT_MAX) {
++    throw new ApiError(400, 'invalid_input', 'أدخل مبلغًا صحيحًا أكبر من صفر.');
++  }
++  const taxRate = body.taxRate === undefined || body.taxRate === null ? 20 : Number(body.taxRate);
++  if (!Number.isFinite(taxRate) || taxRate < 0 || taxRate > 100) {
++    throw new ApiError(400, 'invalid_input', 'نسبة الضريبة غير صالحة.');
++  }
++
++  const today = cairoToday();
++  const db = ctx.db();
++  const settings = await readFeeSettings(db, today);
++  const rows = await db.unsafe<{ tenor: number; session_date: string; yield: number }[]>(
++    `select distinct on (tenor) tenor, session_date, "yield"::float8 as yield
++     from cbe_t_bills
++     where tenor = any($1::int[]) and auction_date_key(session_date) is not null
++     order by tenor, auction_date_key(session_date) desc nulls last`,
++    [[...TENORS]],
++  );
++  const latest = new Map(rows.map((row) => [row.tenor, row]));
++
++  const tenors = TENORS.map((tenorDays) => {
++    const row = latest.get(tenorDays);
++    if (!row) {
++      return { tenorDays, yieldRate: null, available: false };
++    }
++    // The amount is what leaves his pocket, so the face value is the amount
++    // grown by the discount factor; primaryYield then works back to the same
++    // purchase price and gives the tax and the fees from it.
++    const denominator = 1 + ((row.yield / 100) * tenorDays) / 365;
++    const faceValue = round2(amount * denominator);
++    const result = primaryYield({
++      faceValue,
++      yieldRate: row.yield,
++      tenorDays,
++      taxRate,
++    });
++    const fees = calculateFeeSettings(faceValue, tenorDays, settings);
++    const grossReturn = round2(result.grossReturn);
++    const taxAmount = round2(result.taxAmount);
++    return {
++      tenorDays,
++      available: true,
++      yieldRate: row.yield,
++      sessionDate: row.session_date,
++      purchasePrice: round2(result.purchasePrice),
++      faceValue,
++      grossReturn,
++      taxAmount,
++      fees: {
++        purchase: fees.purchase,
++        redemption: fees.redemption,
++        custody: fees.custody,
++        total: feesTotal(fees),
++      },
++      netProfit: netAfterFees(grossReturn, taxAmount, fees),
++      netAtMaturity: netAtMaturity(faceValue, taxAmount, fees),
++      maturityDate: maturityDate(today, tenorDays),
++    };
++  });
++
++  return json({
++    amount: round2(amount),
++    taxRate,
++    asOf: today,
++    tenors,
++    feeSettings: {
++      effectiveOn: settings.effectiveOn,
++      custodyAnnualRate: settings.custodyAnnualRate,
++    },
++  });
++}
+diff --git a/api/src/handlers/ledger.ts b/api/src/handlers/ledger.ts
+index 39af9e4..a91b631 100644
+--- a/api/src/handlers/ledger.ts
++++ b/api/src/handlers/ledger.ts
+@@ -11,7 +11,7 @@ import { entriesPage, walletView, WALLET_PAGE_SIZE } from '../ledgerView';
+ import { billsCsvBytes } from '../csv';
+ import { billsXlsx } from '../xlsx';
+ import { insertBill } from '../bills';
+-import { requireActive, requireSession, type Session } from './auth';
++import { requireActive, requireSession, type Session , requireAdmin } from './auth';
+ import { snapshotAfter, loadBills } from './snapshot';
+ 
+ const NOTE_MAX = 500;
+@@ -493,6 +493,42 @@ export async function postConfirm(request: Request, env: Env, id: string, ctx: R
+   return json({ snapshot: result });
+ }
+ 
++/**
++ * POST /v1/ledger/wipe: «مسح جميع البيانات».
++ *
++ * The admin's own danger-zone action. Every bill of the account is soft-deleted
++ * in one statement, exactly like a single delete: the rows stay recoverable in
++ * the trash for thirty days and each one is copied to deleted_bill_exports, so
++ * "wipe" is never a silent destruction of data that cannot be undone. The
++ * caller must repeat the phrase, so no tap alone can reach it.
++ */
++export async function wipeBills(request: Request, env: Env, ctx: RequestContext): Promise<Response> {
++  const session = await requireSession(request, env, ctx);
++  const account = requireActive(session);
++  requireAdmin(session);
++
++  const body = await readJson<{ confirm?: string }>(request);
++  if ((body.confirm ?? '').trim() !== 'امسح كل شيء') {
++    throw new ApiError(400, 'confirm_required', 'اكتب «امسح كل شيء» للتأكيد.');
++  }
++
++  const result = await withAccount(ctx.db(), account.id, async (tx) => {
++    await tx.unsafe(
++      `with original as (
++         update tbill_purchases b
++            set deleted_at = now(), version = b.version + 1, updated_at = now()
++          where b.account_id = $1::uuid and b.deleted_at is null
++          returning b.*
++       ) insert into deleted_bill_exports (account_id, bill_id, row_data)
++         select account_id, id, to_jsonb(original) from original`,
++      [account.id],
++    );
++    return snapshotAfter(tx, account, null, env);
++  });
++
++  return json({ snapshot: result });
++}
++
+ /** DELETE /v1/ledger/bills/{id}?version=N */
+ export async function deleteBill(request: Request, env: Env, id: string, ctx: RequestContext): Promise<Response> {
+   const session = await requireSession(request, env, ctx);
+diff --git a/api/src/handlers/telegram.ts b/api/src/handlers/telegram.ts
+index d4326f6..aeb8738 100644
+--- a/api/src/handlers/telegram.ts
++++ b/api/src/handlers/telegram.ts
+@@ -3,6 +3,7 @@ import { json, readJsonOptional } from '../http';
+ import type { Env } from '../env';
+ import type { RequestContext } from '../request-context';
+ import { postgresAccounts } from '../accounts';
++import { withAccount } from '../db';
+ import { sendTelegramMessage } from '../telegram';
+ import { requireAdmin, requireSession } from './auth';
+ 
+@@ -63,3 +64,88 @@ export async function postTelegramSelfTest(request: Request, env: Env, ctx: Requ
+   );
+   return json({ ok: true, messageId: result.messageId });
+ }
++
++/**
++ * POST /v1/account/telegram/link
++ *
++ * Hands back a one-time code and the deep link that opens the bot with it. The
++ * person presses Start in Telegram; the webhook below does the rest. The bot is
++ * his existing one: this route reads its username from the environment and never
++ * creates a second bot.
++ */
++export async function postTelegramLink(request: Request, env: Env, ctx: RequestContext): Promise<Response> {
++  const session = await requireSession(request, env, ctx);
++  const username = (env.TELEGRAM_BOT_USERNAME ?? '').trim().replace(/^@/, '');
++  if (username === '') {
++    throw new ApiError(
++      503,
++      'telegram_not_configured',
++      'بوت تيليجرام غير مضبوط على الخادم بعد (TELEGRAM_BOT_USERNAME).',
++    );
++  }
++
++  // Eight characters from the crypto source: short enough to type if the link
++  // does not open, long enough that guessing one is not a plan.
++  const bytes = crypto.getRandomValues(new Uint8Array(6));
++  const code = Array.from(bytes, (b) => b.toString(36).padStart(2, '0')).join('').slice(0, 10);
++
++  await withAccount(ctx.db(), session.account.id, async (tx) => {
++    // One live code per account: a second request retires the first.
++    await tx`update telegram_link_codes set used_at = now()
++              where account_id = ${session.account.id}::uuid and used_at is null`;
++    await tx`insert into telegram_link_codes (code, account_id)
++             values (${code}, ${session.account.id}::uuid)`;
++  });
++
++  return json({
++    code,
++    deepLink: `https://t.me/${username}?start=${code}`,
++    expiresInMinutes: 15,
++  });
++}
++
++/**
++ * POST /v1/telegram/webhook/:secret
++ *
++ * Telegram calls this. The secret in the path is compared with
++ * TELEGRAM_WEBHOOK_SECRET; without a match the answer is 404, so a stranger
++ * learns nothing. `/start <code>` links the chat to the account that asked for
++ * that code, once, inside the fifteen minutes the code lives.
++ */
++export async function postTelegramWebhook(
++  request: Request,
++  env: Env,
++  secret: string,
++  ctx: RequestContext,
++): Promise<Response> {
++  const expected = (env.TELEGRAM_WEBHOOK_SECRET ?? '').trim();
++  if (expected === '' || secret !== expected) {
++    throw new ApiError(404, 'not_found', 'غير موجود.');
++  }
++
++  const update = await readJsonOptional<{
++    message?: { text?: string; chat?: { id?: number | string } };
++  }>(request);
++  const text = update.message?.text ?? '';
++  const chatId = update.message?.chat?.id;
++  if (chatId === undefined || chatId === null) return json({ ok: true });
++
++  const match = /^\/start(?:@\w+)?\s+(\S+)$/.exec(text.trim());
++  if (!match) return json({ ok: true });
++  const code = match[1] ?? '';
++
++  const found = await ctx.db().unsafe<{ id: string | null }[]>(
++    `select app_account_id_by_telegram_code($1)::text as id`,
++    [code],
++  );
++  const accountId = found[0]?.id ?? null;
++  if (accountId === null) return json({ ok: true });
++
++  await withAccount(ctx.db(), accountId, async (tx) => {
++    await tx`update accounts set telegram_chat_id = ${String(chatId)}
++              where id = ${accountId}::uuid`;
++    await tx`update telegram_link_codes set used_at = now() where code = ${code}`;
++  });
++
++  return json({ ok: true });
++}
+diff --git a/api/src/index.ts b/api/src/index.ts
+index a2b0956..9cbfeef 100644
+--- a/api/src/index.ts
++++ b/api/src/index.ts
+@@ -8,6 +8,7 @@ import { applyCachePolicy } from './cache';
+ import { createContext, type RequestContext } from './request-context';
+ import { createDb, isConnectionError } from './db';
+ import { health } from './handlers/health';
++import { getFeed } from './handlers/feed';
+ import { getMe, postClaimCode, postGoogle, postLogout } from './handlers/auth';
+ import {
+   getDbDiagnostics,
+@@ -21,11 +22,13 @@ import {
+ } from './handlers/admin';
+ import { getSnapshot, postRefresh } from './handlers/snapshot';
+ import { postScrape } from './handlers/scrape';
+-import { postTelegramSelfTest, postTelegramSend } from './handlers/telegram';
++import { postInvestmentPreview } from './handlers/investment';
++import { postTelegramLink, postTelegramSelfTest, postTelegramSend, postTelegramWebhook } from './handlers/telegram';
+ import { getAccountExport, postConsent, postDeleteAccount } from './handlers/account';
+ import { postMarkRead } from './handlers/notifications';
+ import {
+   deleteBill,
++  wipeBills,
+   getBillsPage,
+   getEntriesPage,
+   getExport,
+@@ -51,6 +54,7 @@ interface Route {
+ 
+ const routes: Route[] = [
+   { method: 'GET', pattern: /^\/v1\/health$/, handler: (_r, env) => Promise.resolve(health(env)) },
++  { method: 'GET', pattern: /^\/v1\/feed$/, handler: (r, env, _p, ctx) => getFeed(r, ctx) },
+   { method: 'POST', pattern: /^\/v1\/auth\/google$/, handler: (r, env, _p, ctx) => postGoogle(r, env, ctx) },
+   { method: 'POST', pattern: /^\/v1\/auth\/code$/, handler: (r, env, _p, ctx) => postClaimCode(r, env, ctx) },
+   { method: 'GET', pattern: /^\/v1\/me$/, handler: (r, env, _p, ctx) => getMe(r, env, ctx) },
+@@ -67,9 +71,11 @@ const routes: Route[] = [
+   { method: 'GET', pattern: /^\/v1\/ledger\/trash$/, handler: (r, env, _p, ctx) => getTrash(r, env, ctx) },
+   { method: 'POST', pattern: /^\/v1\/ledger\/trash\/([^/]+)\/restore$/, handler: (r, env, p, ctx) => postRestoreBill(r, env, p.id ?? '', ctx) },
+   { method: 'GET', pattern: /^\/v1\/ledger\/entries$/, handler: (r, env, _p, ctx) => getEntriesPage(r, env, ctx) },
++  { method: 'POST', pattern: /^\/v1\/ledger\/investment-preview$/, handler: (r, env, _p, ctx) => postInvestmentPreview(r, env, ctx) },
+   { method: 'POST', pattern: /^\/v1\/ledger\/secondary-preview$/, handler: (r, env, _p, ctx) => postSecondaryPreview(r, env, ctx) },
+   { method: 'POST', pattern: /^\/v1\/ledger\/preview$/, handler: (r, env, _p, ctx) => postPreview(r, env, ctx) },
+   { method: 'POST', pattern: /^\/v1\/ledger\/bills$/, handler: (r, env, _p, ctx) => postBill(r, env, ctx) },
++  { method: 'POST', pattern: /^\/v1\/ledger\/wipe$/, handler: (r, env, _p, ctx) => wipeBills(r, env, ctx) },
+   {
+     method: 'PATCH',
+     pattern: /^\/v1\/ledger\/bills\/([^/]+)$/,
+@@ -120,6 +126,8 @@ const routes: Route[] = [
+   { method: 'GET', pattern: /^\/v1\/admin\/fees$/, handler: (r, env, _p, ctx) => getFees(r, env, ctx) },
+   { method: 'POST', pattern: /^\/v1\/admin\/fees$/, handler: (r, env, _p, ctx) => postFees(r, env, ctx) },
+   { method: 'POST', pattern: /^\/v1\/admin\/fees\/preview$/, handler: (r, env, _p, ctx) => postFeesPreview(r, env, ctx) },
++  { method: 'POST', pattern: /^\/v1\/account\/telegram\/link$/, handler: (r, env, _p, ctx) => postTelegramLink(r, env, ctx) },
++  { method: 'POST', pattern: /^\/v1\/telegram\/webhook\/([^/]+)$/, handler: (r, env, p, ctx) => postTelegramWebhook(r, env, p[1] ?? '', ctx) },
+   { method: 'POST', pattern: /^\/v1\/account\/telegram\/test$/, handler: (r, env, _p, ctx) => postTelegramSelfTest(r, env, ctx) },
+   { method: 'GET', pattern: /^\/v1\/admin\/db$/, handler: (r, env, _p, ctx) => getDbDiagnostics(r, env, ctx) },
+   {
+diff --git a/api/test/feed-route.test.ts b/api/test/feed-route.test.ts
+new file mode 100644
+index 0000000..c10d247
+--- /dev/null
++++ b/api/test/feed-route.test.ts
+@@ -0,0 +1,96 @@
++import { describe, expect, it } from 'vitest';
++import accountsSql from '../sql/001_accounts.sql?raw';
++import { getFeed } from '../src/handlers/feed';
++import type { RequestContext } from '../src/request-context';
++
++/**
++ * GET /v1/feed: the public market feed the sign-in screen reads.
++ *
++ * Two things are being proved here. First, the numbers: the route must report
++ * the same session and the same yields the authenticated snapshot reads from
++ * the same table, so the circles on the landing page and the market screen
++ * after sign-in cannot disagree. Second, the boundary: nothing about an
++ * account, a bill or a session may reach a route that needs no sign-in.
++ */
++const PGLITE = '@electric-sql/pglite';
++type TxLike = {
++  exec(sql: string): Promise<unknown>;
++  query<T>(sql: string, params?: unknown[]): Promise<{ rows: T[] }>;
++};
++type PGliteLike = TxLike & {
++  transaction<T>(fn: (tx: TxLike) => Promise<T>): Promise<T>;
++  close(): Promise<void>;
++};
++const module_ = (await import(/* @vite-ignore */ PGLITE).catch(() => null)) as
++  | { PGlite: new () => PGliteLike }
++  | null;
++const PGlite = module_?.PGlite ?? null;
++const live = PGlite ? describe : describe.skip;
++if (!PGlite) console.log('pglite not installed: skipping the public feed checks');
++
++/** The same shape postgres.js exposes, over PGlite. */
++function shim(db: PGliteLike): { unsafe: (text: string) => Promise<unknown[]> } {
++  return {
++    unsafe: async (text: string) => (await db.query(text)).rows,
++  };
++}
++
++async function seeded(): Promise<PGliteLike> {
++  if (!PGlite) throw new Error('pglite is not installed');
++  const db = new PGlite();
++  await db.exec(accountsSql);
++  await db.exec(`
++    create table cbe_t_bills (tenor int, session_date text, "yield" numeric);
++    create function auction_date_key(value text) returns text
++      language sql immutable as $$ select nullif(value, '') $$;
++    insert into cbe_t_bills (tenor, session_date, "yield") values
++      (91,  '2026-12-06', 25.130),
++      (182, '2026-12-06', 25.700),
++      (273, '2026-12-06', 26.235),
++      (364, '2026-12-06', 26.500),
++      (91,  '2026-12-13', 25.123),
++      (182, '2026-12-13', 25.740),
++      (273, '2026-12-13', 26.285),
++      (364, '2026-12-13', 26.560);
++    insert into accounts (google_sub, email, name) values ('sub-secret', 'a@example.test', 'A');
++  `);
++  return db;
++}
++
++live('the public feed', () => {
++  it('reports the newest session and the same yields the snapshot reads', async () => {
++    const db = await seeded();
++    const ctx = { db: () => shim(db) } as unknown as RequestContext;
++    const response = await getFeed(new Request('https://api.example.invalid/v1/feed'), ctx);
++    expect(response.status).toBe(200);
++    const body = (await response.json()) as Record<string, unknown>;
++
++    expect(body['schema']).toBe(1);
++    expect(body['data_as_of']).toBe('2026-12-13');
++    const tenors = body['tenors'] as { days: number; latest: { session: string; yield: number } }[];
++    const byDays = new Map(tenors.map((t) => [t.days, t]));
++    expect(byDays.get(91)?.latest.session).toBe('2026-12-13');
++    expect(byDays.get(91)?.latest.yield).toBe(25.123);
++    expect(byDays.get(273)?.latest.yield).toBe(26.285);
++
++    const sessions = body['sessions'] as { date: string; yields: Record<string, number> }[];
++    expect(sessions[0]?.date).toBe('2026-12-13');
++    expect(sessions[0]?.yields['91']).toBe(25.123);
++    await db.close();
++  });
++
++  it('carries no account, bill or session data', async () => {
++    const db = await seeded();
++    const ctx = { db: () => shim(db) } as unknown as RequestContext;
++    const response = await getFeed(new Request('https://api.example.invalid/v1/feed'), ctx);
++    const text = await response.text();
++    // The seeded account's subject and email must not be reachable from here.
++    expect(text).not.toContain('sub-secret');
++    expect(text).not.toContain('a@example.test');
++    for (const forbidden of ['account', 'google_sub', 'email', 'wallet', 'bill', 'session_token']) {
++      expect(text.toLowerCase()).not.toContain(forbidden);
++    }
++    expect(response.headers.get('cache-control')).toContain('max-age');
++    await db.close();
++  });
++});
+diff --git a/api/test/investment-preview.test.ts b/api/test/investment-preview.test.ts
+new file mode 100644
+index 0000000..de574ef
+--- /dev/null
++++ b/api/test/investment-preview.test.ts
+@@ -0,0 +1,175 @@
++import { describe, expect, it } from 'vitest';
++import accountsSql from '../sql/001_accounts.sql?raw';
++import sessionsSql from '../sql/003_sessions_devices.sql?raw';
++import feeSettingsSql from '../sql/013_fee_settings.sql?raw';
++import consentSql from '../sql/008_consent.sql?raw';
++import { postInvestmentPreview } from '../src/handlers/investment';
++import { primaryYield } from '../src/money';
++import { signSession } from '../src/session';
++import type { Env } from '../src/env';
++import type { RequestContext } from '../src/request-context';
++import type { Sql } from '../src/db';
++
++/**
++ * POST /v1/ledger/investment-preview: «لو استثمرت» and the tenor comparison.
++ *
++ * Two things are proved. The arithmetic: for one amount the four tenors must
++ * come back from the same functions the calculator and the wallet use, with the
++ * purchase price equal to the amount he typed (that is the whole premise of the
++ * card), and the newest session's yield per tenor, not an older one. The
++ * boundary: a bad amount is refused rather than answered with a zero.
++ */
++const PGLITE = '@electric-sql/pglite';
++type PGliteLike = {
++  exec(sql: string): Promise<unknown>;
++  query<T>(sql: string, params?: unknown[]): Promise<{ rows: T[] }>;
++  close(): Promise<void>;
++};
++const module_ = (await import(/* @vite-ignore */ PGLITE).catch(() => null)) as
++  | { PGlite: new () => PGliteLike }
++  | null;
++const PGlite = module_?.PGlite ?? null;
++const live = PGlite ? describe : describe.skip;
++if (!PGlite) console.log('pglite not installed: skipping the investment preview checks');
++
++type Queryable = { query<T>(sql: string, params?: unknown[]): Promise<{ rows: T[] }> };
++
++function shim(q: Queryable): Sql {
++  const build = (strings: TemplateStringsArray, values: unknown[]) => {
++    let text = strings[0] ?? '';
++    values.forEach((value, index) => {
++      text += `$${index + 1}${strings[index + 1] ?? ''}`;
++    });
++    return q.query(text, values).then((result) => result.rows as unknown[]);
++  };
++  const tag = ((strings: TemplateStringsArray, ...values: unknown[]) => build(strings, values)) as unknown as Sql;
++  (tag as unknown as { unsafe: unknown }).unsafe = (text: string, values: unknown[] = []) =>
++    q.query(text, values).then((result) => result.rows as unknown[]);
++  // withAccount opens a transaction to set app.account_id; PGlite's own serves it.
++  (tag as unknown as { begin: unknown }).begin = (fn: (tx: Sql) => Promise<unknown>) =>
++    fn(shim(q));
++  return tag;
++}
++
++const ADMIN = '11111111-1111-1111-1111-111111111111';
++const SECRET = 'test-secret-not-the-real-one-0123456789';
++
++async function seeded(): Promise<PGliteLike> {
++  if (!PGlite) throw new Error('pglite is not installed');
++  const db = new PGlite();
++  await db.exec(accountsSql);
++  // 003 puts its version trigger on tbill_purchases, so the table must exist.
++  await db.exec(`create table tbill_purchases (
++    id integer not null primary key,
++    account_id uuid,
++    version integer not null,
++    updated_at timestamptz not null
++  );`);
++  await db.exec(sessionsSql);
++  await db.exec(`
++    create table cbe_t_bills (tenor int, session_date text, "yield" numeric);
++    create function auction_date_key(value text) returns text
++      language sql immutable as $$ select nullif(value, '') $$;
++  `);
++  await db.exec(consentSql);
++  await db.exec(feeSettingsSql);
++  await db.exec(`
++    insert into accounts (id, google_sub, email, name, state, is_admin, paid_until)
++      values ('${ADMIN}', 'sub-admin', 'a@example.test', 'محمد', 'active', true, current_date + 30);
++    insert into sessions (id, account_id)
++      values ('22222222-2222-4222-8222-222222222222', '${ADMIN}');
++    insert into cbe_t_bills (tenor, session_date, "yield") values
++      (91,  '2026-12-06', 25.130),
++      (182, '2026-12-06', 25.700),
++      (273, '2026-12-06', 26.235),
++      (364, '2026-12-06', 26.500),
++      (91,  '2026-12-13', 25.123),
++      (182, '2026-12-13', 25.740),
++      (273, '2026-12-13', 26.285),
++      (364, '2026-12-13', 26.560);
++  `);
++  return db;
++}
++
++interface TenorAnswer {
++  tenorDays: number;
++  available: boolean;
++  yieldRate: number | null;
++  purchasePrice: number;
++  faceValue: number;
++  netProfit: number;
++  netAtMaturity: number;
++  fees: { purchase: number; redemption: number; custody: number; total: number };
++}
++
++async function ask(db: PGliteLike, body: unknown): Promise<{ status: number; answer: Record<string, unknown> }> {
++  const sql = shim(db);
++  const ctx = { db: () => sql } as unknown as RequestContext;
++  const env = { SESSION_SECRET: SECRET } as unknown as Env;
++  const { token } = await signSession(
++    { sub: ADMIN, sid: '22222222-2222-4222-8222-222222222222', sv: 1 },
++    SECRET,
++  );
++  try {
++    const response = await postInvestmentPreview(
++    new Request('https://api.example.invalid/v1/ledger/investment-preview', {
++      method: 'POST',
++      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
++      body: JSON.stringify(body),
++    }),
++    env,
++      ctx,
++    );
++    return { status: response.status, answer: (await response.json()) as Record<string, unknown> };
++  } catch (error) {
++    // The router turns an ApiError into a response; here it is caught directly.
++    const status = (error as { status?: number }).status ?? 0;
++    return { status, answer: {} };
++  }
++}
++
++live('the investment comparison', () => {
++  it('answers one amount across the four tenors from the newest session', async () => {
++    const db = await seeded();
++    const { status, answer } = await ask(db, { amount: 100000 });
++    expect(status).toBe(200);
++    expect(answer.amount).toBe(100000);
++    const tenors = answer.tenors as TenorAnswer[];
++    expect(tenors.map((row) => row.tenorDays)).toEqual([91, 182, 273, 364]);
++    // The newest session per tenor, not the 06/12 one.
++    expect(tenors.map((row) => row.yieldRate)).toEqual([25.123, 25.74, 26.285, 26.56]);
++
++    for (const row of tenors) {
++      // What he pays is the amount he typed: the face value is grown from it.
++      expect(row.purchasePrice).toBe(100000);
++      expect(row.faceValue).toBeGreaterThan(100000);
++      // The same function the calculator's preview uses, on the same inputs.
++      const reference = primaryYield({
++        faceValue: row.faceValue,
++        yieldRate: row.yieldRate!,
++        tenorDays: row.tenorDays,
++        taxRate: 20,
++      });
++      expect(row.netProfit).toBeLessThan(Math.round(reference.netReturn * 100) / 100 + 0.01);
++      // The three fees are all present and the custody fee is not zero.
++      expect(row.fees.purchase).toBeGreaterThan(0);
++      expect(row.fees.redemption).toBeGreaterThan(0);
++      expect(row.fees.custody).toBeGreaterThan(0);
++      expect(row.fees.total).toBeGreaterThan(0);
++      expect(row.netAtMaturity).toBeGreaterThan(0);
++    }
++    // The card is a comparison, so the tenors must order: longer pays more.
++    const profits = tenors.map((row) => row.netProfit);
++    expect([...profits].sort((a, b) => a - b)).toEqual(profits);
++    await db.close();
++  });
++
++  it('refuses a zero, a negative and a missing amount instead of answering zero', async () => {
++    const db = await seeded();
++    for (const body of [{ amount: 0 }, { amount: -5 }, {}, { amount: 'abc' }]) {
++      const { status } = await ask(db, body);
++      expect(status).toBe(400);
++    }
++    await db.close();
++  });
++});
+diff --git a/api/test/telegram-link.test.ts b/api/test/telegram-link.test.ts
+new file mode 100644
+index 0000000..320dde1
+--- /dev/null
++++ b/api/test/telegram-link.test.ts
+@@ -0,0 +1,115 @@
++import { describe, expect, it } from 'vitest';
++import accountsSql from '../sql/001_accounts.sql?raw';
++import isolationSql from '../sql/004_isolation_policies.sql?raw';
++import consentSql from '../sql/008_consent.sql?raw';
++import devicesSql from '../sql/003_sessions_devices.sql?raw';
++import linkSql from '../sql/017_telegram_link.sql?raw';
++import { postTelegramLink, postTelegramWebhook } from '../src/handlers/telegram';
++import { signSession } from '../src/session';
++import type { Env } from '../src/env';
++import type { RequestContext } from '../src/request-context';
++
++/**
++ * Linking a Telegram chat without a developer: the app asks for a code, the
++ * person presses Start, the webhook records the chat on that account.
++ */
++const PGLITE = '@electric-sql/pglite';
++type TxLike = { exec(sql: string): Promise<unknown>; query<T>(sql: string, params?: unknown[]): Promise<{ rows: T[] }> };
++type PGliteLike = TxLike & { transaction<T>(fn: (tx: TxLike) => Promise<T>): Promise<T>; close(): Promise<void> };
++const module_ = (await import(/* @vite-ignore */ PGLITE).catch(() => null)) as { PGlite: new () => PGliteLike } | null;
++const PGlite = module_?.PGlite ?? null;
++const live = PGlite ? describe : describe.skip;
++if (!PGlite) console.log('pglite not installed: skipping the telegram link checks');
++
++const SECRET = 'test-session-secret';
++const ACCOUNT = '11111111-1111-4111-8111-111111111111';
++
++function shim(db: PGliteLike) {
++  const build = (strings: TemplateStringsArray, values: unknown[]) => {
++    let text = '';
++    strings.forEach((part, i) => { text += part; if (i < values.length) text += `$${i + 1}`; });
++    return text;
++  };
++  const tag = ((strings: TemplateStringsArray, ...values: unknown[]) =>
++    db.transaction(async (tx) => {
++      await tx.exec('set local role bills_api');
++      return (await tx.query(build(strings, values), values)).rows;
++    })) as unknown as Record<string, unknown>;
++  const run = async (text: string, values: unknown[] = []) =>
++    db.transaction(async (tx) => {
++      await tx.exec('set local role bills_api');
++      return (await tx.query(text, values)).rows;
++    });
++  tag.unsafe = (text: string, values: unknown[] = []) => run(text, values);
++  tag.begin = (fn: (tx: unknown) => Promise<unknown>) =>
++    db.transaction(async (tx) => {
++      await tx.exec('set local role bills_api');
++      const inner = ((strings: TemplateStringsArray, ...values: unknown[]) =>
++        tx.query(build(strings, values), values).then((r) => r.rows)) as unknown as Record<string, unknown>;
++      inner.unsafe = (text: string, values: unknown[] = []) => tx.query(text, values).then((r) => r.rows);
++      return fn(inner);
++    });
++  return tag;
++}
++
++async function seeded(): Promise<PGliteLike> {
++  if (!PGlite) throw new Error('pglite is not installed');
++  const db = new PGlite();
++  await db.exec(accountsSql);
++  await db.exec(consentSql);
++  await db.exec(devicesSql);
++  await db.exec(`
++    create role bills_api;
++    grant usage on schema public to bills_api;
++    grant select, insert, update, delete on accounts to bills_api;
++    grant select, insert, update, delete on sessions to bills_api;
++    grant select, insert, update, delete on access_codes to bills_api;
++    grant select, insert, update, delete on notifications to bills_api;
++  `);
++  await db.exec(isolationSql);
++  await db.exec(linkSql);
++  await db.exec(`insert into accounts (id, google_sub, email, name, state, is_admin)
++                 values ('${ACCOUNT}', 'sub-1', 'a@example.test', 'A', 'active', true);
++                 insert into sessions (id, account_id)
++                 values ('22222222-2222-4222-8222-222222222222', '${ACCOUNT}');`);
++  return db;
++}
++
++live('linking a chat', () => {
++  it('issues a code and links the chat the webhook reports', async () => {
++    const db = await seeded();
++    const ctx = { db: () => shim(db) } as unknown as RequestContext;
++    const env = { SESSION_SECRET: SECRET, TELEGRAM_BOT_USERNAME: 'bills_calc_bot', TELEGRAM_WEBHOOK_SECRET: 'hook' } as unknown as Env;
++    const { token } = await signSession({ sub: ACCOUNT, sid: '22222222-2222-4222-8222-222222222222', sv: 1 }, SECRET);
++    const auth = { authorization: `Bearer ${token}` };
++
++    const issued = await postTelegramLink(new Request('https://x/v1/account/telegram/link', { method: 'POST', headers: auth }), env, ctx);
++    expect(issued.status).toBe(200);
++    const body = (await issued.json()) as { code: string; deepLink: string };
++    expect(body.deepLink.startsWith('https://t.me/bills_calc_bot?start=')).toBe(true);
++
++    // A stranger's secret reaches nothing.
++    const refused = await postTelegramWebhook(
++      new Request('https://x/v1/telegram/webhook/wrong', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ message: { text: `/start ${body.code}`, chat: { id: 42 } } }) }),
++      env, 'wrong', ctx,
++    ).catch((error: unknown) => error as { status?: number });
++    expect((refused as { status?: number }).status).toBe(404);
++
++    const hooked = await postTelegramWebhook(
++      new Request('https://x/v1/telegram/webhook/hook', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ message: { text: `/start ${body.code}`, chat: { id: 42 } } }) }),
++      env, 'hook', ctx,
++    );
++    expect(hooked.status).toBe(200);
++    const row = await db.query<{ telegram_chat_id: string | null }>('select telegram_chat_id from accounts where id = $1', [ACCOUNT]);
++    expect(row.rows[0]?.telegram_chat_id).toBe('42');
++
++    // The code is spent: a second Start changes nothing.
++    await postTelegramWebhook(
++      new Request('https://x/v1/telegram/webhook/hook', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ message: { text: `/start ${body.code}`, chat: { id: 99 } } }) }),
++      env, 'hook', ctx,
++    );
++    const again = await db.query<{ telegram_chat_id: string | null }>('select telegram_chat_id from accounts where id = $1', [ACCOUNT]);
++    expect(again.rows[0]?.telegram_chat_id).toBe('42');
++    await db.close();
++  });
++});

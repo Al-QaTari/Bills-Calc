@@ -565,15 +565,22 @@ def _render_statement_confirmation(store, sel, r) -> None:
             if status == "confirmed":
                 st.success("✅ مؤكد من كشف الحساب")
             elif status == "changed":
-                shown = (
-                    isolate_ltr(format_date(saved))
-                    if kind == "date"
-                    else f"{saved:,.2f}"
-                )
-                st.warning(
-                    f"غيّرت الرقم بعد التأكيد. المؤكد المحفوظ ما زال {shown}. "
-                    "اضغط «تأكيد القيمة» لحفظ القيمة الجديدة."
-                )
+                if saved is None:
+                    # متأكد من غير رقم محفوظ: مفيش قيمة قديمة نعرضها في التحذير
+                    st.warning(
+                        "القيمة دي متأكدة من غير رقم محفوظ. "
+                        "اضغط «تأكيد القيمة» لحفظ القيمة اللي شايفها."
+                    )
+                else:
+                    shown = (
+                        isolate_ltr(format_date(saved))
+                        if kind == "date"
+                        else f"{saved:,.2f}"
+                    )
+                    st.warning(
+                        f"غيّرت الرقم بعد التأكيد. المؤكد المحفوظ ما زال {shown}. "
+                        "اضغط «تأكيد القيمة» لحفظ القيمة الجديدة."
+                    )
             else:
                 st.info("تقدير (لم يُؤكَّد من كشف الحساب بعد)")
             if status != "confirmed" and st.button(

@@ -1,0 +1,132 @@
+diff --git a/api/src/handlers/feed.ts b/api/src/handlers/feed.ts
+index 14c23f3..dad81d1 100644
+--- a/api/src/handlers/feed.ts
++++ b/api/src/handlers/feed.ts
+@@ -101,11 +101,18 @@ export async function getFeed(request: Request, ctx: RequestContext): Promise<Re
+     bucket[String(row.tenor)] = row.yield;
+   }
+ 
++  const dataAsOf = sessions[0]?.date && ISO_DAY.test(sessions[0].date)
++    ? sessions[0].date
++    : addDays(todayIso(), -1);
++  // A tenor with no rows at all still needs a string, and the newest session we
++  // do have is the only honest source for it. It is never a hardcoded Sunday.
++  const fallbackDay = weekdayOf(dataAsOf);
++
+   const byTenor = latestByTenor(rows);
+   const tenors = TENORS.map((days) => {
+     const series = byTenor.get(days) ?? [];
+     const latest = series[0];
+-    if (!latest) return { days, auction_day: 'sunday', latest: null };
++    if (!latest) return { days, auction_day: fallbackDay, latest: null };
+     const previous = series[1];
+     return {
+       days,
+@@ -118,15 +125,20 @@ export async function getFeed(request: Request, ctx: RequestContext): Promise<Re
+     };
+   });
+ 
+-  const dataAsOf = sessions[0]?.date && ISO_DAY.test(sessions[0].date)
+-    ? sessions[0].date
+-    : addDays(todayIso(), -1);
+-  // The next auction falls on the weekday the sessions actually run on: read it
+-  // from the data rather than assume a calendar.
+-  const auctionWeekday = weekdayOf(dataAsOf);
++  // The CBE runs two auctions a week: Sunday for the 91 and 273 day bills,
++  // Thursday for the 182 and 364. So the auction weekdays are the weekdays the
++  // tenors actually last ran on, read from the rows, and the next auction is the
++  // earliest day after the last session that falls on one of them. Walking to
++  // the same weekday as the last session only ever found the next Sunday, which
++  // is how the card came to say 20/12 instead of Thursday 17/12.
++  const auctionDays = new Set<string>();
++  for (const tenor of tenors) {
++    if (tenor.latest) auctionDays.add(tenor.auction_day);
++  }
++  if (auctionDays.size === 0) auctionDays.add(fallbackDay);
+   let nextDate = addDays(dataAsOf, 1);
+   for (let step = 0; step < 7; step += 1) {
+-    if (weekdayOf(nextDate) === auctionWeekday) break;
++    if (auctionDays.has(weekdayOf(nextDate))) break;
+     nextDate = addDays(nextDate, 1);
+   }
+ 
+@@ -136,7 +148,7 @@ export async function getFeed(request: Request, ctx: RequestContext): Promise<Re
+       generated_at: new Date().toISOString(),
+       basis_days: 365,
+       data_as_of: dataAsOf,
+-      next_auction: { date: nextDate, day: auctionWeekday },
++      next_auction: { date: nextDate, day: weekdayOf(nextDate) },
+       tenors,
+       sessions,
+     },
+diff --git a/api/test/feed-route.test.ts b/api/test/feed-route.test.ts
+index ca3f571..23d3c96 100644
+--- a/api/test/feed-route.test.ts
++++ b/api/test/feed-route.test.ts
+@@ -52,18 +52,19 @@ async function seeded(): Promise<PGliteLike> {
+         else null end
+     $$;
+     insert into cbe_t_bills (tenor, session_date, "yield") values
++      -- The real calendar: 91 and 273 day bills auction on Sunday, 182 and 364
++      -- on Thursday. 2026-12-06 and 2026-12-13 are Sundays, 2026-12-03 and
++      -- 2026-12-10 the Thursdays before them.
+       (91,  '2026-12-06', 25.130),
+-      (182, '2026-12-06', 25.700),
+       (273, '2026-12-06', 26.235),
+-      (364, '2026-12-06', 26.500),
++      (182, '2026-12-03', 25.720),
++      (364, '2026-12-03', 26.510),
+       (91,  '2026-12-13', 25.123),
+-      (182, '2026-12-13', 25.740),
+       (273, '2026-12-13', 26.285),
+-      (364, '2026-12-13', 26.560),
++      (182, '2026-12-10', 25.740),
++      (364, '2026-12-10', 26.560),
+       -- The shape that answered 500 in production: the same sessions, stored
+       -- the way the source writes them, day first.
+-      (91,  '06/12/2026', 25.130),
+-      (273, '06/12/2026', 26.235),
+       (91,  '13/12/2026', 25.123),
+       (273, '13/12/2026', 26.285),
+       -- And one row nobody can read: it must be dropped, not fatal.
+@@ -92,7 +93,7 @@ live('the public feed', () => {
+     expect(byDays.get(273)?.latest?.session).toBe('2026-12-13');
+     // The junk row is dropped, and the tenor it claimed still reads its last
+     // real session rather than the unreadable one.
+-    expect(byDays.get(182)?.latest?.session).toBe('2026-12-13');
++    expect(byDays.get(182)?.latest?.session).toBe('2026-12-10');
+     // And the feed is the one response that stays cacheable.
+     expect(response.headers.get('cache-control')).toContain('max-age=300');
+     await db.close();
+@@ -119,6 +120,31 @@ live('the public feed', () => {
+     await db.close();
+   });
+ 
++  it('the next auction is the first auction day after the last session, not the same weekday', async () => {
++    // His live card said الخميس 17/12/2026 and the route said Sunday 20/12.
++    // 2026-12-13 is a Sunday, so the next auction day in {Sunday, Thursday} is
++    // Thursday the 17th. Walking to the same weekday as the last session could
++    // only ever produce the 20th.
++    const db = await seeded();
++    const ctx = { db: () => shim(db) } as unknown as RequestContext;
++    const response = await getFeed(new Request('https://api.example.invalid/v1/feed'), ctx);
++    expect(response.status).toBe(200);
++    const body = (await response.json()) as Record<string, unknown>;
++    expect(body['data_as_of']).toBe('2026-12-13');
++    const next = body['next_auction'] as { date: string; day: string };
++    expect(next.date).toBe('2026-12-17');
++    expect(next.day).toBe('thursday');
++    // Both auction days come from the data, so the two Thursday tenors say
++    // thursday and the two Sunday tenors say sunday.
++    const tenors = body['tenors'] as { days: number; auction_day: string }[];
++    const byDays = new Map(tenors.map((t) => [t.days, t]));
++    expect(byDays.get(91)?.auction_day).toBe('sunday');
++    expect(byDays.get(273)?.auction_day).toBe('sunday');
++    expect(byDays.get(182)?.auction_day).toBe('thursday');
++    expect(byDays.get(364)?.auction_day).toBe('thursday');
++    await db.close();
++  });
++
+   it('carries no account, bill or session data', async () => {
+     const db = await seeded();
+     const ctx = { db: () => shim(db) } as unknown as RequestContext;
