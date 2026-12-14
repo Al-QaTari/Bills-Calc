@@ -48,20 +48,41 @@ function latestByTenor(rows: RawRow[]): Map<number, RawRow[]> {
   return byTenor;
 }
 
-function weekdayOf(isoDate: string): string {
-  const date = new Date(`${isoDate}T00:00:00Z`);
-  return WEEKDAYS[date.getUTCDay()] ?? 'sunday';
+const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+/** Today on the Cairo calendar is not needed here: the feed reports the last session it has. */
+function todayIso(): string {
+  return new Date().toISOString().slice(0, 10);
 }
 
+function weekdayOf(isoDate: string): string {
+  if (!ISO_DAY.test(isoDate)) return 'sunday';
+  const date = new Date(`${isoDate}T00:00:00Z`);
+  const day = date.getUTCDay();
+  return WEEKDAYS[day] ?? 'sunday';
+}
+
+/**
+ * One day on. A value this function cannot read must not throw: the route is
+ * public and unauthenticated, and a single odd row used to turn the whole feed
+ * into a 500. The guard is belt and braces behind the SQL above.
+ */
 function addDays(isoDate: string, days: number): string {
+  if (!ISO_DAY.test(isoDate)) return todayIso();
   const date = new Date(`${isoDate}T00:00:00Z`);
   date.setUTCDate(date.getUTCDate() + days);
   return date.toISOString().slice(0, 10);
 }
 
 export async function getFeed(request: Request, ctx: RequestContext): Promise<Response> {
+  // `auction_date_key` is the same function the snapshot's queries use, and it
+  // is what turns both source formats (2026-12-13 and 13/12/2026) into one ISO
+  // key. Selecting it, rather than the raw column, is the fix for the 500 this
+  // route answered in production: the raw column carries DD/MM/YYYY rows, and
+  // `new Date('13/12/2026T00:00:00Z')` is an Invalid Date, so the next-auction
+  // arithmetic threw a RangeError and the Worker returned the generic envelope.
   const rows = await ctx.db().unsafe<RawRow[]>(
-    `select tenor, session_date, "yield"::float8 as yield
+    `select tenor, auction_date_key(session_date) as session_date, "yield"::float8 as yield
        from cbe_t_bills
       where auction_date_key(session_date) is not null
       order by auction_date_key(session_date) desc nulls last, tenor
@@ -97,7 +118,9 @@ export async function getFeed(request: Request, ctx: RequestContext): Promise<Re
     };
   });
 
-  const dataAsOf = sessions[0]?.date ?? addDays(new Date().toISOString().slice(0, 10), -1);
+  const dataAsOf = sessions[0]?.date && ISO_DAY.test(sessions[0].date)
+    ? sessions[0].date
+    : addDays(todayIso(), -1);
   // The next auction falls on the weekday the sessions actually run on: read it
   // from the data rather than assume a calendar.
   const auctionWeekday = weekdayOf(dataAsOf);
