@@ -21,4 +21,5 @@
   //   SESSION_SECRET   random 32+ bytes, signs the session tokens
   //   ADMIN_GOOGLE_SUB his Google subject id
   //   TELEGRAM_BOT_TOKEN  BotFather token for the notification bot
+//   TELEGRAM_WEBHOOK_SECRET  the secret in the webhook URL
 }
