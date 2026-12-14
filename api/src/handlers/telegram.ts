@@ -101,6 +101,7 @@ export async function postTelegramLink(request: Request, env: Env, ctx: RequestC
     code,
     deepLink: `https://t.me/${username}?start=${code}`,
     expiresInMinutes: 15,
+    expiresAt: new Date(Date.now() + 15 * 60 * 1000).toISOString(),
   });
 }
 
