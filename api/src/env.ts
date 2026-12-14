@@ -24,6 +24,10 @@ export interface Env {
    * /v1/admin/telegram/send then answers 503 instead of pretending to send.
    */
   TELEGRAM_BOT_TOKEN?: string;
+  /** The bot's @username, without the @: what the link button opens. */
+  TELEGRAM_BOT_USERNAME?: string;
+  /** Compared with the secret Telegram calls the webhook with. */
+  TELEGRAM_WEBHOOK_SECRET?: string;
   /**
    * The Upstash Redis REST endpoint and token, the same database the Python side
    * uses. Both absent is a normal state: the API then caches nothing.

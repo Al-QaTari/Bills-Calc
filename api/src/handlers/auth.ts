@@ -162,7 +162,20 @@ export async function postLogout(request: Request, env: Env, ctx: RequestContext
   const body = await readJsonOptional<{ allDevices?: boolean }>(request);
   if (body.allDevices === true) {
     const sessionVersion = await session.store.bumpSessionVersion(session.account.id);
-    return json({ ok: true, sessionVersion });
+    // Bumping the version voids every token, including the one on this device.
+    // He asked to keep the session he is on, so the same call hands back a fresh
+    // one at the new version: every other device is out, this one stays in.
+    const sessionId = crypto.randomUUID();
+    const { token, expiresAt } = await signSession(
+      { sub: session.account.id, sid: sessionId, sv: sessionVersion },
+      sessionKeys(env),
+    );
+    await session.store.recordSession(
+      session.account.id,
+      sessionId,
+      request.headers.get('user-agent'),
+    );
+    return json({ ok: true, sessionVersion, sessionToken: token, expiresAt });
   }
   // Signing out on one device ends that device's session. It used to return ok
   // and touch nothing, so a copied token kept working for its full seven days.

@@ -11,7 +11,7 @@ import { entriesPage, walletView, WALLET_PAGE_SIZE } from '../ledgerView';
 import { billsCsvBytes } from '../csv';
 import { billsXlsx } from '../xlsx';
 import { insertBill } from '../bills';
-import { requireActive, requireSession, type Session } from './auth';
+import { requireActive, requireSession, type Session , requireAdmin } from './auth';
 import { snapshotAfter, loadBills } from './snapshot';
 
 const NOTE_MAX = 500;
@@ -487,6 +487,42 @@ export async function postConfirm(request: Request, env: Env, id: string, ctx: R
       throw new ApiError(409, 'stale_version', 'تم تعديل هذا الإذن من مكان آخر، أعد التحميل ثم حاول.');
     }
 
+    return snapshotAfter(tx, account, null, env);
+  });
+
+  return json({ snapshot: result });
+}
+
+/**
+ * POST /v1/ledger/wipe: «مسح جميع البيانات».
+ *
+ * The admin's own danger-zone action. Every bill of the account is soft-deleted
+ * in one statement, exactly like a single delete: the rows stay recoverable in
+ * the trash for thirty days and each one is copied to deleted_bill_exports, so
+ * "wipe" is never a silent destruction of data that cannot be undone. The
+ * caller must repeat the phrase, so no tap alone can reach it.
+ */
+export async function wipeBills(request: Request, env: Env, ctx: RequestContext): Promise<Response> {
+  const session = await requireSession(request, env, ctx);
+  const account = requireActive(session);
+  requireAdmin(session);
+
+  const body = await readJson<{ confirm?: string }>(request);
+  if ((body.confirm ?? '').trim() !== 'امسح كل شيء') {
+    throw new ApiError(400, 'confirm_required', 'اكتب «امسح كل شيء» للتأكيد.');
+  }
+
+  const result = await withAccount(ctx.db(), account.id, async (tx) => {
+    await tx.unsafe(
+      `with original as (
+         update tbill_purchases b
+            set deleted_at = now(), version = b.version + 1, updated_at = now()
+          where b.account_id = $1::uuid and b.deleted_at is null
+          returning b.*
+       ) insert into deleted_bill_exports (account_id, bill_id, row_data)
+         select account_id, id, to_jsonb(original) from original`,
+      [account.id],
+    );
     return snapshotAfter(tx, account, null, env);
   });
 

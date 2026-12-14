@@ -3,6 +3,7 @@ import { json, readJsonOptional } from '../http';
 import type { Env } from '../env';
 import type { RequestContext } from '../request-context';
 import { postgresAccounts } from '../accounts';
+import { withAccount } from '../db';
 import { sendTelegramMessage } from '../telegram';
 import { requireAdmin, requireSession } from './auth';
 
@@ -62,4 +63,89 @@ export async function postTelegramSelfTest(request: Request, env: Env, ctx: Requ
     'تنبيه تجريبي من حاسبة أذون الخزانة: قناة تيليجرام تعمل.',
   );
   return json({ ok: true, messageId: result.messageId });
+}
+
+/**
+ * POST /v1/account/telegram/link
+ *
+ * Hands back a one-time code and the deep link that opens the bot with it. The
+ * person presses Start in Telegram; the webhook below does the rest. The bot is
+ * his existing one: this route reads its username from the environment and never
+ * creates a second bot.
+ */
+export async function postTelegramLink(request: Request, env: Env, ctx: RequestContext): Promise<Response> {
+  const session = await requireSession(request, env, ctx);
+  const username = (env.TELEGRAM_BOT_USERNAME ?? '').trim().replace(/^@/, '');
+  if (username === '') {
+    throw new ApiError(
+      503,
+      'telegram_not_configured',
+      'بوت تيليجرام غير مضبوط على الخادم بعد (TELEGRAM_BOT_USERNAME).',
+    );
+  }
+
+  // Eight characters from the crypto source: short enough to type if the link
+  // does not open, long enough that guessing one is not a plan.
+  const bytes = crypto.getRandomValues(new Uint8Array(6));
+  const code = Array.from(bytes, (b) => b.toString(36).padStart(2, '0')).join('').slice(0, 10);
+
+  await withAccount(ctx.db(), session.account.id, async (tx) => {
+    // One live code per account: a second request retires the first.
+    await tx`update telegram_link_codes set used_at = now()
+              where account_id = ${session.account.id}::uuid and used_at is null`;
+    await tx`insert into telegram_link_codes (code, account_id)
+             values (${code}, ${session.account.id}::uuid)`;
+  });
+
+  return json({
+    code,
+    deepLink: `https://t.me/${username}?start=${code}`,
+    expiresInMinutes: 15,
+  });
+}
+
+/**
+ * POST /v1/telegram/webhook/:secret
+ *
+ * Telegram calls this. The secret in the path is compared with
+ * TELEGRAM_WEBHOOK_SECRET; without a match the answer is 404, so a stranger
+ * learns nothing. `/start <code>` links the chat to the account that asked for
+ * that code, once, inside the fifteen minutes the code lives.
+ */
+export async function postTelegramWebhook(
+  request: Request,
+  env: Env,
+  secret: string,
+  ctx: RequestContext,
+): Promise<Response> {
+  const expected = (env.TELEGRAM_WEBHOOK_SECRET ?? '').trim();
+  if (expected === '' || secret !== expected) {
+    throw new ApiError(404, 'not_found', 'غير موجود.');
+  }
+
+  const update = await readJsonOptional<{
+    message?: { text?: string; chat?: { id?: number | string } };
+  }>(request);
+  const text = update.message?.text ?? '';
+  const chatId = update.message?.chat?.id;
+  if (chatId === undefined || chatId === null) return json({ ok: true });
+
+  const match = /^\/start(?:@\w+)?\s+(\S+)$/.exec(text.trim());
+  if (!match) return json({ ok: true });
+  const code = match[1] ?? '';
+
+  const found = await ctx.db().unsafe<{ id: string | null }[]>(
+    `select app_account_id_by_telegram_code($1)::text as id`,
+    [code],
+  );
+  const accountId = found[0]?.id ?? null;
+  if (accountId === null) return json({ ok: true });
+
+  await withAccount(ctx.db(), accountId, async (tx) => {
+    await tx`update accounts set telegram_chat_id = ${String(chatId)}
+              where id = ${accountId}::uuid`;
+    await tx`update telegram_link_codes set used_at = now() where code = ${code}`;
+  });
+
+  return json({ ok: true });
 }
