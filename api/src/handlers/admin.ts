@@ -273,7 +273,7 @@ export async function getDbDiagnostics(request: Request, env: Env, ctx: RequestC
               current_setting('row_security') as row_security,
               (select relrowsecurity from pg_class where relname = 'tbill_purchases') as rls_enabled,
               (select relforcerowsecurity from pg_class where relname = 'tbill_purchases') as rls_forced,
-              (select count(*)::int from tbill_purchases) as visible_bills,
+              (select count(*)::int from tbill_purchases where deleted_at is null) as visible_bills,
               (select count(*)::int from accounts) as accounts,
               -- Whether migration 003 has run: without this column the snapshot's
               -- session query fails, so it is worth one field to check.

@@ -8,6 +8,7 @@ import { applyCachePolicy } from './cache';
 import { createContext, type RequestContext } from './request-context';
 import { createDb, isConnectionError } from './db';
 import { health } from './handlers/health';
+import { getFeed } from './handlers/feed';
 import { getMe, postClaimCode, postGoogle, postLogout } from './handlers/auth';
 import {
   getDbDiagnostics,
@@ -21,11 +22,13 @@ import {
 } from './handlers/admin';
 import { getSnapshot, postRefresh } from './handlers/snapshot';
 import { postScrape } from './handlers/scrape';
-import { postTelegramSelfTest, postTelegramSend } from './handlers/telegram';
+import { postInvestmentPreview } from './handlers/investment';
+import { postTelegramLink, postTelegramSelfTest, postTelegramSend, postTelegramWebhook } from './handlers/telegram';
 import { getAccountExport, postConsent, postDeleteAccount } from './handlers/account';
 import { postMarkRead } from './handlers/notifications';
 import {
   deleteBill,
+  wipeBills,
   getBillsPage,
   getEntriesPage,
   getExport,
@@ -51,6 +54,7 @@ interface Route {
 
 const routes: Route[] = [
   { method: 'GET', pattern: /^\/v1\/health$/, handler: (_r, env) => Promise.resolve(health(env)) },
+  { method: 'GET', pattern: /^\/v1\/feed$/, handler: (r, env, _p, ctx) => getFeed(r, ctx) },
   { method: 'POST', pattern: /^\/v1\/auth\/google$/, handler: (r, env, _p, ctx) => postGoogle(r, env, ctx) },
   { method: 'POST', pattern: /^\/v1\/auth\/code$/, handler: (r, env, _p, ctx) => postClaimCode(r, env, ctx) },
   { method: 'GET', pattern: /^\/v1\/me$/, handler: (r, env, _p, ctx) => getMe(r, env, ctx) },
@@ -67,9 +71,11 @@ const routes: Route[] = [
   { method: 'GET', pattern: /^\/v1\/ledger\/trash$/, handler: (r, env, _p, ctx) => getTrash(r, env, ctx) },
   { method: 'POST', pattern: /^\/v1\/ledger\/trash\/([^/]+)\/restore$/, handler: (r, env, p, ctx) => postRestoreBill(r, env, p.id ?? '', ctx) },
   { method: 'GET', pattern: /^\/v1\/ledger\/entries$/, handler: (r, env, _p, ctx) => getEntriesPage(r, env, ctx) },
+  { method: 'POST', pattern: /^\/v1\/ledger\/investment-preview$/, handler: (r, env, _p, ctx) => postInvestmentPreview(r, env, ctx) },
   { method: 'POST', pattern: /^\/v1\/ledger\/secondary-preview$/, handler: (r, env, _p, ctx) => postSecondaryPreview(r, env, ctx) },
   { method: 'POST', pattern: /^\/v1\/ledger\/preview$/, handler: (r, env, _p, ctx) => postPreview(r, env, ctx) },
   { method: 'POST', pattern: /^\/v1\/ledger\/bills$/, handler: (r, env, _p, ctx) => postBill(r, env, ctx) },
+  { method: 'POST', pattern: /^\/v1\/ledger\/wipe$/, handler: (r, env, _p, ctx) => wipeBills(r, env, ctx) },
   {
     method: 'PATCH',
     pattern: /^\/v1\/ledger\/bills\/([^/]+)$/,
@@ -120,6 +126,8 @@ const routes: Route[] = [
   { method: 'GET', pattern: /^\/v1\/admin\/fees$/, handler: (r, env, _p, ctx) => getFees(r, env, ctx) },
   { method: 'POST', pattern: /^\/v1\/admin\/fees$/, handler: (r, env, _p, ctx) => postFees(r, env, ctx) },
   { method: 'POST', pattern: /^\/v1\/admin\/fees\/preview$/, handler: (r, env, _p, ctx) => postFeesPreview(r, env, ctx) },
+  { method: 'POST', pattern: /^\/v1\/account\/telegram\/link$/, handler: (r, env, _p, ctx) => postTelegramLink(r, env, ctx) },
+  { method: 'POST', pattern: /^\/v1\/telegram\/webhook\/([^/]+)$/, handler: (r, env, p, ctx) => postTelegramWebhook(r, env, p[1] ?? '', ctx) },
   { method: 'POST', pattern: /^\/v1\/account\/telegram\/test$/, handler: (r, env, _p, ctx) => postTelegramSelfTest(r, env, ctx) },
   { method: 'GET', pattern: /^\/v1\/admin\/db$/, handler: (r, env, _p, ctx) => getDbDiagnostics(r, env, ctx) },
   {

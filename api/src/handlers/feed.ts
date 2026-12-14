@@ -1,0 +1,122 @@
+import { json } from '../http';
+import { TENORS } from '../market';
+import type { RequestContext } from '../request-context';
+
+/**
+ * GET /v1/feed: the public market feed.
+ *
+ * The app used to read a JSON file committed to the repository, so the numbers
+ * on the sign-in screen came from whatever the last pipeline run wrote, while
+ * the screens after sign-in read the database. Two screens, two answers, and
+ * the same person looking at both.
+ *
+ * This route returns the shape the app already decodes
+ * (`lib/data/feed.dart`, schema 1) from the same `cbe_t_bills` rows the
+ * authenticated snapshot reads, so the landing page and the market screen show
+ * the same figures for the same tenors.
+ *
+ * What it may return: market data only, and nothing else. No account, no bill,
+ * no session, no count of either. The query touches one table, and the test
+ * beside this file fails if a user or bill field can reach the answer.
+ */
+interface RawRow {
+  tenor: number;
+  session_date: string;
+  yield: number;
+}
+
+const WEEKDAYS = [
+  'sunday',
+  'monday',
+  'tuesday',
+  'wednesday',
+  'thursday',
+  'friday',
+  'saturday',
+] as const;
+
+const CACHE_SECONDS = 300;
+
+/** The newest session per tenor, and the one before it, for the change. */
+function latestByTenor(rows: RawRow[]): Map<number, RawRow[]> {
+  const byTenor = new Map<number, RawRow[]>();
+  for (const row of rows) {
+    const list = byTenor.get(row.tenor) ?? [];
+    list.push(row);
+    byTenor.set(row.tenor, list);
+  }
+  return byTenor;
+}
+
+function weekdayOf(isoDate: string): string {
+  const date = new Date(`${isoDate}T00:00:00Z`);
+  return WEEKDAYS[date.getUTCDay()] ?? 'sunday';
+}
+
+function addDays(isoDate: string, days: number): string {
+  const date = new Date(`${isoDate}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
+export async function getFeed(request: Request, ctx: RequestContext): Promise<Response> {
+  const rows = await ctx.db().unsafe<RawRow[]>(
+    `select tenor, session_date, "yield"::float8 as yield
+       from cbe_t_bills
+      where auction_date_key(session_date) is not null
+      order by auction_date_key(session_date) desc nulls last, tenor
+      limit 4000`,
+  );
+
+  const sessions: { date: string; yields: Record<string, number> }[] = [];
+  const seen = new Map<string, Record<string, number>>();
+  for (const row of rows) {
+    let bucket = seen.get(row.session_date);
+    if (!bucket) {
+      bucket = {};
+      seen.set(row.session_date, bucket);
+      sessions.push({ date: row.session_date, yields: bucket });
+    }
+    bucket[String(row.tenor)] = row.yield;
+  }
+
+  const byTenor = latestByTenor(rows);
+  const tenors = TENORS.map((days) => {
+    const series = byTenor.get(days) ?? [];
+    const latest = series[0];
+    if (!latest) return { days, auction_day: 'sunday', latest: null };
+    const previous = series[1];
+    return {
+      days,
+      auction_day: weekdayOf(latest.session_date),
+      latest: {
+        session: latest.session_date,
+        yield: latest.yield,
+        change_pp: previous ? Number((latest.yield - previous.yield).toFixed(3)) : 0,
+      },
+    };
+  });
+
+  const dataAsOf = sessions[0]?.date ?? addDays(new Date().toISOString().slice(0, 10), -1);
+  // The next auction falls on the weekday the sessions actually run on: read it
+  // from the data rather than assume a calendar.
+  const auctionWeekday = weekdayOf(dataAsOf);
+  let nextDate = addDays(dataAsOf, 1);
+  for (let step = 0; step < 7; step += 1) {
+    if (weekdayOf(nextDate) === auctionWeekday) break;
+    nextDate = addDays(nextDate, 1);
+  }
+
+  return json(
+    {
+      schema: 1,
+      generated_at: new Date().toISOString(),
+      basis_days: 365,
+      data_as_of: dataAsOf,
+      next_auction: { date: nextDate, day: auctionWeekday },
+      tenors,
+      sessions,
+    },
+    { headers: { 'cache-control': `public, max-age=${CACHE_SECONDS}` } },
+  );
+}
