@@ -41,8 +41,16 @@ async function seeded(): Promise<PGliteLike> {
   await db.exec(accountsSql);
   await db.exec(`
     create table cbe_t_bills (tenor int, session_date text, "yield" numeric);
-    create function auction_date_key(value text) returns text
-      language sql immutable as $$ select nullif(value, '') $$;
+    -- The real 009 function, not a stand-in: it is what turns both source
+    -- formats into one ISO key, and the production rows are not all ISO.
+    create function auction_date_key(input text) returns text
+      language sql immutable strict parallel safe as $$
+      select case
+        when btrim(input) ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' then btrim(input)
+        when btrim(input) ~ '^[0-9]{2}/[0-9]{2}/[0-9]{4}$' then
+          substr(btrim(input), 7, 4) || '-' || substr(btrim(input), 4, 2) || '-' || substr(btrim(input), 1, 2)
+        else null end
+    $$;
     insert into cbe_t_bills (tenor, session_date, "yield") values
       (91,  '2026-12-06', 25.130),
       (182, '2026-12-06', 25.700),
@@ -51,13 +59,45 @@ async function seeded(): Promise<PGliteLike> {
       (91,  '2026-12-13', 25.123),
       (182, '2026-12-13', 25.740),
       (273, '2026-12-13', 26.285),
-      (364, '2026-12-13', 26.560);
+      (364, '2026-12-13', 26.560),
+      -- The shape that answered 500 in production: the same sessions, stored
+      -- the way the source writes them, day first.
+      (91,  '06/12/2026', 25.130),
+      (273, '06/12/2026', 26.235),
+      (91,  '13/12/2026', 25.123),
+      (273, '13/12/2026', 26.285),
+      -- And one row nobody can read: it must be dropped, not fatal.
+      (182, 'not a date', 25.700);
     insert into accounts (google_sub, email, name) values ('sub-secret', 'a@example.test', 'A');
   `);
   return db;
 }
 
 live('the public feed', () => {
+  it('reads day-first rows and a junk row without failing', async () => {
+    const db = await seeded();
+    const ctx = { db: () => shim(db) } as unknown as RequestContext;
+    const response = await getFeed(new Request('https://api.example.invalid/v1/feed'), ctx);
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as Record<string, unknown>;
+    // Every date the answer carries is ISO, whatever the row held.
+    expect(body['data_as_of']).toBe('2026-12-13');
+    const next = body['next_auction'] as { date: string };
+    expect(next.date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    const sessions = body['sessions'] as { date: string }[];
+    for (const session of sessions) expect(session.date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    const tenors = body['tenors'] as { days: number; latest: { session: string } | null }[];
+    const byDays = new Map(tenors.map((t) => [t.days, t]));
+    expect(byDays.get(91)?.latest?.session).toBe('2026-12-13');
+    expect(byDays.get(273)?.latest?.session).toBe('2026-12-13');
+    // The junk row is dropped, and the tenor it claimed still reads its last
+    // real session rather than the unreadable one.
+    expect(byDays.get(182)?.latest?.session).toBe('2026-12-13');
+    // And the feed is the one response that stays cacheable.
+    expect(response.headers.get('cache-control')).toContain('max-age=300');
+    await db.close();
+  });
+
   it('reports the newest session and the same yields the snapshot reads', async () => {
     const db = await seeded();
     const ctx = { db: () => shim(db) } as unknown as RequestContext;
