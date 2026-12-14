@@ -52,18 +52,19 @@ async function seeded(): Promise<PGliteLike> {
         else null end
     $$;
     insert into cbe_t_bills (tenor, session_date, "yield") values
+      -- The real calendar: 91 and 273 day bills auction on Sunday, 182 and 364
+      -- on Thursday. 2026-12-06 and 2026-12-13 are Sundays, 2026-12-03 and
+      -- 2026-12-10 the Thursdays before them.
       (91,  '2026-12-06', 25.130),
-      (182, '2026-12-06', 25.700),
       (273, '2026-12-06', 26.235),
-      (364, '2026-12-06', 26.500),
+      (182, '2026-12-03', 25.720),
+      (364, '2026-12-03', 26.510),
       (91,  '2026-12-13', 25.123),
-      (182, '2026-12-13', 25.740),
       (273, '2026-12-13', 26.285),
-      (364, '2026-12-13', 26.560),
+      (182, '2026-12-10', 25.740),
+      (364, '2026-12-10', 26.560),
       -- The shape that answered 500 in production: the same sessions, stored
       -- the way the source writes them, day first.
-      (91,  '06/12/2026', 25.130),
-      (273, '06/12/2026', 26.235),
       (91,  '13/12/2026', 25.123),
       (273, '13/12/2026', 26.285),
       -- And one row nobody can read: it must be dropped, not fatal.
@@ -92,7 +93,7 @@ live('the public feed', () => {
     expect(byDays.get(273)?.latest?.session).toBe('2026-12-13');
     // The junk row is dropped, and the tenor it claimed still reads its last
     // real session rather than the unreadable one.
-    expect(byDays.get(182)?.latest?.session).toBe('2026-12-13');
+    expect(byDays.get(182)?.latest?.session).toBe('2026-12-10');
     // And the feed is the one response that stays cacheable.
     expect(response.headers.get('cache-control')).toContain('max-age=300');
     await db.close();
@@ -116,6 +117,31 @@ live('the public feed', () => {
     const sessions = body['sessions'] as { date: string; yields: Record<string, number> }[];
     expect(sessions[0]?.date).toBe('2026-12-13');
     expect(sessions[0]?.yields['91']).toBe(25.123);
+    await db.close();
+  });
+
+  it('the next auction is the first auction day after the last session, not the same weekday', async () => {
+    // His live card said الخميس 17/12/2026 and the route said Sunday 20/12.
+    // 2026-12-13 is a Sunday, so the next auction day in {Sunday, Thursday} is
+    // Thursday the 17th. Walking to the same weekday as the last session could
+    // only ever produce the 20th.
+    const db = await seeded();
+    const ctx = { db: () => shim(db) } as unknown as RequestContext;
+    const response = await getFeed(new Request('https://api.example.invalid/v1/feed'), ctx);
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as Record<string, unknown>;
+    expect(body['data_as_of']).toBe('2026-12-13');
+    const next = body['next_auction'] as { date: string; day: string };
+    expect(next.date).toBe('2026-12-17');
+    expect(next.day).toBe('thursday');
+    // Both auction days come from the data, so the two Thursday tenors say
+    // thursday and the two Sunday tenors say sunday.
+    const tenors = body['tenors'] as { days: number; auction_day: string }[];
+    const byDays = new Map(tenors.map((t) => [t.days, t]));
+    expect(byDays.get(91)?.auction_day).toBe('sunday');
+    expect(byDays.get(273)?.auction_day).toBe('sunday');
+    expect(byDays.get(182)?.auction_day).toBe('thursday');
+    expect(byDays.get(364)?.auction_day).toBe('thursday');
     await db.close();
   });
 

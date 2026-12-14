@@ -101,11 +101,18 @@ export async function getFeed(request: Request, ctx: RequestContext): Promise<Re
     bucket[String(row.tenor)] = row.yield;
   }
 
+  const dataAsOf = sessions[0]?.date && ISO_DAY.test(sessions[0].date)
+    ? sessions[0].date
+    : addDays(todayIso(), -1);
+  // A tenor with no rows at all still needs a string, and the newest session we
+  // do have is the only honest source for it. It is never a hardcoded Sunday.
+  const fallbackDay = weekdayOf(dataAsOf);
+
   const byTenor = latestByTenor(rows);
   const tenors = TENORS.map((days) => {
     const series = byTenor.get(days) ?? [];
     const latest = series[0];
-    if (!latest) return { days, auction_day: 'sunday', latest: null };
+    if (!latest) return { days, auction_day: fallbackDay, latest: null };
     const previous = series[1];
     return {
       days,
@@ -118,15 +125,20 @@ export async function getFeed(request: Request, ctx: RequestContext): Promise<Re
     };
   });
 
-  const dataAsOf = sessions[0]?.date && ISO_DAY.test(sessions[0].date)
-    ? sessions[0].date
-    : addDays(todayIso(), -1);
-  // The next auction falls on the weekday the sessions actually run on: read it
-  // from the data rather than assume a calendar.
-  const auctionWeekday = weekdayOf(dataAsOf);
+  // The CBE runs two auctions a week: Sunday for the 91 and 273 day bills,
+  // Thursday for the 182 and 364. So the auction weekdays are the weekdays the
+  // tenors actually last ran on, read from the rows, and the next auction is the
+  // earliest day after the last session that falls on one of them. Walking to
+  // the same weekday as the last session only ever found the next Sunday, which
+  // is how the card came to say 20/12 instead of Thursday 17/12.
+  const auctionDays = new Set<string>();
+  for (const tenor of tenors) {
+    if (tenor.latest) auctionDays.add(tenor.auction_day);
+  }
+  if (auctionDays.size === 0) auctionDays.add(fallbackDay);
   let nextDate = addDays(dataAsOf, 1);
   for (let step = 0; step < 7; step += 1) {
-    if (weekdayOf(nextDate) === auctionWeekday) break;
+    if (auctionDays.has(weekdayOf(nextDate))) break;
     nextDate = addDays(nextDate, 1);
   }
 
@@ -136,7 +148,7 @@ export async function getFeed(request: Request, ctx: RequestContext): Promise<Re
       generated_at: new Date().toISOString(),
       basis_days: 365,
       data_as_of: dataAsOf,
-      next_auction: { date: nextDate, day: auctionWeekday },
+      next_auction: { date: nextDate, day: weekdayOf(nextDate) },
       tenors,
       sessions,
     },
