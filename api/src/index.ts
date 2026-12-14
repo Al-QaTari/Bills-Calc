@@ -127,7 +127,7 @@ const routes: Route[] = [
   { method: 'POST', pattern: /^\/v1\/admin\/fees$/, handler: (r, env, _p, ctx) => postFees(r, env, ctx) },
   { method: 'POST', pattern: /^\/v1\/admin\/fees\/preview$/, handler: (r, env, _p, ctx) => postFeesPreview(r, env, ctx) },
   { method: 'POST', pattern: /^\/v1\/account\/telegram\/link$/, handler: (r, env, _p, ctx) => postTelegramLink(r, env, ctx) },
-  { method: 'POST', pattern: /^\/v1\/telegram\/webhook\/([^/]+)$/, handler: (r, env, p, ctx) => postTelegramWebhook(r, env, p[1] ?? '', ctx) },
+  { method: 'POST', pattern: /^\/v1\/telegram\/webhook\/([^/]+)$/, handler: (r, env, p, ctx) => postTelegramWebhook(r, env, p.id ?? '', ctx) },
   { method: 'POST', pattern: /^\/v1\/account\/telegram\/test$/, handler: (r, env, _p, ctx) => postTelegramSelfTest(r, env, ctx) },
   { method: 'GET', pattern: /^\/v1\/admin\/db$/, handler: (r, env, _p, ctx) => getDbDiagnostics(r, env, ctx) },
   {
