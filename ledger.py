@@ -156,6 +156,11 @@ def field_status(row: Dict[str, Any], key: str, current: Any) -> str:
     if key not in confirmed_fields(row):
         return "estimate"
     saved = row.get(CONFIRM_FIELDS[key][0])
+    # مفيش قيمتين نقارنهم: صف قديم متأكد من غير رقم محفوظ (زي "proceeds" في صف من
+    # غير عمود confirmed_fields وعموده NULL)، أو الحقل فاضي دلوقتي. منعتبره "اتغير"
+    # بدل ما نرمي TypeError من float(None).
+    if saved is None or current is None:
+        return "changed"
     if isinstance(saved, float) or isinstance(current, float):
         same = abs(float(saved) - float(current)) < 0.005
     else:

@@ -110,6 +110,11 @@ NEXT="$(printf '%s\n' "$TOC" | grep ' EXTENSION ' | awk '{print $NF}' | paste -s
 say "        archive holds $NTAB tables with data${NEXT:+, extensions: $NEXT}"
 
 # --- restore ----------------------------------------------------------------
+# The dump holds row-level-security policies written "to bills_api" (api/sql/004).
+# A scratch cluster has no such role and pg_restore would stop on the first one,
+# so the drill creates it, without a login, before restoring.
+"$PG18BIN/psql" -h "$SOCK" -U drill -d postgres -qc 'create role bills_api nologin' \
+  || die "could not create the bills_api role in the scratch cluster"
 "$PG18BIN/psql" -h "$SOCK" -U drill -d postgres -qc 'create database restored' \
   || die "could not create the scratch database"
 "$PG18BIN/pg_restore" --no-owner --no-acl --exit-on-error \
@@ -126,6 +131,21 @@ for t in $TABLES; do
   n="$("$PG18BIN/psql" -h "$SOCK" -U drill -d restored -Atc "select count(*) from \"$t\"")"
   say "        $t: $n"
 done
+
+# Backups with account-aware schema must restore both auth tables and every
+# session must still refer to a restored account. No credential values printed.
+for table in accounts sessions; do
+  if printf '%s\n' "$TOC" | grep -Eq " TABLE DATA public $table "; then
+    "$PG18BIN/psql" -h "$SOCK" -U drill -d restored -Atc "select count(*) from public.$table" \
+      | grep -Eq '^[0-9]+$' || die "$table did not restore"
+  else
+    die "$table is missing from this backup archive"
+  fi
+done
+"$PG18BIN/psql" -h "$SOCK" -U drill -d restored -Atc \
+  'select count(*) from public.sessions s left join public.accounts a on a.id=s.account_id where a.id is null' \
+  | grep -qx 0 || die 'restored sessions contain missing accounts'
+say 'step 4b: account and session tables restored; no orphan sessions'
 
 # --- ledger fingerprint against the snapshot metadata ----------------------
 RESTORED="$("$PG18BIN/psql" -h "$SOCK" -U drill -d restored -Atc \

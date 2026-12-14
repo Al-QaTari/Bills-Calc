@@ -1,0 +1,29 @@
+# Run on 2026-12-12 against a test dump generated here (PostgreSQL 18.7 client and server, a database built from api/sql/001-014 plus 5 test bills). Not a production backup.
+# First run FAILED: pg_restore stopped on 'role bills_api does not exist'. The drill now creates that role in its scratch cluster. Second run:
+step 0: archive db_test.dump.gpg
+        bytes: 6200
+        sha256: 4d786520f2ff9c3e2bcd1af175ad24c2d39c88431d261a84653f7cb0052704e1
+        state: 5-19dcd250fcbbf8dec62eca0237aba948 / 1797091996
+        tooling: psql 18, pg_restore 18
+step 1: scratch PostgreSQL 18.7 (Ubuntu 18.7-1.pgdg22.04+5) on a unix socket, no TCP listener
+passphrase: 
+step 2: decrypted 32464 bytes, archive header PGDMP
+        archive holds 10 tables with data
+step 3: pg_restore finished with no errors
+step 4: tables and row counts in the restored copy
+        access_codes: 0
+        accounts: 1
+        admin_audit: 0
+        auth_throttle: 0
+        bill_fee_settings: 1
+        cbe_t_bills: 0
+        deleted_bill_exports: 0
+        notifications: 0
+        sessions: 1
+        tbill_purchases: 5
+step 4b: account and session tables restored; no orphan sessions
+step 5: ledger rows restored: 5, fingerprint matches the state file saved with this dump
+RESULT: PASS
+cleanup: decrypted dump and scratch cluster removed
+# Control: the same dump against a wrong state file ->
+RESULT: FAIL restored ledger does not match the snapshot metadata
