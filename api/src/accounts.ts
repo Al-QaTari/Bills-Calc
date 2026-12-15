@@ -5,7 +5,7 @@ import { withAccount, type Sql } from './db';
 import type { Env } from './env';
 import type { GoogleIdentity } from './google';
 
-export type AccountState = 'pendingApproval' | 'active' | 'expired' | 'suspended' | 'blocked';
+export type AccountState = 'pendingApproval' | 'active' | 'readOnly' | 'expired' | 'suspended' | 'blocked';
 
 export interface Account {
   id: string;
@@ -19,6 +19,10 @@ export interface Account {
   telegramChatId: string | null;
   /** خ٠١: when the privacy notice was accepted, or null. */
   consentAt?: string | null;
+  /** Shared yield alerts (a new auction landed). Switchable. */
+  notifyMarket: boolean;
+  /** Maturity alerts about this account's own bills. Switchable. */
+  notifyMaturity: boolean;
 }
 
 export interface AccountStore {
@@ -45,6 +49,8 @@ interface AccountRow {
   session_version: number;
   telegram_chat_id: string | null;
   consent_at: string | null;
+  notify_market: boolean;
+  notify_maturity: boolean;
 }
 
 function toAccount(row: AccountRow): Account {
@@ -59,6 +65,9 @@ function toAccount(row: AccountRow): Account {
     sessionVersion: Number(row.session_version),
     telegramChatId: row.telegram_chat_id,
     consentAt: row.consent_at ?? null,
+    // A row that predates 022 reads as "on", which is what it was receiving.
+    notifyMarket: row.notify_market ?? true,
+    notifyMaturity: row.notify_maturity ?? true,
   };
 }
 
@@ -74,7 +83,8 @@ export function selectAccountById(q: Sql, id: string) {
   return q<AccountRow[]>`
     select id, google_sub, email, name, state, paid_until::text as paid_until,
            is_admin, session_version, telegram_chat_id,
-           consent_at::text as consent_at
+           consent_at::text as consent_at,
+           notify_market, notify_maturity
     from accounts where id = ${id}::uuid limit 1`;
 }
 
@@ -113,7 +123,8 @@ export function postgresAccounts(sql: Sql): AccountStore {
                 ${opts.isAdmin ? 'active' : 'pendingApproval'}, ${opts.isAdmin}, now())
         returning id, google_sub, email, name, state, paid_until::text as paid_until,
                   is_admin, session_version, telegram_chat_id,
-                  consent_at::text as consent_at`);
+                  consent_at::text as consent_at,
+                  notify_market, notify_maturity`);
       const row = rows[0];
       if (!row) throw new ApiError(500, 'account_create_failed', 'تعذّر إنشاء الحساب.');
       return toAccount(row);
@@ -189,6 +200,34 @@ export function postgresAccounts(sql: Sql): AccountStore {
 }
 
 /**
+ * The stored half of the expiry rule: sql/018's function, called by the daily cron.
+ *
+ * Returns how many accounts it moved. The date is passed in rather than read as
+ * the database's `current_date`, because the rule is the Cairo calendar and the
+ * database's own day is UTC.
+ */
+export async function expireLapsedSubscriptions(sql: Sql, today: string): Promise<number> {
+  const rows = await sql.unsafe<{ moved: number }[]>(
+    'select expire_lapsed_subscriptions($1::date, $2::int) as moved',
+    [today, GRACE_DAYS],
+  );
+  return Number(rows[0]?.moved ?? 0);
+}
+
+/**
+ * The in-app warning: one notification row per subscription period, written when
+ * the date is inside the window. Nothing is sent to Telegram - his decision.
+ * Returns how many customers were warned.
+ */
+export async function warnExpiringSubscriptions(sql: Sql, today: string): Promise<number> {
+  const rows = await sql.unsafe<{ warned: number }[]>(
+    'select warn_expiring_subscriptions($1::date, $2::int) as warned',
+    [today, WARN_DAYS],
+  );
+  return Number(rows[0]?.warned ?? 0);
+}
+
+/**
  * THE GUARD. Phase 1: exactly one account, his.
  *
  * With MULTI_ACCOUNT_ENABLED unset (or "0"), the only identity that can ever get
@@ -214,6 +253,87 @@ export function assertMultiAccountEnabled(env: Env): void {
   }
 }
 
+/**
+ * The grace month: how long an account keeps FULL access after `paid_until`.
+ *
+ * His decision, 15 Dec: a lapsed customer keeps seeing their own data and loses
+ * only the ability to change it, and the change happens after a grace month. The
+ * number lives here, in the Worker, because it is a product rule and not a
+ * per-customer setting; nothing is stored per account. Set it to 0 and read-only
+ * starts the day `paid_until` passes.
+ */
+export const GRACE_DAYS = 30;
+
+/** How long before the date the customer is warned, inside the app. */
+export const WARN_DAYS = 7;
+
+/** "2026-12-14" + 30 -> "2027-01-13", on the calendar, no timezone involved. */
+export function addDaysIso(iso: string, days: number): string {
+  const [year, month, day] = iso.split('-').map(Number);
+  const stamp = Date.UTC(year ?? 1970, (month ?? 1) - 1, day ?? 1) + days * 86_400_000;
+  return new Date(stamp).toISOString().slice(0, 10);
+}
+
+/**
+ * The state the guard and the app should act on.
+ *
+ * CONTRACT.md promises that an account whose `paidUntil` has passed lapses. Since
+ * 023 the lapse is not a lock: the account keeps full access until
+ * `paidUntil + GRACE_DAYS`, and after that it is `readOnly` - it may read
+ * everything it owns and change nothing in the ledger.
+ *
+ * `expired` is the pre-023 value. It is read as `readOnly` so a row that has not
+ * been migrated yet behaves like the rule it is meant to express, not like a lock.
+ *
+ * His own account is never lapsed by date: it is created with no `paid_until` at
+ * all, and an operator locked out of his own app is the one mistake to avoid.
+ */
+export function effectiveState(account: Account, today: string = cairoToday()): AccountState {
+  if (account.state === 'expired') return 'readOnly';
+  if (account.state !== 'active' || account.isAdmin || !account.paidUntil) return account.state;
+  return addDaysIso(account.paidUntil, GRACE_DAYS) < today ? 'readOnly' : account.state;
+}
+
+/** True when the account may read but not write. */
+export function isReadOnly(account: Account, today: string = cairoToday()): boolean {
+  return effectiveState(account, today) === 'readOnly';
+}
+
+/**
+ * The access block of the snapshot: what the app renders, kept apart from
+ * `writesEnabled`, which answers a different question (is the data source stale
+ * or paused, so nothing may be written right now whatever the subscription says).
+ */
+export function accessBlock(account: Account, today: string = cairoToday()) {
+  const state = effectiveState(account, today);
+  const readOnly = state === 'readOnly';
+  return {
+    mode: readOnly ? ('readOnly' as const) : ('readWrite' as const),
+    // Why writes are refused, when they are. 'subscription' is the only reason
+    // the account itself can carry; a stale data source is `writesEnabled`.
+    reason: readOnly ? ('subscription' as const) : null,
+    // The first day the account is read-only: the day after the grace month, so
+    // it is the same date the guard and the sweep switch on. Null when there is
+    // no paid date (his account) or the account is already read-only.
+    readOnlyFrom:
+      !readOnly && !account.isAdmin && account.paidUntil
+        ? addDaysIso(account.paidUntil, GRACE_DAYS + 1)
+        : null,
+  };
+}
+
+/**
+ * The rights a cached snapshot was built under, as a key fragment.
+ *
+ * Everything the snapshot says about what the account may do is decided by these
+ * three values, so a cache entry that carries different ones must not be reused.
+ * The Cairo day is in it for the case that matters: the grace month ends at
+ * midnight, and a copy taken at 23:59 must not answer at 00:01.
+ */
+export function rightsFingerprint(account: Account, today: string = cairoToday()): string {
+  return `${today}|${effectiveState(account, today)}|${account.paidUntil ?? '-'}`;
+}
+
 export function accountSummary(account: Account): Record<string, unknown> {
   return {
     name: account.name,
@@ -224,7 +344,10 @@ export function accountSummary(account: Account): Record<string, unknown> {
     // `paid_until` is a date: today is 0, tomorrow is 1, none is null. The app
     // shows it without having to do date arithmetic on a timestamp.
     paidDaysLeft: account.paidUntil ? daysBetweenDates(cairoToday(), account.paidUntil) : null,
-    state: account.state,
+    // The same state the guard uses, so /me, the snapshot and a refused data
+    // call never disagree about whether the subscription is over.
+    state: effectiveState(account),
+    access: accessBlock(account),
     // خ٠١: when he accepted the privacy notice, or null when he has not yet.
     // The app asks once and records the answer with the account.
     consentAt: account.consentAt ?? null,

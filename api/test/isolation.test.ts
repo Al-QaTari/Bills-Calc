@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import accountsSql from '../sql/001_accounts.sql?raw';
 import consentSql from '../sql/008_consent.sql?raw';
 import isolationSql from '../sql/004_isolation_policies.sql?raw';
+import apiThrottleSql from '../sql/019_api_throttle.sql?raw';
+import prefsSql from '../sql/022_notification_prefs.sql?raw';
 
 /**
  * Two accounts, one database, and the database itself refusing to cross them.
@@ -39,6 +41,8 @@ async function seeded(): Promise<PGliteLike> {
   if (!PGlite) throw new Error('pglite is not installed');
   const db = new PGlite();
   await db.exec(accountsSql);
+  await db.exec(apiThrottleSql);
+  await db.exec(prefsSql);
     await db.exec(consentSql);
   // 001 already created accounts, sessions, access_codes and notifications.
   // Only the bills table (002's, reduced to the columns the policy touches) and

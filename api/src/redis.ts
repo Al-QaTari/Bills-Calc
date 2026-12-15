@@ -60,7 +60,17 @@ export async function cacheDelete(env: Env, key: string): Promise<void> {
   await call(env, `/del/${encodeURIComponent(key)}`, { method: 'POST' });
 }
 
-/** The snapshot key for one account. One key per account, never shared. */
-export function snapshotKey(accountId: string): string {
-  return `bills:snapshot:${accountId}`;
+/**
+ * The snapshot key for one account, scoped to the rights it was built under.
+ *
+ * The body carries the account's access (`readOnly` or `readWrite`, and the state
+ * behind it). A cached copy built before the Cairo midnight that ends a grace
+ * month would still say `readWrite` after it, so the key carries the Cairo day,
+ * the effective state and the paid date: a new day, a renewal or a suspension is
+ * a different key, and the old entry can only expire.
+ *
+ * One key per account, never shared.
+ */
+export function snapshotKey(accountId: string, rights: string): string {
+  return `bills:snapshot:${accountId}:${rights}`;
 }

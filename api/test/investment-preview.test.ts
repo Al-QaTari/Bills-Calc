@@ -3,6 +3,8 @@ import accountsSql from '../sql/001_accounts.sql?raw';
 import sessionsSql from '../sql/003_sessions_devices.sql?raw';
 import feeSettingsSql from '../sql/013_fee_settings.sql?raw';
 import consentSql from '../sql/008_consent.sql?raw';
+import apiThrottleSql from '../sql/019_api_throttle.sql?raw';
+import prefsSql from '../sql/022_notification_prefs.sql?raw';
 import { postInvestmentPreview } from '../src/handlers/investment';
 import { primaryYield } from '../src/money';
 import { signSession } from '../src/session';
@@ -58,6 +60,8 @@ async function seeded(): Promise<PGliteLike> {
   if (!PGlite) throw new Error('pglite is not installed');
   const db = new PGlite();
   await db.exec(accountsSql);
+  await db.exec(apiThrottleSql);
+  await db.exec(prefsSql);
   // 003 puts its version trigger on tbill_purchases, so the table must exist.
   await db.exec(`create table tbill_purchases (
     id integer not null primary key,

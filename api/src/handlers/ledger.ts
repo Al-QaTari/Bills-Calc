@@ -11,7 +11,8 @@ import { entriesPage, walletView, WALLET_PAGE_SIZE } from '../ledgerView';
 import { billsCsvBytes } from '../csv';
 import { billsXlsx } from '../xlsx';
 import { insertBill } from '../bills';
-import { requireActive, requireSession, type Session , requireAdmin } from './auth';
+import { requireReadable, requireWritable, requireSession, type Session , requireAdmin } from './auth';
+import { isReadOnly } from '../accounts';
 import { snapshotAfter, loadBills } from './snapshot';
 
 const NOTE_MAX = 500;
@@ -101,18 +102,19 @@ export function computeBill(input: BillInput, settings?: FeeSettings) {
 /** POST /v1/ledger/preview: the confirm card's numbers, nothing stored. */
 export async function postPreview(request: Request, env: Env, ctx: RequestContext): Promise<Response> {
   const session = await requireSession(request, env, ctx);
-  const account = requireActive(session);
+  const account = requireReadable(session);
   const body = await readJson<BillInput>(request);
   const settings = await readFeeSettings(ctx.db(), isoDate(body?.issueDate, 'issueDate'));
   const result = computeBill(body, settings);
-  await recordLastRun(ctx, account.id, 'primary', body, result);
+  // A read-only account may still calculate; it just may not leave the record.
+  if (!isReadOnly(account)) await recordLastRun(ctx, account.id, 'primary', body, result);
   return json(result);
 }
 
 /** GET /v1/ledger/trash: what was deleted in the last 30 days. */
 export async function getTrash(request: Request, env: Env, ctx: RequestContext): Promise<Response> {
   const session = await requireSession(request, env, ctx);
-  const account = requireActive(session);
+  const account = requireReadable(session);
   const rows = await withAccount(ctx.db(), account.id, tx => tx.unsafe(
     `select id::text as id, face_value::float8 as "faceValue", tenor_days as "tenorDays",
         issue_date::text as "issueDate", maturity_date::text as "maturityDate",
@@ -128,7 +130,7 @@ export async function getTrash(request: Request, env: Env, ctx: RequestContext):
 /** POST /v1/ledger/trash/{id}/restore */
 export async function postRestoreBill(request: Request, env: Env, id: string, ctx: RequestContext): Promise<Response> {
   const session = await requireSession(request, env, ctx);
-  const account = requireActive(session);
+  const account = requireWritable(session);
   const billId = parseBillId(id);
   const result = await withAccount(ctx.db(), account.id, async (tx) => {
     const restored = await tx.unsafe<{ id: string }[]>(
@@ -144,17 +146,25 @@ export async function postRestoreBill(request: Request, env: Env, id: string, ct
   return json({ snapshot: result });
 }
 
-/** The scheduled purge: anything past 30 days goes for good. */
+/**
+ * أ٢: deleted bills go after 30 days, run by the daily cron.
+ *
+ * This used to be an unscoped delete from the Worker. Under the bills_api role
+ * that matched nothing: the table's policy is account_id = app.account_id(), and
+ * a cron has no single account, so every night reported 0 and nothing was ever
+ * removed. sql/021 does the same work as a security-definer function, which is
+ * the only way the sweep can reach rows it is not scoped to.
+ */
 export async function purgeExpiredTrash(db: Sql): Promise<number> {
-  const rows = await db.unsafe<{ id: number }[]>(
-    `delete from tbill_purchases where deleted_at is not null and deleted_at < now() - interval '30 days' returning id`,
+  const rows = await db.unsafe<{ removed: number }[]>(
+    'select purge_expired_trash(30) as removed',
   );
-  return rows.length;
+  return Number(rows[0]?.removed ?? 0);
 }
 
 /** Compute the secondary-market estimate without writing a bill. */
 export async function postSecondaryPreview(request: Request, env: Env, ctx: RequestContext): Promise<Response> {
-  const account = requireActive(await requireSession(request, env, ctx));
+  const account = requireReadable(await requireSession(request, env, ctx));
   const input = await readJson<SecondaryInput>(request);
   if (!input || !Number.isSafeInteger(input.holdingDays) || !Number.isSafeInteger(input.originalTenorDays)) {
     throw new ApiError(400, 'invalid_input', 'أدخل أجل الإذن وأيام الاحتفاظ بأعداد صحيحة.');
@@ -172,7 +182,7 @@ export async function postSecondaryPreview(request: Request, env: Env, ctx: Requ
     periodYield: estimate.periodYieldPercent,
     remainingDays: input.originalTenorDays - input.holdingDays,
   };
-  await recordLastRun(ctx, account.id, 'secondary', input, answer);
+  if (!isReadOnly(account)) await recordLastRun(ctx, account.id, 'secondary', input, answer);
   return json(answer);
 }
 
@@ -206,7 +216,7 @@ export async function getEntriesPage(
   ctx: RequestContext,
 ): Promise<Response> {
   const session = await requireSession(request, env, ctx);
-  const account = requireActive(session);
+  const account = requireReadable(session);
   const url = new URL(request.url);
   const offset = Number.parseInt(url.searchParams.get('offset') ?? '0', 10);
   const limit = Number.parseInt(url.searchParams.get('limit') ?? '60', 10);
@@ -226,7 +236,7 @@ export async function getBillsPage(
   ctx: RequestContext,
 ): Promise<Response> {
   const session = await requireSession(request, env, ctx);
-  const account = requireActive(session);
+  const account = requireReadable(session);
   const url = new URL(request.url);
   const offset = Number.parseInt(url.searchParams.get('offset') ?? '0', 10);
   const limit = Number.parseInt(url.searchParams.get('limit') ?? String(WALLET_PAGE_SIZE), 10);
@@ -241,7 +251,7 @@ export async function getBillsPage(
 /** POST /v1/ledger/bills */
 export async function postBill(request: Request, env: Env, ctx: RequestContext): Promise<Response> {
   const session = await requireSession(request, env, ctx);
-  const account = requireActive(session);
+  const account = requireWritable(session);
   const body = await readJson<BillInput>(request);
   const issueDate = isoDate(body?.issueDate, 'issueDate');
   const text = note(body.note);
@@ -349,7 +359,7 @@ export function parseBillId(value: string): number {
 /** PATCH /v1/ledger/bills/{id}: every field carries the version the client last saw. */
 export async function patchBill(request: Request, env: Env, id: string, ctx: RequestContext): Promise<Response> {
   const session = await requireSession(request, env, ctx);
-  const account = requireActive(session);
+  const account = requireWritable(session);
   const billId = parseBillId(id);
 
   const body = await readJson<BillInput & Record<string, unknown>>(request);
@@ -447,7 +457,7 @@ export async function patchBill(request: Request, env: Env, id: string, ctx: Req
 /** POST /v1/ledger/bills/{id}/confirm: one field from the bank statement at a time. */
 export async function postConfirm(request: Request, env: Env, id: string, ctx: RequestContext): Promise<Response> {
   const session = await requireSession(request, env, ctx);
-  const account = requireActive(session);
+  const account = requireWritable(session);
   const billId = parseBillId(id);
 
   const body = await readJson<{ field?: string; value?: unknown; version?: number }>(request);
@@ -504,7 +514,7 @@ export async function postConfirm(request: Request, env: Env, id: string, ctx: R
  */
 export async function wipeBills(request: Request, env: Env, ctx: RequestContext): Promise<Response> {
   const session = await requireSession(request, env, ctx);
-  const account = requireActive(session);
+  const account = requireWritable(session);
   requireAdmin(session);
 
   const body = await readJson<{ confirm?: string }>(request);
@@ -532,7 +542,7 @@ export async function wipeBills(request: Request, env: Env, ctx: RequestContext)
 /** DELETE /v1/ledger/bills/{id}?version=N */
 export async function deleteBill(request: Request, env: Env, id: string, ctx: RequestContext): Promise<Response> {
   const session = await requireSession(request, env, ctx);
-  const account = requireActive(session);
+  const account = requireWritable(session);
   const billId = parseBillId(id);
 
   const url = new URL(request.url);
@@ -578,7 +588,7 @@ export async function deleteBill(request: Request, env: Env, id: string, ctx: Re
  */
 export async function getExport(request: Request, env: Env, ctx: RequestContext): Promise<Response> {
   const session = await requireSession(request, env, ctx);
-  const account = requireActive(session);
+  const account = requireReadable(session);
 
   const rows = await withAccount(ctx.db(), account.id, (tx) => loadBills(tx, account.id), { retry: true });
   const today = cairoToday();

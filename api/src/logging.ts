@@ -1,7 +1,9 @@
 /** Only fixed event codes and known SQL metadata belong in Worker logs. */
 export type WorkerEvent = 'database_rejected' | 'database_disconnected' | 'uncaught_error'
   | 'code_counter_failed' | 'telegram_unreachable' | 'telegram_rejected'
-  | 'trash_purged' | 'trash_purge_failed';
+  | 'trash_purged' | 'trash_purge_failed'
+  | 'subscriptions_expired' | 'subscription_sweep_failed'
+  | 'api_throttle_pruned' | 'api_throttle_prune_failed';
 
 export function databaseErrorLog(error: unknown): Record<string, string> {
   const source = (error ?? {}) as { code?: unknown; constraint?: unknown; column?: unknown };
@@ -19,4 +21,13 @@ export function databaseErrorLog(error: unknown): Record<string, string> {
 
 export function logWorkerError(event: WorkerEvent, databaseError?: unknown): void {
   console.error(event, databaseError === undefined ? {} : databaseErrorLog(databaseError));
+}
+
+/**
+ * A fixed event code and counts, for the scheduled work that succeeds: how many
+ * subscriptions lapsed, how many counter rows were pruned. Same rule as above -
+ * codes and counts, never a row's contents.
+ */
+export function logWorkerEvent(event: WorkerEvent, detail: Record<string, number> = {}): void {
+  console.log(event, detail);
 }

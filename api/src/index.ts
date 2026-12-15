@@ -1,6 +1,6 @@
 import { deleteDevice, getDevices } from './handlers/devices';
 import { getFees, postFees, postFeesPreview } from './handlers/fees';
-import { logWorkerError } from './logging';
+import { logWorkerError, logWorkerEvent } from './logging';
 export { databaseErrorLog } from './logging';
 import { ApiError, jsonError, mapDatabaseError } from './errors';
 import { allowedOrigins, corsHeaders, withCors } from './cors';
@@ -11,6 +11,7 @@ import { health } from './handlers/health';
 import { getFeed } from './handlers/feed';
 import { getMe, postClaimCode, postGoogle, postLogout } from './handlers/auth';
 import {
+  getAuditLog,
   getDbDiagnostics,
   patchSubscription,
   postApprove,
@@ -25,7 +26,7 @@ import { postScrape } from './handlers/scrape';
 import { postInvestmentPreview } from './handlers/investment';
 import { postTelegramLink, postTelegramSelfTest, postTelegramSend, postTelegramWebhook } from './handlers/telegram';
 import { getAccountExport, postConsent, postDeleteAccount } from './handlers/account';
-import { postMarkRead } from './handlers/notifications';
+import { getNotificationPrefs, patchNotificationPrefs, postMarkRead } from './handlers/notifications';
 import {
   deleteBill,
   wipeBills,
@@ -42,6 +43,9 @@ import {
   postSecondaryPreview,
 } from './handlers/ledger';
 import type { Env } from './env';
+import { expireLapsedSubscriptions, warnExpiringSubscriptions } from './accounts';
+import { pruneApiThrottle } from './api-throttle';
+import { cairoToday } from './market';
 
 type Params = Record<string, string>;
 type Handler = (request: Request, env: Env, params: Params, ctx: RequestContext) => Promise<Response>;
@@ -65,6 +69,8 @@ const routes: Route[] = [
   { method: 'POST', pattern: /^\/v1\/account\/delete$/, handler: (r, env, _p, ctx) => postDeleteAccount(r, env, ctx) },
   { method: 'POST', pattern: /^\/v1\/account\/consent$/, handler: (r, env, _p, ctx) => postConsent(r, env, ctx) },
   { method: 'POST', pattern: /^\/v1\/notifications\/read$/, handler: (r, env, _p, ctx) => postMarkRead(r, env, ctx) },
+  { method: 'GET', pattern: /^\/v1\/account\/notifications\/prefs$/, handler: (r, env, _p, ctx) => getNotificationPrefs(r, env, ctx) },
+  { method: 'PATCH', pattern: /^\/v1\/account\/notifications\/prefs$/, handler: (r, env, _p, ctx) => patchNotificationPrefs(r, env, ctx) },
   { method: 'GET', pattern: /^\/v1\/snapshot$/, handler: (r, env, _p, ctx) => getSnapshot(r, env, ctx) },
   { method: 'GET', pattern: /^\/v1\/ledger\/export$/, handler: (r, env, _p, ctx) => getExport(r, env, ctx) },
   { method: 'GET', pattern: /^\/v1\/ledger\/bills$/, handler: (r, env, _p, ctx) => getBillsPage(r, env, ctx) },
@@ -130,6 +136,7 @@ const routes: Route[] = [
   { method: 'POST', pattern: /^\/v1\/telegram\/webhook\/([^/]+)$/, handler: (r, env, p, ctx) => postTelegramWebhook(r, env, p.id ?? '', ctx) },
   { method: 'POST', pattern: /^\/v1\/account\/telegram\/test$/, handler: (r, env, _p, ctx) => postTelegramSelfTest(r, env, ctx) },
   { method: 'GET', pattern: /^\/v1\/admin\/db$/, handler: (r, env, _p, ctx) => getDbDiagnostics(r, env, ctx) },
+  { method: 'GET', pattern: /^\/v1\/admin\/audit$/, handler: (r, env, _p, ctx) => getAuditLog(r, env, ctx) },
   {
     method: 'POST',
     pattern: /^\/v1\/admin\/accounts\/([^/]+)\/remind$/,
@@ -160,13 +167,42 @@ async function route(request: Request, env: Env, ctx: RequestContext): Promise<R
 }
 
 export default {
-  /** أ٢: the daily sweep. A failure is logged and retried by the next run. */
+  /**
+   * أ٢: the daily sweep. Each job is separate, so one failure never skips the
+   * others, and each is logged with a fixed code and retried by the next run.
+   */
   async scheduled(_event: unknown, env: Env, _ctx: ExecutionContext): Promise<void> {
+    const db = createDb(env);
     try {
-      const removed = await purgeExpiredTrash(createDb(env));
-      if (removed > 0) logWorkerError('trash_purged');
+      const removed = await purgeExpiredTrash(db);
+      if (removed > 0) logWorkerEvent('trash_purged', { removed });
     } catch {
       logWorkerError('trash_purge_failed');
+    }
+    try {
+      // A lapsed subscription becomes 'readOnly' once its grace month is over
+      // (023). requireReadable/requireWritable already apply the rule on the
+      // date itself, so this only brings the stored row, and the admin panel,
+      // in line with it.
+      const lapsed = await expireLapsedSubscriptions(db, cairoToday());
+      if (lapsed > 0) logWorkerEvent('subscriptions_expired', { lapsed });
+    } catch {
+      logWorkerError('subscription_sweep_failed');
+    }
+    try {
+      // The expiry warning, inside the app only: one notification row per
+      // subscription period, written when the date is inside the window. Nothing
+      // goes to Telegram.
+      const warned = await warnExpiringSubscriptions(db, cairoToday());
+      if (warned > 0) logWorkerEvent('subscriptions_expired', { warned });
+    } catch {
+      logWorkerError('subscription_sweep_failed');
+    }
+    try {
+      const pruned = await pruneApiThrottle(db);
+      if (pruned > 0) logWorkerEvent('api_throttle_pruned', { pruned });
+    } catch {
+      logWorkerError('api_throttle_prune_failed');
     }
   },
 

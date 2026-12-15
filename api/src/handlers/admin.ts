@@ -4,9 +4,9 @@ import { json, readJson } from '../http';
 import type { Env } from '../env';
 import type { RequestContext } from '../request-context';
 import { assertMultiAccountEnabled, postgresAccounts } from '../accounts';
-import { sendTelegramMessage } from '../telegram';
+import { sendAccountAlert } from '../telegram';
 import { CODE_TTL_HOURS, assertCodeTtlHours, generateCode, hashCode, insertCode, requireCodeSecret } from '../codes';
-import { cairoStamp, daysLeft, dmy, hoursLeft } from '../format';
+import { cairoStamp, daysLeft, dmy, hoursLeft, ISO_TIMESTAMP_SQL } from '../format';
 import { requireAdmin, requireSession } from './auth';
 
 /**
@@ -239,8 +239,88 @@ export async function postRemind(request: Request, env: Env, id: string, ctx: Re
   const text = target.paidUntil
     ? `تذكير من حاسبة أذون الخزانة: ينتهي اشتراكك بتاريخ ${dmy(target.paidUntil)}.`
     : 'تذكير من حاسبة أذون الخزانة: لا يوجد تاريخ اشتراك مسجّل لحسابك.';
-  const sent = await sendTelegramMessage(env, target.telegramChatId, text);
+  // kind 'account': a renewal reminder is never suppressed by a customer's alert
+  // preferences, and it goes through the same guarded send as every other message.
+  const sent = await sendAccountAlert(env, target, 'account', text);
   return json({ ok: true, messageId: sent.messageId });
+}
+
+/**
+ * GET /v1/admin/audit?limit=50&before=<id>: the audit trail, read back.
+ *
+ * sql/012 made the table write-only: every admin action inserted a row and no
+ * grant, policy or route could read one. A log nobody can read is not a trail.
+ * This returns the newest rows first, with the actor and the target resolved to
+ * their emails so a row says who did what to whom without a second call.
+ *
+ * `before` is the `id` of the last row of the previous page, and the answer
+ * carries `nextBefore` (null at the end), so paging never uses an offset that
+ * shifts when a new action lands mid-read. Admin only, enforced twice: here and
+ * by the read policy in sql/020.
+ */
+export async function getAuditLog(request: Request, env: Env, ctx: RequestContext): Promise<Response> {
+  const session = await requireSession(request, env, ctx);
+  requireAdmin(session);
+
+  const url = new URL(request.url);
+  const rawLimit = Number(url.searchParams.get('limit') ?? '50');
+  const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(Math.trunc(rawLimit), 1), 200) : 50;
+  const beforeRaw = url.searchParams.get('before');
+  let before: string | null = null;
+  if (beforeRaw !== null && beforeRaw !== '') {
+    if (!/^\d{1,18}$/.test(beforeRaw)) {
+      throw new ApiError(400, 'invalid_input', 'قيمة before غير صالحة.');
+    }
+    before = beforeRaw;
+  }
+
+  const rows = await withAccount(
+    ctx.db(),
+    session.account.id,
+    (tx) =>
+      tx.unsafe<
+        {
+          id: string;
+          action: string;
+          happened_at: string;
+          actor_id: string;
+          actor_email: string;
+          target_id: string | null;
+          target_email: string | null;
+        }[]
+      >(
+        `select a.id::text as id,
+                a.action,
+                ${ISO_TIMESTAMP_SQL('a.happened_at')} as happened_at,
+                a.actor_id::text as actor_id,
+                actor.email as actor_email,
+                a.target_id::text as target_id,
+                target.email as target_email
+           from admin_audit a
+           join accounts actor on actor.id = a.actor_id
+           left join accounts target on target.id = a.target_id
+          where ($1::bigint is null or a.id < $1::bigint)
+          order by a.id desc
+          limit $2`,
+        [before, limit],
+      ),
+    { retry: true },
+  );
+
+  const last = rows[rows.length - 1];
+  return json({
+    rows: rows.map((row) => ({
+      id: row.id,
+      action: row.action,
+      happenedAt: row.happened_at,
+      actorId: row.actor_id,
+      actorEmail: row.actor_email,
+      targetId: row.target_id,
+      targetEmail: row.target_email,
+    })),
+    // The id to send back as `before`; null means this was the last page.
+    nextBefore: rows.length === limit && last ? last.id : null,
+  });
 }
 
 /**

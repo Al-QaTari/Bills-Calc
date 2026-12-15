@@ -12,7 +12,8 @@ import {
   round2,
 } from '../money';
 import type { RequestContext } from '../request-context';
-import { requireActive, requireSession } from './auth';
+import { requireReadable, requireWritable, requireSession } from './auth';
+import { isReadOnly } from '../accounts';
 
 /**
  * POST /v1/ledger/investment-preview: «لو استثمرت».
@@ -35,7 +36,7 @@ export async function postInvestmentPreview(
   env: Env,
   ctx: RequestContext,
 ): Promise<Response> {
-  const account = requireActive(await requireSession(request, env, ctx));
+  const account = requireReadable(await requireSession(request, env, ctx));
   const body = (await readJson<Body>(request)) ?? {};
   const amount = Number(body.amount);
   if (!Number.isFinite(amount) || amount <= 0 || amount > AMOUNT_MAX) {

@@ -7,7 +7,8 @@ import { SESSION_TTL_DAYS, summarizeSessions } from '../session';
 import { walletView, type BillRow } from '../ledgerView';
 import { accountSummary } from '../accounts';
 import type { Account } from '../accounts';
-import { requireActive, requireAdmin, requireSession } from './auth';
+import { requireReadable, requireWritable, requireAdmin, requireSession } from './auth';
+import { rightsFingerprint } from '../accounts';
 import { cacheDelete, cacheGet, cacheSet, snapshotKey } from '../redis';
 
 /**
@@ -238,6 +239,9 @@ async function notificationsBlock(tx: Sql, account: Account, currentSessionId: s
     // How long a session lasts, so the app can say it without hard-coding 7.
     sessionLifetimeDays: SESSION_TTL_DAYS,
     phoneAlertsEnabled: false,
+    // The two switchable kinds (sql/022), so the screen renders the switches
+    // without a second call. Security and account messages are always sent.
+    prefs: { market: account.notifyMarket, maturity: account.notifyMaturity },
     unreadCount: items.filter((item) => item.tone === 'unread').length,
     items,
   };
@@ -417,12 +421,15 @@ export async function etagFor(accountId: string, body: unknown): Promise<string>
 
 export async function getSnapshot(request: Request, env: Env, ctx: RequestContext): Promise<Response> {
   const session = await requireSession(request, env, ctx);
-  const account = requireActive(session);
+  const account = requireReadable(session);
 
   // Read-through cache: the same snapshot for every device of this account for a
   // few seconds. Every write deletes the key (snapshotAfter below), so a stale
   // screen cannot outlive the write that changed it.
-  const cached = await cacheGet(env, snapshotKey(account.id));
+  // The key carries the rights the body was built under, so a copy from before a
+  // grace month ended (or before a renewal) can never answer after it.
+  const cacheKey = snapshotKey(account.id, rightsFingerprint(account));
+  const cached = await cacheGet(env, cacheKey);
   if (cached !== null) {
     try {
       const parsed = JSON.parse(cached) as SnapshotBody;
@@ -432,7 +439,7 @@ export async function getSnapshot(request: Request, env: Env, ctx: RequestContex
       }
       return Response.json(parsed, { headers: { ETag: cachedEtag, 'x-cache': 'HIT' } });
     } catch {
-      await cacheDelete(env, snapshotKey(account.id));
+      await cacheDelete(env, cacheKey);
     }
   }
 
@@ -456,7 +463,7 @@ export async function getSnapshot(request: Request, env: Env, ctx: RequestContex
   if (request.headers.get('if-none-match') === etag) {
     return new Response(null, { status: 304, headers: { ETag: etag } });
   }
-  await cacheSet(env, snapshotKey(account.id), JSON.stringify(body), SNAPSHOT_CACHE_SECONDS);
+  await cacheSet(env, cacheKey, JSON.stringify(body), SNAPSHOT_CACHE_SECONDS);
   return Response.json(body, { headers: { ETag: etag, 'x-cache': 'MISS' } });
 }
 
@@ -471,7 +478,7 @@ export async function getSnapshot(request: Request, env: Env, ctx: RequestContex
 export async function postRefresh(request: Request, env: Env, ctx: RequestContext): Promise<Response> {
   const session = await requireSession(request, env, ctx);
   requireAdmin(session);
-  const account = requireActive(session);
+  const account = requireReadable(session);
 
   const body = await withAccount(
     ctx.db(),
@@ -499,7 +506,7 @@ export async function snapshotAfter(
 ): Promise<SnapshotBody> {
   // Every mutation comes through here, so this is the one place the cache has to
   // be told that this account's snapshot is no longer what the server would say.
-  if (env) await cacheDelete(env, snapshotKey(account.id));
+  if (env) await cacheDelete(env, snapshotKey(account.id, rightsFingerprint(account)));
   return assemble(tx, account, { currentSessionId, multiAccountEnabled: env?.MULTI_ACCOUNT_ENABLED === '1' });
 }
 

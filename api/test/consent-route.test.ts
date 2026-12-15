@@ -5,6 +5,8 @@ import consentSql from '../sql/008_consent.sql?raw';
 import deletedBillsSql from '../sql/011_deleted_bill_exports.sql?raw';
 import throttleSql from '../sql/006_auth_throttle.sql?raw';
 import lookupSql from '../sql/016_auth_lookup.sql?raw';
+import apiThrottleSql from '../sql/019_api_throttle.sql?raw';
+import prefsSql from '../sql/022_notification_prefs.sql?raw';
 import { postGoogle } from '../src/handlers/auth';
 import { postConsent } from '../src/handlers/account';
 import { signSession } from '../src/session';
@@ -66,6 +68,8 @@ live('the consent route records the acceptance once', () => {
     await db.exec(accountsSql);
     await db.exec(consentSql);
     await db.exec(sessionsSql);
+    await db.exec(apiThrottleSql);
+    await db.exec(prefsSql);
     await db.query(
       `insert into accounts (id, google_sub, email, name, state, is_admin, session_version)
        values ($1::uuid, 'sub-consent', 'a@example.com', 'مستخدم', 'active', false, 1)`,
@@ -144,7 +148,7 @@ live('Google sign-in consent', () => {
       await db.exec("create role bills_api");
       // 016: sign-in finds the account by subject through the one function
       // allowed outside a scoped transaction.
-      for (const sql of [accountsSql, sessionsSql, consentSql, throttleSql, lookupSql]) await db.exec(sql);
+      for (const sql of [accountsSql, sessionsSql, consentSql, throttleSql, lookupSql, apiThrottleSql, prefsSql]) await db.exec(sql);
       const ctx = { db: () => shim(db) } as unknown as RequestContext;
       const envForTest = { ...env, ADMIN_GOOGLE_SUB: 'admin-test' };
       const request = (accepted: boolean) => new Request('https://api.example.invalid/v1/auth/google', {
@@ -170,7 +174,7 @@ live('private account export and deletion', () => {
     const { getAccountExport, postDeleteAccount } = await import('../src/handlers/account');
     const db = new PGlite!();
     try {
-      for (const sql of [accountsSql, sessionsSql, consentSql, deletedBillsSql]) await db.exec(sql);
+      for (const sql of [accountsSql, sessionsSql, consentSql, deletedBillsSql, apiThrottleSql, prefsSql]) await db.exec(sql);
       await db.exec('create table tbill_purchases (id integer primary key, account_id uuid references accounts(id) on delete cascade, created_on date, note text)');
       const other = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
       await db.query(`insert into accounts (id, google_sub, email, name, state)

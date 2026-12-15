@@ -3,6 +3,8 @@ import accountsSql from '../sql/001_accounts.sql?raw';
 import auditSql from '../sql/012_admin_audit.sql?raw';
 import consentSql from '../sql/008_consent.sql?raw';
 import sessionsSql from '../sql/003_sessions_devices.sql?raw';
+import apiThrottleSql from '../sql/019_api_throttle.sql?raw';
+import prefsSql from '../sql/022_notification_prefs.sql?raw';
 import { postLogout, requireSession } from '../src/handlers/auth';
 import { postIssueCode } from '../src/handlers/admin';
 import { readJsonOptional } from '../src/http';
@@ -63,6 +65,8 @@ const env = { SESSION_SECRET: SECRET, SECRET_CODE: 'separate-code-key-for-testin
 async function seeded() {
   const db = new PGlite!();
   await db.exec(accountsSql);
+  await db.exec(apiThrottleSql);
+  await db.exec(prefsSql);
     await db.exec(consentSql);
   await db.exec(auditSql);
   await db.exec(sessionsSql);

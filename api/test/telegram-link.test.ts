@@ -4,6 +4,8 @@ import isolationSql from '../sql/004_isolation_policies.sql?raw';
 import consentSql from '../sql/008_consent.sql?raw';
 import devicesSql from '../sql/003_sessions_devices.sql?raw';
 import linkSql from '../sql/017_telegram_link.sql?raw';
+import apiThrottleSql from '../sql/019_api_throttle.sql?raw';
+import prefsSql from '../sql/022_notification_prefs.sql?raw';
 import { postTelegramLink, postTelegramWebhook } from '../src/handlers/telegram';
 import { signSession } from '../src/session';
 import type { Env } from '../src/env';
@@ -56,6 +58,8 @@ async function seeded(): Promise<PGliteLike> {
   if (!PGlite) throw new Error('pglite is not installed');
   const db = new PGlite();
   await db.exec(accountsSql);
+  await db.exec(apiThrottleSql);
+  await db.exec(prefsSql);
   await db.exec(consentSql);
   await db.exec(devicesSql);
   await db.exec(`
@@ -65,6 +69,7 @@ async function seeded(): Promise<PGliteLike> {
     grant select, insert, update, delete on sessions to bills_api;
     grant select, insert, update, delete on access_codes to bills_api;
     grant select, insert, update, delete on notifications to bills_api;
+    grant select, insert, update, delete on api_throttle to bills_api;
   `);
   await db.exec(isolationSql);
   await db.exec(linkSql);
