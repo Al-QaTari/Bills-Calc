@@ -286,7 +286,37 @@ def _generate_telegram_message(alert: Dict[str, Any]) -> str:
 # ---------------------------
 # إرسال تنبيه تليجرام (مزامن) — يمكن استدعاؤه عبر asyncio.to_thread
 # ---------------------------
+def _market_alerts_on() -> bool:
+    """تفضيل صاحب الحساب (sql/022): تنبيهات العائد المشتركة ممكن تكون مقفولة من التطبيق.
+
+    الاستعلام مكتوب هنا مش مستورد من وحدة الدفتر بقصد: السحب مستقل عنها، وفيه
+    اختبار بيمنع استيرادها في الملف ده. القاعدة نفسها: صاحب الدفتر هو حساب الأدمن
+    (نفس قاعدة trigger tbill_default_account).
+
+    أي فشل في القراءة معناه "مفعّل": تنبيه عن فلوسه أهم من منعه بسبب قراءة فاشلة.
+    """
+    engine = _ALARM_ENGINE
+    if engine is None:
+        return True
+    try:
+        with engine.connect() as conn:
+            row = conn.execute(
+                text(
+                    "SELECT a.notify_market FROM accounts a "
+                    "WHERE a.is_admin ORDER BY a.created_at, a.id LIMIT 1"
+                )
+            ).fetchone()
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"تعذر فحص تفضيل تنبيهات العائد ({type(e).__name__}): هنبعت")
+        return True
+    return True if row is None else bool(row[0])
+
+
 def _send_telegram_alert_sync(alert: Dict[str, Any]) -> bool:
+    # القرار قبل أي شغل: مفيش رسالة ومفيش علامة "اتبعت" لو التنبيه مقفول.
+    if not _market_alerts_on():
+        logger.info("تنبيهات العائد مقفولة من إعدادات الحساب: مفيش إرسال")
+        return False
     token = os.environ.get("TELEGRAM_BOT_TOKEN")
     chat_id = os.environ.get("TELEGRAM_CHAT_ID")
     if not token or not chat_id:

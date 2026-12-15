@@ -314,6 +314,8 @@ purchases = Table(
     Column("alert_stage", Integer, nullable=True),
     # القيم اللي اتأكدت من كشف الحساب واحدة واحدة (مفاتيح مفصولة بفاصلة). NULL = صف قديم.
     Column("confirmed_fields", String, nullable=True),
+    # صاحب الإذن. في القاعدة uuid؛ هنا String(36) عشان يشتغل زي ما هو على sqlite في الاختبارات.
+    Column("account_id", String(36), nullable=True),
 )
 
 _LEDGER_COLS = [c.name for c in purchases.columns]
@@ -321,6 +323,85 @@ _LEDGER_COLS = [c.name for c in purchases.columns]
 
 _ENGINES: Dict[str, Any] = {}
 _ENSURED: "weakref.WeakSet" = weakref.WeakSet()
+# الحساب اللي كل محرك اتحل عليه مرة واحدة، مش مع كل rerun في Streamlit.
+_ACCOUNT_IDS: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
+
+
+def _resolve_account_id(engine) -> Optional[str]:
+    """
+    صاحب الدفتر: حساب الأدمن الوحيد، بنفس القاعدة اللي في trigger tbill_default_account (002).
+
+    ده اللي بيخلي كل قراءة وكتابة في الدفتر محصورة على حسابه. سايد بايثون بيتصل كمالك
+    الجداول، فالـ RLS اللي بيحمي الـ Worker مش بيحميه: لو استعلام نسي الفلتر، صفوف
+    العملاء بتظهر في محفظته. عشان كده الفلترة هنا إجبارية، ومفيش حالة "شوف الكل".
+
+    بترجع None في حالة واحدة بس: قاعدة قديمة لسه فيها جدول accounts أصلًا (قبل المالتي
+    يوزر). ساعتها مفيش حساب تاني ممكن يملك صفوف، فمفيش حاجة تتفلتر. لو الجدول موجود
+    ومفيش فيه حساب أدمن، دي مش "مفيش فلترة"، دي خطأ بيتوقف عنده بصراحة.
+    """
+    from sqlalchemy import inspect, text
+
+    if "accounts" not in inspect(engine).get_table_names():
+        logger.warning(
+            "ledger: no accounts table, single-account schema: the ledger is not filtered"
+        )
+        return None
+    with engine.connect() as conn:
+        row = conn.execute(
+            # من غير ::text: الاستعلام ده بيشتغل على Postgres وأيضًا على sqlite في الاختبارات.
+            text(
+                "select id from accounts where is_admin order by created_at, id limit 1"
+            )
+        ).fetchone()
+    if row is None or row[0] is None:
+        raise LedgerUnavailable(
+            "مفيش حساب أدمن في جدول accounts: الدفتر مش هيعرف يقرا مين صاحبه، ووقفنا بدل ما نعرض كل الصفوف."
+        )
+    return str(row[0])
+
+
+def _account_id_for(engine) -> Optional[str]:
+    cached = _ACCOUNT_IDS.get(engine)
+    if cached is not None:
+        return cached
+    resolved = _resolve_account_id(engine)
+    _ACCOUNT_IDS[engine] = resolved
+    return resolved
+
+
+def alert_preference(kind: str, engine=None) -> bool:
+    """
+    هل نوع التنبيه ده مفعّل لصاحب الدفتر؟ (sql/022)
+
+    موجودة هنا مش على LedgerStore عشان الـ workflow بتاع السحب يسأل قبل ما يبعت
+    تنبيه عائد، من غير ما يبني دفتر كامل. الأنواع اللي مش بتتحكم فيها
+    (security / account) بترجع True دايمًا: مفيش مفتاح ليها أصلًا.
+
+    لو القاعدة مش متاحة أو الأعمدة لسه ما اتضافتش: True. تنبيه عن فلوسه أهم من
+    إننا نمنعه بسبب قراءة تفضيل فشلت.
+    """
+    if kind not in ("market", "maturity"):
+        return True
+    column = "notify_market" if kind == "market" else "notify_maturity"
+    try:
+        from sqlalchemy import inspect, text
+
+        eng = engine if engine is not None else _get_engine()
+        account_id = _account_id_for(eng)
+        if account_id is None:
+            return True
+        columns = {c["name"] for c in inspect(eng).get_columns("accounts")}
+        if column not in columns:
+            return True
+        with eng.connect() as conn:
+            row = conn.execute(
+                text(f"select {column} from accounts where id = :id"),
+                {"id": account_id},
+            ).fetchone()
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"تعذر قراءة تفضيل التنبيه ({type(e).__name__}): هنعتبره مفعّل")
+        return True
+    return True if row is None else bool(row[0])
 
 
 def _get_engine():
@@ -359,7 +440,7 @@ def _get_engine():
 
 
 class LedgerStore:
-    def __init__(self, engine=None):
+    def __init__(self, engine=None, account_id=None):
         # engine بيتمرر في الاختبارات بس. في التشغيل العادي بيتجاب من PostgreSQL.
         self.engine = engine if engine is not None else _get_engine()
         try:
@@ -370,6 +451,18 @@ class LedgerStore:
         except Exception as e:  # noqa: BLE001
             raise LedgerUnavailable(
                 f"تعذر تجهيز جدول الدفتر: {type(e).__name__}"
+            ) from e
+        # صاحب الدفتر. بيتحل من القاعدة مرة واحدة لكل محرك، وممكن يتحدد صراحة في الاختبارات.
+        # فشل الاتصال هنا بيتحوّل لنفس رسالة القاعدة غير المتاحة، مش استثناء سائق خام.
+        try:
+            self.account_id = (
+                account_id if account_id is not None else _account_id_for(self.engine)
+            )
+        except LedgerUnavailable:
+            raise
+        except Exception as e:  # noqa: BLE001
+            raise LedgerUnavailable(
+                f"تعذر تحديد صاحب الدفتر: {type(e).__name__}"
             ) from e
 
     def _ensure_columns(self) -> None:
@@ -391,15 +484,66 @@ class LedgerStore:
                         )
                     )
 
+    def notification_prefs(self) -> Dict[str, bool]:
+        """
+        تفضيلات التنبيهات لصاحب الدفتر (sql/022).
+
+        النوعان اللي بيتحكموا فيهما: market (تنبيهات العائد المشتركة) وmaturity
+        (استحقاق أذون محفظته). رسائل الأمان والحساب مش هنا ومابيتوقفوش أبدًا.
+
+        لو الأعمدة مش موجودة (قاعدة لسه ما اتنفذتش عليها 022) أو القاعدة مش متاحة:
+        الكل مفعّل، لأن تنبيه عن فلوسه أهم من إننا نمنعه بسبب تعذّر قراءة التفضيل.
+        """
+        default = {"market": True, "maturity": True}
+        if self.account_id is None:
+            return default
+        from sqlalchemy import inspect, text
+
+        try:
+            columns = {c["name"] for c in inspect(self.engine).get_columns("accounts")}
+            if not {"notify_market", "notify_maturity"} <= columns:
+                return default
+            with self.engine.connect() as conn:
+                row = conn.execute(
+                    text(
+                        "select notify_market, notify_maturity from accounts where id = :id"
+                    ),
+                    {"id": self.account_id},
+                ).fetchone()
+        except Exception as e:  # noqa: BLE001
+            logger.warning(
+                f"تعذر قراءة تفضيلات التنبيهات ({type(e).__name__}): هنعتبر الكل مفعّل"
+            )
+            return default
+        if row is None:
+            return default
+        return {"market": bool(row[0]), "maturity": bool(row[1])}
+
+    def _scoped(self, stmt):
+        """
+        كل استعلام على الدفتر بيعدي من هنا: صفوف حساب واحد بس.
+
+        لو الحساب مش معروف (قاعدة قديمة من غير جدول accounts) مفيش فلتر، وده آمن
+        لأنه ساعتها مفيش حساب تاني في القاعدة. في أي حالة تانية الفلتر موجود.
+        """
+        if self.account_id is None:
+            return stmt
+        return stmt.where(purchases.c.account_id == self.account_id)
+
     def mark_alerted(self, row_id: int, when: date, stage: int = 2) -> None:
         self.update_row(row_id, {"alerted_on": when, "alert_stage": stage})
 
     def add(self, data: Dict[str, Any]) -> int:
         values = {k: v for k, v in data.items() if k in _LEDGER_COLS and k != "id"}
         values.setdefault("confirmed_fields", "")  # صف جديد: ولا قيمة متأكدة لسه
+        # الصف بيخص صاحب الدفتر صراحة، مش اعتمادًا على trigger القاعدة.
+        if self.account_id is not None:
+            values["account_id"] = self.account_id
         with self.engine.begin() as conn:
             # سقف أمان ضد النمو بلا حدود: بيمنع الإضافة الجديدة بس، ومابيمسحش ولا بيعدّل أي صف قديم
-            total = conn.execute(select(func.count()).select_from(purchases)).scalar()
+            total = conn.execute(
+                self._scoped(select(func.count()).select_from(purchases))
+            ).scalar()
             if int(total or 0) >= C.LEDGER_MAX_ROWS:
                 raise ValueError("LEDGER_MAX_ROWS reached")
             res = conn.execute(insert(purchases).values(**values))
@@ -408,7 +552,7 @@ class LedgerStore:
     def list_all(self) -> List[Dict[str, Any]]:
         with self.engine.connect() as conn:
             rows = conn.execute(
-                select(purchases).order_by(
+                self._scoped(select(purchases)).order_by(
                     purchases.c.issue_date.desc(), purchases.c.id.desc()
                 )
             ).mappings()
@@ -433,7 +577,7 @@ class LedgerStore:
         if include_amounts:
             cols.append(c.face_value)
         with self.engine.connect() as conn:
-            res = conn.execute(select(*cols).order_by(c.id)).mappings()
+            res = conn.execute(self._scoped(select(*cols)).order_by(c.id)).mappings()
             out = []
             for r in res:
                 d = dict(r)
@@ -446,12 +590,16 @@ class LedgerStore:
         values = {k: v for k, v in data.items() if k in _LEDGER_COLS and k != "id"}
         with self.engine.begin() as conn:
             conn.execute(
-                update(purchases).where(purchases.c.id == row_id).values(**values)
+                self._scoped(update(purchases).where(purchases.c.id == row_id)).values(
+                    **values
+                )
             )
 
     def delete_row(self, row_id: int) -> None:
         with self.engine.begin() as conn:
-            conn.execute(delete(purchases).where(purchases.c.id == row_id))
+            conn.execute(
+                self._scoped(delete(purchases).where(purchases.c.id == row_id))
+            )
 
 
 @dataclass

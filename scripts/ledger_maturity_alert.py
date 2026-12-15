@@ -7,6 +7,7 @@
 
 import os
 import sys
+from collections import Counter
 from datetime import date
 
 import requests
@@ -80,18 +81,35 @@ def _reason(e: BaseException) -> str:
     return f"{type(root).__name__} (chain: {names})"
 
 
-def run(today: date, rows, enabled: bool, sender=send, store=None) -> int:
+def run(today: date, rows, enabled: bool, sender=send, store=None, prefs=None) -> int:
     """
     بيرجع عدد التنبيهات المستحقة، أو سالب عدد اللي فشل.
     مفيش علامة "اتبعت" غير بعد نجاح الإرسال، وفي dry-run مفيش علامة خالص.
+
+    في dry-run مفيش نص التنبيه خالص: النص فيه القيمة الاسمية والضريبة والصافي، ولوج
+    Actions في ريبو عام متاح لأي حد. اللي بيتطبع عدد التنبيهات لكل مرحلة والجدول
+    اللي اتقرا - كفاية للتأكد إن الليلة فيها تنبيهات، من غير أي مبلغ.
     """
+    # تفضيل صاحب الدفتر (022): لو قافل تنبيهات الاستحقاق، مفيش رسالة خالص.
+    # الفحص قبل أي شغل: مفيش نص بيتبني ومفيش علامة "اتبعت" بتتكتب.
+    if prefs is not None and not prefs.get("maturity", True):
+        print("maturity alerts are switched off for this account: nothing sent")
+        return 0
+
     alerts = ledger.due_alerts(rows, today)
+    if not enabled:
+        by_stage = Counter(a["stage"] for a in alerts)
+        print(
+            f"[dry-run] table tbill_purchases: {len(alerts)} alert(s) due "
+            "(no message sent, no amounts printed)"
+        )
+        for stage, count in sorted(by_stage.items()):
+            print(f"[dry-run] stage {stage}: {count}")
+        return len(alerts)
+
     failed = 0
     for a in alerts:
         text = ledger.alert_text(a)
-        if not enabled:
-            print("[dry-run]", text)
-            continue
         if sender(text):
             if store is not None:
                 try:
@@ -114,7 +132,13 @@ def main() -> int:
     except Exception as e:  # noqa: BLE001  (من غير تفاصيل اتصال في اللوج)
         print(f"ledger unavailable: {_reason(e)}. nothing sent.")
         return 1
-    n = run(cairo_now().date(), rows, enabled, store=store)
+    n = run(
+        cairo_now().date(),
+        rows,
+        enabled,
+        store=store,
+        prefs=store.notification_prefs(),
+    )
     if n < 0:
         return 1
     print(f"alerts due: {n}, mode: {'SEND' if enabled else 'DRY-RUN'}")
