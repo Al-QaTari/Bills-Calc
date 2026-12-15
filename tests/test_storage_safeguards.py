@@ -400,7 +400,7 @@ def test_backup_script_raises_storage_alert_on_a_really_filled_database(tmp_path
         # حد صغير بالنسبة للحجم الحقيقي: critical كل يوم، والنسخة الاحتياطية لسه بتنجح
         out, gh = run(int(size_mb * 100 / 90) + 1, 1)  # حجمنا = ~90% من الحد
         assert "ALERT storage critical" in out and "size_level=critical" in gh
-        assert "PASS backup saved" in out
+        assert "PASS encrypted backup restored and row-matched" in out
         out, gh = run(int(size_mb * 100 / 75) + 1, 1)  # ~75%: تحذير بس يوم الأحد
         assert "ALERT" not in out and gh == ""
         out, gh = run(int(size_mb * 100 / 75) + 1, 7)
@@ -691,8 +691,7 @@ def test_backup_state_file_describes_the_dump_even_if_the_ledger_changes(tmp_pat
             text=True,
         )
         assert r.returncode == 0, r.stdout + r.stderr
-        assert "INFO ledger changed while the dump was being taken" in r.stdout
-        assert "PASS backup saved" in r.stdout
+        assert "PASS encrypted backup restored and row-matched" in r.stdout
 
         state = subprocess.run(
             ["git", "--git-dir", str(bare), "show", "HEAD:state.txt"],
@@ -700,16 +699,148 @@ def test_backup_state_file_describes_the_dump_even_if_the_ledger_changes(tmp_pat
             text=True,
             check=True,
         ).stdout.splitlines()[0]
+        # The dump uses the exported snapshot from before the pg_dump shim inserted row 3.
         with e.connect() as c:
+            snapshot_fp = c.execute(
+                text(
+                    "select count(*)||'-'||coalesce(md5(string_agg(x::text,'|' order by id)),'-') "
+                    "from tbill_purchases x where id < 3"
+                )
+            ).scalar()
             live = c.execute(
                 text(
                     "select count(*)||'-'||coalesce(md5(string_agg(x::text,'|' order by id)),'-') "
                     "from tbill_purchases x"
                 )
             ).scalar()
-        assert state == live
-        assert state.startswith("3-")  # الصف اللي اتضاف في نص المحاولة الأولى
+        assert state == f"{snapshot_fp}:accounts-table-missing"
+        assert state != f"{live}:accounts-table-missing"
+        assert state.startswith("2-")
     finally:
         e.dispose()
         with base.connect().execution_options(isolation_level="AUTOCOMMIT") as c:
             c.execute(text(f'DROP DATABASE IF EXISTS "{dbname}" WITH (FORCE)'))
+
+
+def _all_table_backup_env(tmp_path, uri, corrupt=False):
+    import pgserver
+
+    pg_bin = os.path.join(os.path.dirname(pgserver.__file__), "pginstall", "bin")
+    shim = tmp_path / "shim"
+    shim.mkdir(exist_ok=True)
+    real = shutil.which("pg_dump", path=f"{pg_bin}:{os.environ['PATH']}")
+    assert real
+    (shim / "pg_dump").write_text(
+        "#!/usr/bin/env bash\n"
+        'if [ "${1:-}" = "--version" ]; then echo "pg_dump (PostgreSQL) 18.0"; exit 0; fi\n'
+        f'exec "{real}" "$@"\n',
+        encoding="utf-8",
+    )
+    (shim / "pg_dump").chmod(0o755)
+    for name in ("psql", "pg_restore"):
+        tool = shutil.which(name, path=f"{pg_bin}:{os.environ['PATH']}")
+        assert tool
+        body = f'#!/usr/bin/env bash\nexec "{tool}" "$@"\n'
+        if name == "pg_restore" and corrupt:
+            body = f"""#!/usr/bin/env bash
+"{tool}" "$@" || exit $?
+if [[ " $* " != *" -l "* ]]; then
+ h=""; u=""; d=""
+ while [ $# -gt 0 ]; do case "$1" in -h) h="$2"; shift 2;; -U) u="$2"; shift 2;; -d) d="$2"; shift 2;; *) shift;; esac; done
+ "{pg_bin}/psql" -X -q -v ON_ERROR_STOP=1 -h "$h" -U "$u" -d "$d" -c 'DELETE FROM public.extra_rows WHERE id=1'
+fi
+"""
+        (shim / name).write_text(body, encoding="utf-8")
+        (shim / name).chmod(0o755)
+    bare = tmp_path / "backup.git"
+    subprocess.run(["git", "init", "--bare", "-q", str(bare)], check=True)
+    env = dict(
+        os.environ,
+        PATH=f"{shim}:{pg_bin}:{os.environ['PATH']}",
+        POSTGRES_URI=uri,
+        BACKUP_PASSPHRASE="test-pass",
+        BACKUP_REPO_URL=f"file://{bare}",
+        PG_SERVER_BIN=pg_bin,
+        MAX_AGE_DAYS="7",
+        STORAGE_LIMIT_MB="100000",
+        DOW="1",
+    )
+    env.pop("GITHUB_OUTPUT", None)
+    return bare, env
+
+
+def test_backup_restores_and_compares_every_table_including_accounts(tmp_path):
+    import pgserver
+
+    pg_bin = os.path.join(os.path.dirname(pgserver.__file__), "pginstall", "bin")
+    version = tmp_path / "version"
+    version.mkdir()
+    real = shutil.which("pg_dump", path=f"{pg_bin}:{os.environ['PATH']}")
+    (version / "pg_dump").write_text(
+        '#!/usr/bin/env bash\nif [ "${1:-}" = "--version" ]; then echo "pg_dump (PostgreSQL) 18"; exit 0; fi\nexec "'
+        + real
+        + '" "$@"\n'
+    )
+    (version / "pg_dump").chmod(0o755)
+    srv = pgserver.get_server(tmp_path / "pg", cleanup_mode="delete")
+    engine = create_engine(srv.get_uri("postgres"))
+    try:
+        with engine.begin() as c:
+            c.execute(
+                text("create table tbill_purchases(id integer primary key,note text)")
+            )
+            c.execute(text("insert into tbill_purchases values(1,'bill')"))
+            c.execute(text("create table accounts(id integer primary key,email text)"))
+            c.execute(text("insert into accounts values(1,'owner@example.test')"))
+            c.execute(
+                text("create table extra_rows(id integer primary key,value text)")
+            )
+            c.execute(text("insert into extra_rows values(1,'a')"))
+        bare, env = _all_table_backup_env(tmp_path, srv.get_uri("postgres"))
+        env["PATH"] = f"{version}:{env['PATH']}"
+        cmd = ["bash", os.path.join(ROOT, "scripts", "db_backup.sh")]
+        first = subprocess.run(cmd, env=env, capture_output=True, text=True)
+        assert first.returncode == 0, first.stdout + first.stderr
+        assert "3 tables" in first.stdout
+        initial = subprocess.run(
+            ["git", "--git-dir", str(bare), "rev-parse", "HEAD"],
+            check=True,
+            text=True,
+            capture_output=True,
+        ).stdout.strip()
+        same = subprocess.run(cmd, env=env, capture_output=True, text=True)
+        assert same.returncode == 0, (
+            same.stdout + same.stderr and "every table matches" in same.stdout
+        )
+        with engine.begin() as c:
+            c.execute(text("update extra_rows set value='changed' where id=1"))
+        newer = subprocess.run(cmd, env=env, capture_output=True, text=True)
+        assert newer.returncode == 0, newer.stdout + newer.stderr
+        assert "retained archive differs" in newer.stdout
+        assert (
+            subprocess.run(
+                ["git", "--git-dir", str(bare), "rev-parse", "HEAD"],
+                check=True,
+                text=True,
+                capture_output=True,
+            ).stdout.strip()
+            != initial
+        )
+        bad = tmp_path / "bad"
+        bad.mkdir()
+        badrepo, badenv = _all_table_backup_env(
+            bad, srv.get_uri("postgres"), corrupt=True
+        )
+        badenv["PATH"] = f"{version}:{badenv['PATH']}"
+        result = subprocess.run(cmd, env=badenv, capture_output=True, text=True)
+        assert result.returncode != 0 and "row-for-row" in result.stdout
+        assert (
+            subprocess.run(
+                ["git", "--git-dir", str(badrepo), "rev-parse", "--verify", "HEAD"],
+                capture_output=True,
+            ).returncode
+            != 0
+        )
+    finally:
+        engine.dispose()
+        srv.cleanup_mode = "stop"

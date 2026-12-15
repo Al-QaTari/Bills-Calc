@@ -2,6 +2,7 @@
 واختبارات النسخ الاحتياطي بتفشل بدل ما تتخطى لما pg_dump يبقى قديم."""
 
 import os
+from pathlib import Path
 
 import yaml
 
@@ -53,7 +54,24 @@ def test_backup_tests_fail_instead_of_skipping_when_pg_dump_is_old():
     assert "pytest.fail(" in helper and "pytest.skip(" not in helper
 
 
-def test_restore_verify_proposal_is_not_committed():
-    # الاقتراح بيتسلّم كملف منفصل لحد ما يتوافق عليه، مش workflow شغال
-    d = os.path.join(ROOT, ".github", "workflows")
-    assert not [n for n in os.listdir(d) if "restore" in n]
+def test_backup_workflow_installs_postgres_server_for_restore_verification():
+    wf = _wf("db_backup.yml")
+    job = wf["jobs"]["backup"]
+    install = next(
+        s["run"] for s in job["steps"] if s.get("name") == "Install pg client 18"
+    )
+    assert "postgresql-18 postgresql-client-18" in install
+    assert "/usr/lib/postgresql/18/bin" in install
+    assert job["timeout-minutes"] >= 30
+
+
+def test_backup_script_verifies_every_table_before_push():
+    sh = Path(ROOT, "scripts", "db_backup.sh").read_text(encoding="utf-8")
+    assert "pg_export_snapshot()" in sh and '--snapshot="$SNAPSHOT_ID"' in sh
+    assert "pg_class" in sh and "c.relkind IN ('r','p','m')" in sh
+    assert "encode(convert_to(row_to_json(t)::text,'UTF8'),'base64')" in sh
+    assert "schema_digest" in sh and "sha256sum" in sh
+    assert "FAIL restored backup does not match source row-for-row" in sh
+    assert sh.index('cmp -s "$W/source.tsv" "$W/restored.tsv"') < sh.index(
+        "git push -q origin HEAD"
+    )
