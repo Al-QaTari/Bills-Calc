@@ -1,66 +1,112 @@
 #!/usr/bin/env bash
-# Encrypted backup of the DB to a PRIVATE git repo. Skips if nothing important changed. Never prints secrets.
-# Env: POSTGRES_URI, BACKUP_PASSPHRASE, BACKUP_REPO_URL (private repo, with token). Optional: KEEP=30 MAX_AGE_DAYS=7
+# Encrypted PostgreSQL backup; restore and compare every user table before push.
 set -euo pipefail
 : "${POSTGRES_URI:?}"; : "${BACKUP_PASSPHRASE:?}"; : "${BACKUP_REPO_URL:?}"
 KEEP=${KEEP:-30}; MAX_AGE_DAYS=${MAX_AGE_DAYS:-7}
+PG_SERVER_BIN=${PG_SERVER_BIN:-/usr/lib/postgresql/18/bin}
 case "$POSTGRES_URI" in *-pooler*) echo "FAIL use the direct (non-pooler) URL"; exit 1;; esac
 [ "$(pg_dump --version | grep -oE '[0-9]+' | head -1)" -ge 17 ] || { echo "FAIL pg_dump older than 17"; exit 1; }
-# storage alert (Neon free = 1000 MB per project): warn at 70%, critical at 85%. Never blocks the backup.
+for tool in initdb pg_ctl; do [ -x "$PG_SERVER_BIN/$tool" ] || { echo "FAIL missing PostgreSQL verifier tool: $PG_SERVER_BIN/$tool"; exit 1; }; done
+export PGOPTIONS="${PGOPTIONS:+$PGOPTIONS }-c DateStyle=ISO,YMD -c TimeZone=UTC -c bytea_output=hex -c extra_float_digits=3"
 LIMIT_MB=${STORAGE_LIMIT_MB:-1000}; DOW=${DOW:-$(date -u +%u)}
-# Neon counts every database on the branch (its own docs query is sum(pg_database_size(datname))), so use that;
-# if the sum query fails, fall back to the current database only. Neither can stop the backup.
 SIZE_MB=$(psql "$POSTGRES_URI" -Atc "select (sum(pg_database_size(datname))/1048576)::int from pg_database" 2>/dev/null || true)
 [[ "$SIZE_MB" =~ ^[0-9]+$ ]] || SIZE_MB=$(psql "$POSTGRES_URI" -Atc "select (pg_database_size(current_database())/1048576)::int" 2>/dev/null || true)
 if [[ "$SIZE_MB" =~ ^[0-9]+$ ]]; then
-  LEVEL=""
-  [ $((SIZE_MB*100)) -ge $((LIMIT_MB*70)) ] && [ "$DOW" = "7" ] && LEVEL=warn   # warning: once a week (Sunday)
-  [ $((SIZE_MB*100)) -ge $((LIMIT_MB*85)) ] && LEVEL=critical                    # critical: every day
+  LEVEL=""; [ $((SIZE_MB*100)) -ge $((LIMIT_MB*70)) ] && [ "$DOW" = "7" ] && LEVEL=warn; [ $((SIZE_MB*100)) -ge $((LIMIT_MB*85)) ] && LEVEL=critical
   echo "INFO storage ${SIZE_MB} MB of ${LIMIT_MB} MB"
   if [ -n "$LEVEL" ] && [ -n "${GITHUB_OUTPUT:-}" ]; then echo "size_level=$LEVEL" >> "$GITHUB_OUTPUT"; echo "size_mb=$SIZE_MB" >> "$GITHUB_OUTPUT"; fi
   [ -n "$LEVEL" ] && echo "ALERT storage $LEVEL"
-else
-  echo "INFO storage size unavailable (skipped)"
-fi
-W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
+else echo "INFO storage size unavailable (skipped)"; fi
+W=$(mktemp -d); DATA=""
+cleanup() { if [ -n "$DATA" ] && [ -f "$DATA/postmaster.pid" ]; then "$PG_SERVER_BIN/pg_ctl" -D "$DATA" -m immediate stop >/dev/null 2>&1 || true; fi; rm -rf "$W"; }
+trap cleanup EXIT
+DATA="$W/pgdata"; SOCK="$W/pgsock"; VERIFY_DB=backup_verify
+mkdir -p "$SOCK"; chmod 700 "$W" "$SOCK"
+"$PG_SERVER_BIN/initdb" -D "$DATA" -U backup_verify --auth=trust --encoding=UTF8 --locale=C >"$W/initdb.log" 2>&1 || { echo "FAIL could not initialize the private PostgreSQL verifier"; exit 1; }
+"$PG_SERVER_BIN/pg_ctl" -D "$DATA" -l "$W/postgres.log" -w -o "-k $SOCK -c listen_addresses='' -c fsync=off -c full_page_writes=off" start >/dev/null 2>&1 || { echo "FAIL private PostgreSQL verifier did not start"; exit 1; }
+psql -X -q -v ON_ERROR_STOP=1 -h "$SOCK" -U backup_verify -d postgres -c 'CREATE ROLE bills_api NOLOGIN' >/dev/null
+psql -X -q -v ON_ERROR_STOP=1 -h "$SOCK" -U backup_verify -d postgres -c "CREATE DATABASE $VERIFY_DB" >/dev/null
+local_psql() { psql -X -q -v ON_ERROR_STOP=1 -h "$SOCK" -U backup_verify -d "$VERIFY_DB" "$@"; }
 git clone -q --depth 1 "$BACKUP_REPO_URL" "$W/r" 2>/dev/null || { echo "FAIL cannot clone the backup repo (token or URL)"; exit 1; }
 cd "$W/r"
-# ledger fingerprint + row count (cheap query, no data printed)
-# البصمة بتغطي جدولين: أذون المحفظة، وحسابات العملاء. قبل كده كانت tbill_purchases
-# بس، فتغيير في accounts (عميل جديد أو اشتراك أو إيقاف) ما كانش بيعمل نسخة، وممكن
-# يستنى لحد MAX_AGE_DAYS. أي تغيير في الاتنين = نسخة.
-ledger_fp() { psql "$POSTGRES_URI" -Atc "select (select count(*)||'-'||coalesce(md5(string_agg(x::text,'|' order by id)),'-') from tbill_purchases x) || ':' || (select count(*)||'-'||coalesce(md5(string_agg(y::text,'|' order by id)),'-') from accounts y)"; }
-H=$(ledger_fp)
-NOW=$(date +%s); LAST=0; OLD=""
-[ -f state.txt ] && { OLD=$(sed -n 1p state.txt); LAST=$(sed -n 2p state.txt); }
-AGE=$(( (NOW-LAST)/86400 ))
-if [ "$H" = "$OLD" ] && [ "$AGE" -lt "$MAX_AGE_DAYS" ]; then echo "SKIP nothing changed in the ledger or the accounts and last backup is $AGE days old"; exit 0; fi
-mkdir -p backups
-# البصمة لازم توصف اللي جوه الملف: لو الدفتر اتغير وهو بيتاخد، بصمة ما قبل النسخ
-# بتوصف حالة تانية، وrestore_drill بيبلّغ FAIL كذاب. بناخد البصمة تاني بعد النسخ،
-# ولو اختلفت بنعيد النسخ (٣ محاولات) بدل ما نكتب state.txt مش مطابق للـ dump.
-attempt=0
-while :; do
-  attempt=$((attempt+1))
-  F="backups/db_$(date -u +%Y%m%d_%H%M%S).dump.gpg"
-  pg_dump "$POSTGRES_URI" -Fc --no-owner --no-acl | gpg --batch --yes --pinentry-mode loopback --symmetric --cipher-algo AES256 --passphrase-fd 3 -o "$F" 3<<<"$BACKUP_PASSPHRASE"
-  H2=$(ledger_fp)
-  if [ "$H" = "$H2" ]; then H=$H2; break; fi
-  rm -f "$F"
-  if [ "$attempt" -ge 3 ]; then echo "FAIL the ledger kept changing while the dump was being taken; nothing was saved, run it again"; exit 1; fi
-  echo "INFO ledger changed while the dump was being taken; taking it again (attempt $((attempt+1)))"
-  H=$H2
-done
-# integrity: decrypt to a temp file and read its table of contents
-# (piping into pg_restore -l breaks: it stops reading early and gpg then fails under pipefail once the dump is bigger than the pipe buffer)
-gpg --batch -q -d --pinentry-mode loopback --passphrase-fd 3 -o "$W/check.dump" "$F" 3<<<"$BACKUP_PASSPHRASE" || { echo "FAIL backup file is not readable"; exit 1; }
-TOC=$(pg_restore -l "$W/check.dump") || { echo "FAIL backup file is not readable"; exit 1; }
-grep -q tbill_purchases <<<"$TOC" || { echo "FAIL backup has no tbill_purchases table"; exit 1; }
-rm -f "$W/check.dump"
-# GitHub blocks any single file over 100 MiB: fail early with a clear reason (nothing is pushed)
+# Preserve the legacy state fingerprint, now covering both wallet bills and customers
+# when the accounts table exists. Older/synthetic schemas get an explicit warning.
+ledger_fp() {
+  local bills accounts has_accounts
+  bills=$(psql "$POSTGRES_URI" -X -qAt -v ON_ERROR_STOP=1 -c "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET TRANSACTION SNAPSHOT '$SNAPSHOT_ID'; SELECT count(*)||'-'||coalesce(md5(string_agg(x::text,'|' ORDER BY id)),'-') FROM tbill_purchases x; ROLLBACK;")
+  has_accounts=$(psql "$POSTGRES_URI" -X -qAt -v ON_ERROR_STOP=1 -c "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET TRANSACTION SNAPSHOT '$SNAPSHOT_ID'; SELECT to_regclass('public.accounts') IS NOT NULL; ROLLBACK;")
+  if [ "$has_accounts" = t ]; then
+    accounts=$(psql "$POSTGRES_URI" -X -qAt -v ON_ERROR_STOP=1 -c "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET TRANSACTION SNAPSHOT '$SNAPSHOT_ID'; SELECT count(*)||'-'||coalesce(md5(string_agg(y::text,'|' ORDER BY id)),'-') FROM public.accounts y; ROLLBACK;")
+  else
+    echo "WARN public.accounts is absent; account rows are not fingerprinted for this older schema" >&2
+    accounts="accounts-table-missing"
+  fi
+  printf '%s:%s' "$bills" "$accounts"
+}
+SNAPSHOT_OPEN=0
+coproc SNAPSHOT_SESSION { stdbuf -oL psql -X -qAt -v ON_ERROR_STOP=1 "$POSTGRES_URI"; }
+SNAPSHOT_PID=$SNAPSHOT_SESSION_PID; SNAPSHOT_IN=${SNAPSHOT_SESSION[1]}; SNAPSHOT_OUT=${SNAPSHOT_SESSION[0]}
+printf '%s\n' 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;' 'SELECT pg_export_snapshot();' >&"$SNAPSHOT_IN"
+IFS= read -r SNAPSHOT_ID <&"$SNAPSHOT_OUT" || { echo "FAIL could not export consistent source snapshot"; exit 1; }
+[[ "$SNAPSHOT_ID" =~ ^[0-9A-Fa-f-]+$ ]] || { echo "FAIL exported snapshot id is invalid"; exit 1; }
+SNAPSHOT_OPEN=1
+close_snapshot() { if [ "$SNAPSHOT_OPEN" = 1 ]; then printf '%s\n' 'ROLLBACK;' '\q' >&"$SNAPSHOT_IN" || true; wait "$SNAPSHOT_PID" 2>/dev/null || true; SNAPSHOT_OPEN=0; fi; }
+trap 'close_snapshot; cleanup' EXIT
+
+# Manifest each user table's exact schema signature, row count and hash of sorted row JSON.
+table_manifest() {
+ local mode="$1" out="$2" uri="${3:-}" ident sql count digest schema_digest; : >"$out"; local -a tables=()
+ if [ "$mode" = source ]; then
+  sql="BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET TRANSACTION SNAPSHOT '$SNAPSHOT_ID'; SELECT format('%I.%I',n.nspname,c.relname) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind IN ('r','p','m') AND n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname !~ '^pg_toast' AND n.nspname !~ '^pg_temp_' ORDER BY n.nspname COLLATE \"C\",c.relname COLLATE \"C\"; ROLLBACK;"
+  psql "$uri" -X -qAt -v ON_ERROR_STOP=1 -c "$sql" >"$W/tables.txt"
+ else
+  local_psql -Atc "SELECT format('%I.%I',n.nspname,c.relname) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind IN ('r','p','m') AND n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname !~ '^pg_toast' AND n.nspname !~ '^pg_temp_' ORDER BY n.nspname COLLATE \"C\",c.relname COLLATE \"C\"" >"$W/tables.txt"
+ fi
+ mapfile -t tables <"$W/tables.txt"; [ "${#tables[@]}" -gt 0 ] || { echo "FAIL no user tables to verify"; return 1; }
+ for ident in "${tables[@]}"; do
+  [[ "$ident" != *$'\t'* && "$ident" != *$'\n'* ]] || { echo "FAIL unsafe table identifier"; return 1; }
+  sql="COPY (SELECT encode(convert_to(row_to_json(t)::text,'UTF8'),'base64') FROM ONLY $ident t ORDER BY row_to_json(t)::text COLLATE \"C\") TO STDOUT;"
+  if [ "$mode" = source ]; then sql="BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET TRANSACTION SNAPSHOT '$SNAPSHOT_ID'; $sql ROLLBACK;"; psql "$uri" -X -qAt -v ON_ERROR_STOP=1 -c "$sql" >"$W/rows"; else local_psql -Atc "$sql" >"$W/rows"; fi
+  count=$(wc -l <"$W/rows" | tr -d ' '); digest=$(sha256sum "$W/rows" | cut -d' ' -f1)
+  sql="SELECT COALESCE(string_agg(format('%s|%s|%s|%s|%s|%s',attnum,attname,format_type(atttypid,atttypmod),attnotnull,attidentity,attgenerated),E'\\n' ORDER BY attnum),'') FROM pg_attribute WHERE attrelid='$ident'::regclass AND attnum>0 AND NOT attisdropped;"
+  if [ "$mode" = source ]; then sql="BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET TRANSACTION SNAPSHOT '$SNAPSHOT_ID'; $sql ROLLBACK;"; psql "$uri" -X -qAt -v ON_ERROR_STOP=1 -c "$sql" >"$W/schema"; else local_psql -Atc "$sql" >"$W/schema"; fi
+  schema_digest=$(sha256sum "$W/schema" | cut -d' ' -f1)
+  [[ "$count" =~ ^[0-9]+$ && "$digest" =~ ^[0-9a-f]{64}$ && "$schema_digest" =~ ^[0-9a-f]{64}$ ]] || { echo "FAIL could not fingerprint $ident"; return 1; }
+  printf '%s\t%s\t%s\t%s\n' "$ident" "$count" "$schema_digest" "$digest" >>"$out"
+ done
+}
+verify_archive() {
+ local archive="$1" label="$2" toc; [ -f "$archive" ] || return 1; rm -f "$W/check.dump"
+ gpg --batch -q -d --pinentry-mode loopback --passphrase-fd 3 -o "$W/check.dump" "$archive" 3<<<"$BACKUP_PASSPHRASE" 2>"$W/gpg.err" || return 1
+ toc=$(pg_restore -l "$W/check.dump" 2>/dev/null) || return 1; grep -q tbill_purchases <<<"$toc" || return 1
+ psql -X -q -v ON_ERROR_STOP=1 -h "$SOCK" -U backup_verify -d postgres -c "DROP DATABASE $VERIFY_DB" >/dev/null
+ psql -X -q -v ON_ERROR_STOP=1 -h "$SOCK" -U backup_verify -d postgres -c 'CREATE ROLE bills_api NOLOGIN' >/dev/null 2>&1 || true
+ psql -X -q -v ON_ERROR_STOP=1 -h "$SOCK" -U backup_verify -d postgres -c "CREATE DATABASE $VERIFY_DB" >/dev/null
+ pg_restore --no-owner --no-acl --exit-on-error -h "$SOCK" -U backup_verify -d "$VERIFY_DB" "$W/check.dump" >"$W/restore.log" 2>&1 || { echo "INFO retained archive restore failed; replacing it"; return 1; }
+ table_manifest restored "$W/restored.tsv" || return 1
+ if ! cmp -s "$W/source.tsv" "$W/restored.tsv"; then echo "INFO retained archive differs from source; replacing it"; return 1; fi
+ rm -f "$W/check.dump"; echo "INFO $label archive restored and every table matches source row-for-row"; return 0
+}
+NOW=$(date +%s); LAST=0; [ -f state.txt ] && LAST=$(sed -n 2p state.txt); [[ "$LAST" =~ ^[0-9]+$ ]] || LAST=0
+AGE=$(((NOW-LAST)/86400)); LATEST=$(ls -1t backups/*.gpg 2>/dev/null | head -1 || true)
+if [ -n "$LATEST" ] && [ "$AGE" -lt "$MAX_AGE_DAYS" ]; then
+ table_manifest source "$W/source.tsv" "$POSTGRES_URI"
+ if verify_archive "$LATEST" retained; then echo "SKIP retained backup verified against all source tables ($AGE days old)"; exit 0; fi
+fi
+mkdir -p backups; table_manifest source "$W/source.tsv" "$POSTGRES_URI"
+F="backups/db_$(date -u +%Y%m%d_%H%M%S)_$$.dump.gpg"
+pg_dump "$POSTGRES_URI" -Fc --no-owner --no-acl --snapshot="$SNAPSHOT_ID" | gpg --batch --yes --pinentry-mode loopback --symmetric --cipher-algo AES256 --passphrase-fd 3 -o "$F" 3<<<"$BACKUP_PASSPHRASE"
+rm -f "$W/check.dump"; gpg --batch -q -d --pinentry-mode loopback --passphrase-fd 3 -o "$W/check.dump" "$F" 3<<<"$BACKUP_PASSPHRASE" 2>"$W/gpg.err" || { echo "FAIL backup unreadable"; exit 1; }
+TOC=$(pg_restore -l "$W/check.dump") || { echo "FAIL backup unreadable"; exit 1; }; grep -q tbill_purchases <<<"$TOC" || { echo "FAIL backup has no tbill_purchases table"; exit 1; }
+psql -X -q -v ON_ERROR_STOP=1 -h "$SOCK" -U backup_verify -d postgres -c "DROP DATABASE $VERIFY_DB" >/dev/null
+psql -X -q -v ON_ERROR_STOP=1 -h "$SOCK" -U backup_verify -d postgres -c 'CREATE ROLE bills_api NOLOGIN' >/dev/null 2>&1 || true
+psql -X -q -v ON_ERROR_STOP=1 -h "$SOCK" -U backup_verify -d postgres -c "CREATE DATABASE $VERIFY_DB" >/dev/null
+pg_restore --no-owner --no-acl --exit-on-error -h "$SOCK" -U backup_verify -d "$VERIFY_DB" "$W/check.dump" >"$W/restore.log" 2>&1 || { echo "FAIL fresh backup could not be restored"; exit 1; }
+table_manifest restored "$W/restored.tsv"
+if ! cmp -s "$W/source.tsv" "$W/restored.tsv"; then echo "FAIL restored backup does not match source row-for-row; nothing pushed"; diff -u "$W/source.tsv" "$W/restored.tsv" | head -40 || true; exit 1; fi
 [ "$(stat -c %s "$F")" -lt 99614720 ] || { echo "FAIL backup is over 95 MB, GitHub blocks files over 100 MB. Shrink the DB first (scripts/db_maintenance.py)"; exit 1; }
-printf '%s\n%s\n' "$H" "$NOW" > state.txt
-ls -1t backups/*.gpg | tail -n +$((KEEP+1)) | xargs -r rm -f
+H=$(ledger_fp); printf '%s\n%s\n' "$H" "$NOW" > state.txt; close_snapshot
+mapfile -t OLD_BACKUPS < <(ls -1t backups/*.gpg 2>/dev/null | tail -n +$((KEEP+1))); for old in "${OLD_BACKUPS[@]}"; do rm -f "$old"; done
 git add -A; git -c user.name=backup-bot -c user.email=backup@invalid commit -qm "backup $(date -u +%F)"
 git push -q origin HEAD 2>/dev/null || { echo "FAIL push to backup repo"; exit 1; }
-echo "PASS backup saved ($(du -h "$F" | cut -f1) encrypted), kept last $KEEP"
+echo "PASS encrypted backup restored and row-matched across $(wc -l <"$W/source.tsv") tables; kept $KEEP"
