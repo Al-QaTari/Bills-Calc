@@ -24,10 +24,10 @@ describe('the Upstash cache', () => {
   it('reads and writes with the bearer token and an expiry', async () => {
     const fetchMock = vi.fn(async (url: string) => new Response(JSON.stringify({ result: 'value' })));
     vi.stubGlobal('fetch', fetchMock);
-    expect(await cacheGet(env(), snapshotKey('acct-1'))).toBe('value');
-    await cacheSet(env(), snapshotKey('acct-1'), 'body', 20);
+    expect(await cacheGet(env(), snapshotKey('acct-1', '2026-12-15|active|2027-01-01'))).toBe('value');
+    await cacheSet(env(), snapshotKey('acct-1', '2026-12-15|active|2027-01-01'), 'body', 20);
     const [url, init] = fetchMock.mock.calls[1] as unknown as [string, RequestInit];
-    expect(url).toBe('https://eu1-example.upstash.io/set/bills%3Asnapshot%3Aacct-1?EX=20');
+    expect(url).toBe('https://eu1-example.upstash.io/set/bills%3Asnapshot%3Aacct-1%3A2026-12-15%7Cactive%7C2027-01-01?EX=20');
     expect((init.headers as Record<string, string>).authorization).toBe('Bearer token');
   });
 

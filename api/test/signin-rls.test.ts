@@ -4,6 +4,8 @@ import consentSql from '../sql/008_consent.sql?raw';
 import deviceSql from '../sql/003_sessions_devices.sql?raw';
 import isolationSql from '../sql/004_isolation_policies.sql?raw';
 import lookupSql from '../sql/016_auth_lookup.sql?raw';
+import apiThrottleSql from '../sql/019_api_throttle.sql?raw';
+import prefsSql from '../sql/022_notification_prefs.sql?raw';
 import { postgresAccounts } from '../src/accounts';
 import type { Sql } from '../src/db';
 
@@ -82,6 +84,8 @@ async function seeded(): Promise<PGliteLike> {
   if (!PGlite) throw new Error('pglite is not installed');
   const db = new PGlite();
   await db.exec(accountsSql);
+  await db.exec(apiThrottleSql);
+  await db.exec(prefsSql);
   await db.exec(consentSql);
   await db.exec(deviceSql);
   await db.exec(`

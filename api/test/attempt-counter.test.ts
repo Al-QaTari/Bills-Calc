@@ -3,6 +3,8 @@ import accountsSql from '../sql/001_accounts.sql?raw';
 import consentSql from '../sql/008_consent.sql?raw';
 import sessionsSql from '../sql/003_sessions_devices.sql?raw';
 import throttleSql from '../sql/006_auth_throttle.sql?raw';
+import apiThrottleSql from '../sql/019_api_throttle.sql?raw';
+import prefsSql from '../sql/022_notification_prefs.sql?raw';
 import { postClaimCode } from '../src/handlers/auth';
 import { hashCode } from '../src/codes';
 import { signSession } from '../src/session';
@@ -62,6 +64,8 @@ live('a wrong code is counted even though the claim is rolled back', () => {
     const db = new PGlite!();
     await db.exec('create role bills_api;');
     await db.exec(accountsSql);
+  await db.exec(apiThrottleSql);
+  await db.exec(prefsSql);
     await db.exec(consentSql);
     await db.exec(sessionsSql);
     await db.exec(throttleSql);

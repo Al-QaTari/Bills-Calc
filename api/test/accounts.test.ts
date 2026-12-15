@@ -40,6 +40,8 @@ function account(overrides: Partial<Account> = {}): Account {
     isAdmin: true,
     sessionVersion: 1,
     telegramChatId: null,
+    notifyMarket: true,
+    notifyMaturity: true,
     ...overrides,
   };
 }

@@ -1,11 +1,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import accountsSql from '../sql/001_accounts.sql?raw';
 import auditSql from '../sql/012_admin_audit.sql?raw';
+import auditReadSql from '../sql/020_admin_audit_read.sql?raw';
 import consentSql from '../sql/008_consent.sql?raw';
 import sessionsSql from '../sql/003_sessions_devices.sql?raw';
 import { postLogout, requireSession } from '../src/handlers/auth';
 import feeSql from '../sql/013_fee_settings.sql?raw';
+import apiThrottleSql from '../sql/019_api_throttle.sql?raw';
+import prefsSql from '../sql/022_notification_prefs.sql?raw';
 import { patchSubscription, postApprove, postIssueCode, postReject, postResume, postSuspend } from '../src/handlers/admin';
+import { getAuditLog } from '../src/handlers/admin';
 import { postTelegramSelfTest } from '../src/handlers/telegram';
 import { postRemind } from '../src/handlers/admin';
 import { getFees, postFees, postFeesPreview } from '../src/handlers/fees';
@@ -68,8 +72,11 @@ const env = { SESSION_SECRET: SECRET, SECRET_CODE: 'separate-code-key-for-testin
 async function seeded(userState: string) {
   const db = new PGlite!();
   await db.exec(accountsSql);
+  await db.exec(apiThrottleSql);
+  await db.exec(prefsSql);
   await db.exec(consentSql);
   await db.exec(auditSql);
+  await db.exec(auditReadSql);
   await db.exec(sessionsSql);
   await db.exec('create table if not exists tbill_purchases (id bigint primary key)');
   await db.exec(feeSql);
@@ -196,6 +203,98 @@ live('Telegram from the app (ب٨)', () => {
     expect(res.status).toBe(200);
     const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect((JSON.parse(String(init.body)) as { chat_id: string }).chat_id).toBe('555');
+    await t.db.close();
+  });
+});
+
+/**
+ * Item 31: the audit table was write-only. sql/012 granted insert and no read,
+ * and no route existed, so nobody could ever see what the admin did. These
+ * checks pin the read side: newest first, actor and target resolved, admin only,
+ * and paging that never repeats a row.
+ */
+live('reading the audit trail', () => {
+  const log = (t: Awaited<ReturnType<typeof seeded>>, token?: string) =>
+    getAuditLog(
+      new Request('https://api.example.com/v1/admin/audit', {
+        headers: token ? { authorization: `Bearer ${token}` } : { authorization: t.req('/v1/me', 'GET').headers.get('authorization') ?? '' },
+      }),
+      env,
+      t.ctx,
+    );
+
+  it('returns the row an action left, with both emails resolved', async () => {
+    const t = await seeded('active');
+    await postSuspend(t.req(`/v1/admin/accounts/${USER}/suspend`, 'POST'), env, USER, t.ctx);
+    const res = await log(t);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { rows: Record<string, unknown>[]; nextBefore: string | null };
+    expect(body.rows).toHaveLength(1);
+    expect(body.rows[0]).toMatchObject({
+      action: 'account_suspended',
+      actorId: ADMIN,
+      actorEmail: 'a@example.com',
+      targetId: USER,
+      targetEmail: 'u@example.com',
+    });
+    expect(typeof body.rows[0]!.id).toBe('string');
+    expect(typeof body.rows[0]!.happenedAt).toBe('string');
+    expect(body.nextBefore).toBeNull();
+    await t.db.close();
+  });
+
+  it('pages newest first with before, and never repeats a row', async () => {
+    const t = await seeded('active');
+    await postSuspend(t.req(`/v1/admin/accounts/${USER}/suspend`, 'POST'), env, USER, t.ctx);
+    await postResume(t.req(`/v1/admin/accounts/${USER}/resume`, 'POST'), env, USER, t.ctx);
+    const first = (await (await log(t, undefined)).json()) as { rows: { id: string; action: string }[]; nextBefore: string | null };
+    expect(first.rows.map((row) => row.action)).toEqual(['account_resumed', 'account_suspended']);
+    const page = (await (
+      await getAuditLog(
+        new Request(`https://api.example.com/v1/admin/audit?limit=1`, {
+          headers: { authorization: t.req('/v1/me', 'GET').headers.get('authorization') ?? '' },
+        }),
+        env,
+        t.ctx,
+      )
+    ).json()) as { rows: { id: string; action: string }[]; nextBefore: string | null };
+    expect(page.rows.map((row) => row.action)).toEqual(['account_resumed']);
+    expect(page.nextBefore).toBe(page.rows[0]!.id);
+    const older = (await (
+      await getAuditLog(
+        new Request(`https://api.example.com/v1/admin/audit?limit=1&before=${page.nextBefore}`, {
+          headers: { authorization: t.req('/v1/me', 'GET').headers.get('authorization') ?? '' },
+        }),
+        env,
+        t.ctx,
+      )
+    ).json()) as { rows: { action: string }[] };
+    expect(older.rows.map((row) => row.action)).toEqual(['account_suspended']);
+    await t.db.close();
+  });
+
+  it('is refused for a customer, not only hidden', async () => {
+    const t = await seeded('active');
+    await t.db.query(
+      `insert into sessions (id, account_id, user_agent) values ($1::uuid, $2::uuid, 'Flutter/3.24')`,
+      ['77777777-7777-7777-7777-777777777777', USER],
+    );
+    const { token } = await signSession({ sub: USER, sid: '77777777-7777-7777-7777-777777777777', sv: 1 }, SECRET);
+    await expect(log(t, token)).rejects.toMatchObject({ status: 403, code: 'not_admin' });
+    await t.db.close();
+  });
+
+  it('refuses a before that is not a row id', async () => {
+    const t = await seeded('active');
+    await expect(
+      getAuditLog(
+        new Request('https://api.example.com/v1/admin/audit?before=drop', {
+          headers: { authorization: t.req('/v1/me', 'GET').headers.get('authorization') ?? '' },
+        }),
+        env,
+        t.ctx,
+      ),
+    ).rejects.toMatchObject({ status: 400, code: 'invalid_input' });
     await t.db.close();
   });
 });

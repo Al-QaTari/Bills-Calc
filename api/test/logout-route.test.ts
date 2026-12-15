@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import accountsSql from '../sql/001_accounts.sql?raw';
 import consentSql from '../sql/008_consent.sql?raw';
 import sessionsSql from '../sql/003_sessions_devices.sql?raw';
+import apiThrottleSql from '../sql/019_api_throttle.sql?raw';
+import prefsSql from '../sql/022_notification_prefs.sql?raw';
 import { postLogout, requireSession } from '../src/handlers/auth';
 import { signSession } from '../src/session';
 import type { Env } from '../src/env';
@@ -56,6 +58,8 @@ live('a sign-out ends the session on the route itself', () => {
   it('refuses the same token after postLogout', async () => {
     const db = new PGlite!();
     await db.exec(accountsSql);
+  await db.exec(apiThrottleSql);
+  await db.exec(prefsSql);
     await db.exec(consentSql);
     await db.exec(sessionsSql);
     await db.query(

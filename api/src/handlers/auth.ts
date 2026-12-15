@@ -3,10 +3,11 @@ import { ApiError } from '../errors';
 import { json, readJson, readJsonOptional } from '../http';
 import { withAccount } from '../db';
 import { snapshotAfter } from './snapshot';
-import { accountSummary, mayCreateAccount, postgresAccounts } from '../accounts';
+import { accountSummary, isReadOnly, mayCreateAccount, postgresAccounts } from '../accounts';
 import type { Account, AccountStore } from '../accounts';
 import { verifyGoogleIdToken } from '../google';
 import { accountSubject, checkThrottle, clearThrottle, ipSubject, recordFailure } from '../throttle';
+import { enforceApiLimit } from '../api-throttle';
 import { sessionKeys, signSession, verifySession } from '../session';
 import { assertCodeShape, claimCode, requireCodeSecret, type CodeRow } from '../codes';
 import type { SessionClaims } from '../session';
@@ -37,6 +38,11 @@ export async function requireSession(request: Request, env: Env, ctx: RequestCon
   if (claims.sid && !(await store.isSessionLive(account.id, claims.sid))) {
     throw new ApiError(401, 'session_revoked', 'تم إنهاء هذه الجلسة، سجّل الدخول من جديد.');
   }
+  // أ٠٤ on the rest of the API: one counter per account, checked after the
+  // session is proved real (a revoked token does not spend anyone's window) and
+  // before the handler reads a single row. Over the limit, the answer is a 429
+  // with Retry-After and nothing else happens.
+  await enforceApiLimit(ctx.db(), account.id);
   return { claims, account, store };
 }
 
@@ -47,15 +53,39 @@ export function requireAdmin(session: Session): void {
   }
 }
 
-/** Data endpoints need an active, paid account. Pending or expired ones do not get here. */
-export function requireActive(session: Session): Account {
+/**
+ * Reading is allowed to an active account and to a read-only one.
+ *
+ * Read-only is the lapsed subscription after its grace month (023): the customer
+ * keeps everything they own and loses only the ability to change it. Pending,
+ * suspended and blocked accounts read nothing, as before.
+ */
+export function requireReadable(session: Session): Account {
   const { account } = session;
   if (account.state === 'blocked') throw new ApiError(403, 'account_blocked', 'هذا الحساب موقوف نهائيًا.');
   if (account.state === 'suspended') throw new ApiError(403, 'account_suspended', 'هذا الحساب موقوف مؤقتًا.');
   if (account.state === 'pendingApproval') {
     throw new ApiError(403, 'account_pending', 'الحساب في انتظار الموافقة.');
   }
-  if (account.state === 'expired') throw new ApiError(403, 'subscription_expired', 'انتهى الاشتراك.');
+  return account;
+}
+
+/**
+ * Writing the ledger needs an active, paid account.
+ *
+ * Everything that changes the customer's bills goes through here. A read-only
+ * account is refused with its own code, so the app can say "renew to add a bill"
+ * instead of showing a lock screen for data it is still allowed to see.
+ */
+export function requireWritable(session: Session): Account {
+  const account = requireReadable(session);
+  if (isReadOnly(account)) {
+    throw new ApiError(
+      403,
+      'account_read_only',
+      'انتهى الاشتراك: التطبيق للقراءة فقط حتى التجديد. تقدر تشوف بياناتك وتصدّرها، لكن مش هتقدر تضيف أو تعدّل.',
+    );
+  }
   return account;
 }
 

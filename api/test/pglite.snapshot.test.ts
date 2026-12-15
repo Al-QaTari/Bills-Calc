@@ -5,11 +5,14 @@ import consentSql from '../sql/008_consent.sql?raw';
 import sessionsSql from '../sql/003_sessions_devices.sql?raw';
 import marketDatesSql from '../sql/009_market_dates.sql?raw';
 import trashSql from '../sql/014_bill_trash.sql?raw';
+import trashPurgeSql from '../sql/021_purge_expired_trash.sql?raw';
 import lastRunSql from '../sql/015_last_run.sql?raw';
 import feeSettingsSql from '../sql/013_fee_settings.sql?raw';
 import deletedBillsSql from '../sql/011_deleted_bill_exports.sql?raw';
 import billSequenceSql from '../sql/010_bill_sequence.sql?raw';
 import billIdsSql from '../sql/005_bill_ids.sql?raw';
+import apiThrottleSql from '../sql/019_api_throttle.sql?raw';
+import prefsSql from '../sql/022_notification_prefs.sql?raw';
 import { assemble, etagFor, getSnapshot, loadMarketRows } from '../src/handlers/snapshot';
 import { postBill, postSecondaryPreview } from '../src/handlers/ledger';
 import { postLogout } from '../src/handlers/auth';
@@ -52,6 +55,8 @@ async function migrated(): Promise<PGliteLike> {
   if (!PGlite) throw new Error('pglite is not installed');
   const db = new PGlite();
   await db.exec(accountsSql);
+  await db.exec(apiThrottleSql);
+  await db.exec(prefsSql);
     await db.exec(consentSql);
   await db.exec(sessionsSql);
   await db.exec(`
@@ -107,6 +112,7 @@ async function migrated(): Promise<PGliteLike> {
   await db.exec(deletedBillsSql);
   await db.exec(feeSettingsSql);
   await db.exec(trashSql);
+  await db.exec(trashPurgeSql);
   await db.exec(lastRunSql);
   return db;
 }
@@ -222,7 +228,8 @@ function newBill(faceValue: number, overrides: Partial<NewBill> = {}): NewBill {
 function account(overrides: Partial<Account> = {}): Account {
   return {
     id: ADMIN, googleSub: 'sub-admin', email: 'a@example.com', name: 'محمد', state: 'active',
-    paidUntil: cairoDayPlus(21), isAdmin: true, sessionVersion: 1, telegramChatId: null, ...overrides,
+    paidUntil: cairoDayPlus(21), isAdmin: true, sessionVersion: 1, telegramChatId: null,
+    notifyMarket: true, notifyMaturity: true, ...overrides,
   };
 }
 

@@ -29,7 +29,7 @@ Those stay where they are: scraping and alerts in GitHub Actions, the web app on
 3. The Worker returns its own **session token**: an HS256 JWT, 7 days, carrying `accountId`, `sessionId`, `sessionVersion`. Cheap to verify on every request (no CPU-heavy crypto, which matters on the free plan).
 4. Every authenticated request sends `Authorization: Bearer <sessionToken>`. Inside the same transaction the Worker reads the account row and rejects the request if `status != 'active'`, if `paidUntil < today`, or if `sessionVersion` no longer matches (that is how a suspend or a logout-everywhere takes effect immediately, not when the token expires).
 
-Account states: `pendingApproval` → (he approves + customer enters the one-day code) → `active` → `expired` (paidUntil passed) / `suspended` (manual) / `blocked` (email blocked).
+Account states: `pendingApproval` → (he approves + customer enters the one-day code) → `active` → `readOnly` (paidUntil passed and the grace month is over) / `suspended` (manual) / `blocked` (email blocked). `expired` is the pre-023 value and is read as `readOnly`.
 A pending account can only call `/v1/auth/code`, `/v1/me`, `/v1/auth/logout`. An expired or suspended account can read nothing and write nothing: the app shows the lock screen.
 
 Errors:
@@ -59,9 +59,10 @@ Errors:
 | POST | `/v1/ledger/bills/{id}/confirm` | active account | confirm one field from the bank statement |
 | DELETE | `/v1/ledger/bills/{id}` | active account | delete, needs `version` |
 | POST | `/v1/account/delete` | active account | permanent self-delete, requires `{"confirm": "DELETE"}` |
-| POST | `/v1/telegram/link` | active account | returns a one-time deep-link code (phase 2) |
-| POST | `/v1/telegram/webhook` | Telegram | bot updates, secret-token header (phase 2) |
-| GET | `/v1/admin/snapshot` | admin | same as `/v1/snapshot` plus the admin block |
+| POST | `/v1/account/telegram/link` | active account | returns a one-time deep-link code |
+| GET | `/v1/account/notifications/prefs` | active account | the two switchable alert kinds |
+| PATCH | `/v1/account/notifications/prefs` | active account | `{"market": false}` and/or `{"maturity": true}` |
+| POST | `/v1/telegram/webhook/{secret}` | Telegram | bot updates, the secret in the path (checked) |
 | POST | `/v1/admin/refresh` | admin | «تحديث سريع»: re-read the database, return a fresh snapshot |
 | POST | `/v1/admin/scrape` | admin | start the full scrape; body `{"force": true}` optional |
 | POST | `/v1/admin/requests/{accountId}/approve` | admin | approve + issue the one-day code |
@@ -71,6 +72,7 @@ Errors:
 | POST | `/v1/admin/accounts/{accountId}/resume` | admin | lift a suspension |
 | PATCH | `/v1/admin/accounts/{accountId}/subscription` | admin | `{"paidUntil": "2027-03-01"}` |
 | POST | `/v1/admin/accounts/{accountId}/remind` | admin | send the renewal reminder now |
+| GET | `/v1/admin/audit` | admin | the audit trail, newest first (`?limit=&before=`) |
 
 The admin block is only ever populated for his account; for everyone else `admin` is `null`.
 
@@ -216,6 +218,71 @@ Caching: every response is `Cache-Control: private, no-store, max-age=0` with `V
 Authorization`. Nothing is cacheable at the edge, because every payload here is either per-account or
 carries an account id in its body. The public market feed stays a static file on GitHub Pages.
 
+## Notification preferences (added with patch 2)
+
+Two kinds are the customer's to switch: `market` (shared yield alerts) and `maturity` (alerts about
+their own bills). Security and account messages - a new sign-in, a suspension, a renewal reminder -
+are always sent and have no switch: they are the record of what happened to the account.
+
+`GET /v1/account/notifications/prefs` → `{"market": true, "maturity": true}`
+
+`PATCH /v1/account/notifications/prefs` with `{"market": false}`, `{"maturity": true}`, or both.
+A field left out keeps its value, so a screen can send one switch at a time. The answer is the stored
+state, not the request: `{"market": false, "maturity": true}`. A value that is not a boolean, or a body
+that sets neither, is `400 invalid_input`.
+
+The same two values also arrive in the snapshot's `notifications.prefs`, so the screen renders the
+switches without a second call. Defaults are `true` for every account.
+
+Enforced at the sender, not at the screen: every account-targeted Telegram message goes through one
+function that refuses to send a `market` or `maturity` message whose switch is off, so a switched-off
+kind makes no Telegram call at all. Both switches are honoured by the senders that exist today, for the account
+that owns them: the scheduled maturity-alert job (scripts/ledger_maturity_alert.py) and the scraper's
+yield-alert sender (update_data.py) each read the stored value before they build or send anything, so a
+switch that is off means no message and no "sent" mark. The per-customer alert sender that would
+deliver to customers does not exist yet; when it lands it must go through the same check, and until
+then these two senders are his own account's.
+
+## Read-only after the grace month (added with patch 3)
+
+A lapsed subscription does not lock the customer out. After `paidUntil` passes the account keeps **full
+access for a grace month** (30 days), and the day after that it becomes **read-only**: it may read
+everything it owns and change nothing in the ledger.
+
+- The grace is a product rule, not per-customer data: `GRACE_DAYS = 30` in `api/src/accounts.ts`, and
+  the sweep and the guard both read it. Nothing is stored per account. `GRACE_DAYS = 0` makes read-only
+  start the day `paidUntil` passes.
+- State: `readOnly`. `expired` is accepted from older rows and behaves the same.
+
+**The access block.** `account.access` is in `/v1/snapshot` and `/v1/me`, next to `account.state`, and
+it is deliberately separate from `writesEnabled`, which answers a different question (the data source is
+stale or paused, so nothing may be written right now whatever the subscription says):
+
+```json
+"account": {"state": "readOnly", "access": {"mode": "readOnly", "reason": "subscription", "readOnlyFrom": null}}
+```
+
+- `mode`: `readWrite` or `readOnly`.
+- `reason`: `subscription` when writes are refused for this reason, otherwise `null`.
+- `readOnlyFrom`: for a paid account, the first day it would be read-only (`paidUntil` + grace + 1);
+  `null` when there is no paid date (his own account) or the account is already read-only.
+
+**The write denial.** `403` with `{"error": {"code": "account_read_only", "message": "انتهى الاشتراك:
+التطبيق للقراءة فقط حتى التجديد. تقدر تشوف بياناتك وتصدّرها، لكن مش هتقدر تضيف أو تعدّل."}}`. It is
+raised before the request touches the database.
+
+**What a read-only account may still do:** read the snapshot, the bills, the entries, the trash and a
+bill's detail; export (CSV and the account JSON); run all three calculators (the previews answer
+normally and are not recorded as the last run); mark notifications read; read and change the
+notification preferences; list and revoke its devices; sign out; link or test Telegram; accept the
+consent notice; and delete its own account. **What it loses:** adding a bill, editing one, confirming a
+field, deleting one, restoring one from the trash, and wiping the ledger - every action that changes the
+money data.
+
+**The expiry warning** is a notification inside the app, never Telegram: the daily sweep writes one row
+(`category: "account"`, title «اشتراكك قارب على الانتهاء», subtitle carrying the date and the read-only
+rule) when `paidUntil` is within 7 days, once per subscription period, so a renewal earns a new one.
+
 ---
 
 ## 5. Ledger
@@ -288,10 +355,13 @@ to the account that owns the bills rather than admin-only, because he uses it to
 Built: `/health`, `/auth/google`, `/auth/code`, `/me`, `/auth/logout`, `/account/delete`,
 `/notifications/read`, `/snapshot`
 (with the `notifications` and `admin` blocks), `/ledger/preview`, `/ledger/bills` (create),
-`PATCH`/`DELETE`/`confirm` on a bill, and the admin actions (approve, reject, reissue code, suspend,
-resume, subscription). The two actions that could create or activate a second account are refused
+`PATCH`/`DELETE`/`confirm` on a bill, the admin actions (approve, reject, reissue code, suspend,
+resume, subscription, remind), the Telegram link, webhook and test send, the CSV export, and
+`GET /admin/audit`. The two actions that could create or activate a second account are refused
 server-side while `MULTI_ACCOUNT_ENABLED` is `"0"`.
-Not built yet: the Telegram link and webhook, `/admin/accounts/{id}/remind` (501), CSV export.
+
+There is no `/v1/admin/snapshot`: the admin block is part of `GET /v1/snapshot`, and
+`POST /v1/admin/refresh` is the same body re-read from the database.
 
 Connection failures: a request whose transaction loses its database connection is retried once **only
 when the work is safe to run twice** (reads, and the snapshot's idempotent session touch). A write is
@@ -468,18 +538,15 @@ save the bytes it gets; it does not build the file. Columns, in order: رقم ا
 | `session_missing` / `session_invalid` / `session_expired` | 401 | sign in again |
 | `session_revoked` | 401 | logged out everywhere or suspended: sign in again |
 | `account_pending` | 403 | waiting for approval: show the code screen |
-| `subscription_expired` | 403 | lock screen, keep data visible if cached |
+| `account_read_only` | 403 | read-only: show the data, offer renewal, refuse the edit |
 | `account_suspended` / `account_blocked` | 403 | lock screen |
 | `stale_version` | 409 | re-read, then retry |
 | `bill_not_found` | 404 | drop it from the list |
 | `invalid_input` | 400 | show `message` under the field |
 | `note_too_long` | 400 | 500 characters |
-| `not_implemented` | 501 | the code flow, until step (c) |
 
 ## Still to come (do not build against these yet)
 
-- `POST /auth/code` and the invite flow (501 today).
-- `notifications` and `admin` blocks of the snapshot.
 - `/ledger/bills/{id}` single-bill read: the snapshot already carries every bill, so this is only for a deep link.
 
 ---
@@ -547,7 +614,9 @@ with the attempts left in `message`), `too_many_attempts` (429, after the fifth 
 `POST /admin/accounts/{accountId}/suspend` → `200 {"ok": true}`
 `POST /admin/accounts/{accountId}/resume` → `200 {"ok": true}`
 `PATCH /admin/accounts/{accountId}/subscription` body `{"paidUntil": "2027-03-01"}` → `200 {"ok": true, "paidUntil": "2027-03-01"}`
-`POST /admin/accounts/{accountId}/remind` → `501 not_implemented` (Telegram is phase 2)
+`POST /admin/accounts/{accountId}/remind` → `200 {"ok": true, "messageId": …}`. It sends the account's
+subscription date to its linked chat: `409 telegram_not_linked` when that account has no chat, and
+`503` when the Worker has no bot token. Nothing is sent in either case.
 
 **While `MULTI_ACCOUNT_ENABLED` is `"0"`, `approve` and `code` return `403 multi_account_disabled` on
 purpose.** The admin screen must render that as "الحسابات الإضافية متوقفة في هذا الإصدار" rather than

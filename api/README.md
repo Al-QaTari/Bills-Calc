@@ -29,12 +29,13 @@ This folder deploys itself: a push to `main` that touches `api/**` runs
 | `POST /v1/admin/accounts/{id}/code` | built, same refusal |
 | `POST /v1/admin/accounts/{id}/suspend|resume` | done |
 | `PATCH /v1/admin/accounts/{id}/subscription` | done |
-| `POST /v1/admin/accounts/{id}/remind` | 501: Telegram is phase 2 |
+| `POST /v1/admin/accounts/{id}/remind` | done: sends the subscription date to that account's linked chat |
 | `POST /v1/account/delete` | done: permanent self-delete, `DELETE` in the body to confirm |
 | `POST /v1/notifications/read` | done: mark one, several or all as read |
 | `POST /v1/admin/refresh` | done: «تحديث سريع», re-reads the database, returns a fresh snapshot |
 | `POST /v1/admin/scrape` | done: dispatches the scrape workflow, or says honestly why it cannot |
 | `GET /v1/admin/db` | done: which role the Worker uses, whether RLS is on, whether 003 has run |
+| `GET /v1/admin/audit` | done: the admin audit trail, newest first, paged with `before` |
 
 `src/market.ts` builds the market block, the auction rows and the yield series from `cbe_t_bills`,
 with the next-auction rule copied from `ui/home_page.py` so the app and the Streamlit page cannot

@@ -1,6 +1,7 @@
 import { logWorkerError } from './logging';
 import type { Env } from './env';
 import { ApiError } from './errors';
+import type { Account } from './accounts';
 
 /**
  * Sending one Telegram message.
@@ -72,4 +73,43 @@ export async function sendTelegramMessage(
 
   const messageId = typeof record.result?.message_id === 'number' ? record.result.message_id : null;
   return { messageId };
+}
+
+/** The four categories a notification can carry, same words as the notifications table. */
+export type AlertKind = 'market' | 'maturity' | 'account' | 'security';
+
+/**
+ * May this message reach this account?
+ *
+ * `market` and `maturity` are the two the customer chooses in the app (sql/022).
+ * `account` and `security` always go: a new sign-in, a suspension or a renewal
+ * reminder is how the person knows something happened to their own account, and
+ * there is no switch for them anywhere.
+ */
+export function alertAllowed(account: Account, kind: AlertKind): boolean {
+  if (kind === 'market') return account.notifyMarket;
+  if (kind === 'maturity') return account.notifyMaturity;
+  return true;
+}
+
+/**
+ * The only way an account-targeted message leaves the Worker.
+ *
+ * The preference is checked here rather than at each caller, so a sender added
+ * later cannot forget it: with the switch off, nothing is sent, nothing is
+ * logged as sent, and the answer says why. A message with no linked chat still
+ * raises the same 409 as before; a switched-off kind is a quiet, honest skip, not
+ * an error the customer has to see.
+ */
+export async function sendAccountAlert(
+  env: Env,
+  account: Account,
+  kind: AlertKind,
+  text: string,
+): Promise<{ sent: boolean; messageId: number | null; skipped?: 'preference' }> {
+  if (!alertAllowed(account, kind)) {
+    return { sent: false, messageId: null, skipped: 'preference' };
+  }
+  const result = await sendTelegramMessage(env, account.telegramChatId, text);
+  return { sent: true, messageId: result.messageId };
 }

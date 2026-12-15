@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import accountsSql from '../sql/001_accounts.sql?raw';
+import apiThrottleSql from '../sql/019_api_throttle.sql?raw';
+import prefsSql from '../sql/022_notification_prefs.sql?raw';
 import { getFeed } from '../src/handlers/feed';
 import type { RequestContext } from '../src/request-context';
 
@@ -39,6 +41,8 @@ async function seeded(): Promise<PGliteLike> {
   if (!PGlite) throw new Error('pglite is not installed');
   const db = new PGlite();
   await db.exec(accountsSql);
+  await db.exec(apiThrottleSql);
+  await db.exec(prefsSql);
   await db.exec(`
     create table cbe_t_bills (tenor int, session_date text, "yield" numeric);
     -- The real 009 function, not a stand-in: it is what turns both source

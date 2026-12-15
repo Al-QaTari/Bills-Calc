@@ -4,7 +4,7 @@ import type { Env } from '../env';
 import type { RequestContext } from '../request-context';
 import { postgresAccounts } from '../accounts';
 import { withAccount } from '../db';
-import { sendTelegramMessage } from '../telegram';
+import { sendAccountAlert, sendTelegramMessage } from '../telegram';
 import { requireAdmin, requireSession } from './auth';
 
 /**
@@ -57,9 +57,11 @@ export async function postTelegramSend(
  */
 export async function postTelegramSelfTest(request: Request, env: Env, ctx: RequestContext): Promise<Response> {
   const session = await requireSession(request, env, ctx);
-  const result = await sendTelegramMessage(
+  // A test message the person asked for: kind 'account', so no preference stops it.
+  const result = await sendAccountAlert(
     env,
-    session.account.telegramChatId,
+    session.account,
+    'account',
     'تنبيه تجريبي من حاسبة أذون الخزانة: قناة تيليجرام تعمل.',
   );
   return json({ ok: true, messageId: result.messageId });
