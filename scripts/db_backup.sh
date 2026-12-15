@@ -26,12 +26,15 @@ W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
 git clone -q --depth 1 "$BACKUP_REPO_URL" "$W/r" 2>/dev/null || { echo "FAIL cannot clone the backup repo (token or URL)"; exit 1; }
 cd "$W/r"
 # ledger fingerprint + row count (cheap query, no data printed)
-ledger_fp() { psql "$POSTGRES_URI" -Atc "select count(*)||'-'||coalesce(md5(string_agg(x::text,'|' order by id)),'-') from tbill_purchases x"; }
+# البصمة بتغطي جدولين: أذون المحفظة، وحسابات العملاء. قبل كده كانت tbill_purchases
+# بس، فتغيير في accounts (عميل جديد أو اشتراك أو إيقاف) ما كانش بيعمل نسخة، وممكن
+# يستنى لحد MAX_AGE_DAYS. أي تغيير في الاتنين = نسخة.
+ledger_fp() { psql "$POSTGRES_URI" -Atc "select (select count(*)||'-'||coalesce(md5(string_agg(x::text,'|' order by id)),'-') from tbill_purchases x) || ':' || (select count(*)||'-'||coalesce(md5(string_agg(y::text,'|' order by id)),'-') from accounts y)"; }
 H=$(ledger_fp)
 NOW=$(date +%s); LAST=0; OLD=""
 [ -f state.txt ] && { OLD=$(sed -n 1p state.txt); LAST=$(sed -n 2p state.txt); }
 AGE=$(( (NOW-LAST)/86400 ))
-if [ "$H" = "$OLD" ] && [ "$AGE" -lt "$MAX_AGE_DAYS" ]; then echo "SKIP nothing changed in the ledger and last backup is $AGE days old"; exit 0; fi
+if [ "$H" = "$OLD" ] && [ "$AGE" -lt "$MAX_AGE_DAYS" ]; then echo "SKIP nothing changed in the ledger or the accounts and last backup is $AGE days old"; exit 0; fi
 mkdir -p backups
 # البصمة لازم توصف اللي جوه الملف: لو الدفتر اتغير وهو بيتاخد، بصمة ما قبل النسخ
 # بتوصف حالة تانية، وrestore_drill بيبلّغ FAIL كذاب. بناخد البصمة تاني بعد النسخ،
