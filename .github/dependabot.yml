@@ -18,3 +18,18 @@ updates:
     ignore:
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
+
+  # Item 9: the Worker's own dependencies, which nothing watched before. Grouped by
+  # update type so a month of patches arrives as one pull request instead of nine,
+  # and majors stay excluded for the same reason as above: they break things.
+  - package-ecosystem: "npm"
+    directory: "/api"
+    schedule:
+      interval: "monthly"
+    groups:
+      api-minor-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]

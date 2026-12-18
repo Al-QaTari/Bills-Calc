@@ -1,9 +1,12 @@
 /** Only fixed event codes and known SQL metadata belong in Worker logs. */
 export type WorkerEvent = 'database_rejected' | 'database_disconnected' | 'uncaught_error'
-  | 'code_counter_failed' | 'telegram_unreachable' | 'telegram_rejected'
+  | 'code_counter_failed' | 'code_attempt_not_counted'
+  | 'bill_replayed' | 'telegram_unreachable' | 'telegram_rejected'
   | 'trash_purged' | 'trash_purge_failed'
   | 'subscriptions_expired' | 'subscription_sweep_failed'
-  | 'api_throttle_pruned' | 'api_throttle_prune_failed';
+  | 'api_throttle_pruned' | 'api_throttle_prune_failed'
+  | 'throttle_pruned' | 'throttle_prune_failed'
+  | 'bill_exports_purged' | 'bill_exports_purge_failed';
 
 export function databaseErrorLog(error: unknown): Record<string, string> {
   const source = (error ?? {}) as { code?: unknown; constraint?: unknown; column?: unknown };

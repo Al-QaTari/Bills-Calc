@@ -25,6 +25,7 @@ async function row(overrides: Partial<CodeRow> = {}): Promise<CodeRow> {
     usedAt: null,
     revokedAt: null,
     attempts: 0,
+    grantDays: 30,
     ...overrides,
   };
 }

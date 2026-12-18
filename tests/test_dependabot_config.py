@@ -1,10 +1,23 @@
-"""Dependabot config: monthly, both ecosystems kept, major bumps ignored."""
+"""Dependabot config: monthly, every ecosystem kept, major bumps ignored.
+
+من 2026-12-17 فيه ثلاثة أنظمة: pip وgithub-actions على جذر المستودع، وnpm على
+`api/` (الـ Worker ليه `package.json` و`package-lock.json` هناك). غلط الدليل في
+بلوك npm معناه مسح شجرة غلط أو مسح من غير ما يلاقي الملفات، فالاختبار بيثبت الدليل
+لكل نظام مش وجود البلوك بس.
+"""
 
 from pathlib import Path
 
 import yaml
 
 CONFIG = Path(__file__).resolve().parent.parent / ".github" / "dependabot.yml"
+
+# الدليل المتوقع لكل نظام. npm بيخص واجهة api/، والباقي على الجذر.
+EXPECTED_DIRECTORIES = {
+    "pip": "/",
+    "github-actions": "/",
+    "npm": "/api",
+}
 
 
 def _blocks():
@@ -15,13 +28,13 @@ def _blocks():
     return blocks
 
 
-def test_both_ecosystems_present():
-    assert set(_blocks()) == {"pip", "github-actions"}
+def test_every_ecosystem_is_present():
+    assert set(_blocks()) == set(EXPECTED_DIRECTORIES)
 
 
-def test_each_block_is_monthly_at_root():
+def test_each_block_is_monthly_and_points_at_its_own_directory():
     for name, block in _blocks().items():
-        assert block["directory"] == "/", name
+        assert block["directory"] == EXPECTED_DIRECTORIES[name], name
         assert block["schedule"]["interval"] == "monthly", name
 
 

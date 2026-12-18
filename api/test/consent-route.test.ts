@@ -7,6 +7,7 @@ import throttleSql from '../sql/006_auth_throttle.sql?raw';
 import lookupSql from '../sql/016_auth_lookup.sql?raw';
 import apiThrottleSql from '../sql/019_api_throttle.sql?raw';
 import prefsSql from '../sql/022_notification_prefs.sql?raw';
+import deviceIdentitySql from '../sql/034_device_identity.sql?raw';
 import { postGoogle } from '../src/handlers/auth';
 import { postConsent } from '../src/handlers/account';
 import { signSession } from '../src/session';
@@ -68,6 +69,7 @@ live('the consent route records the acceptance once', () => {
     await db.exec(accountsSql);
     await db.exec(consentSql);
     await db.exec(sessionsSql);
+  await db.exec(deviceIdentitySql);
     await db.exec(apiThrottleSql);
     await db.exec(prefsSql);
     await db.query(
@@ -148,7 +150,7 @@ live('Google sign-in consent', () => {
       await db.exec("create role bills_api");
       // 016: sign-in finds the account by subject through the one function
       // allowed outside a scoped transaction.
-      for (const sql of [accountsSql, sessionsSql, consentSql, throttleSql, lookupSql, apiThrottleSql, prefsSql]) await db.exec(sql);
+      for (const sql of [accountsSql, sessionsSql, deviceIdentitySql, consentSql, throttleSql, lookupSql, apiThrottleSql, prefsSql]) await db.exec(sql);
       const ctx = { db: () => shim(db) } as unknown as RequestContext;
       const envForTest = { ...env, ADMIN_GOOGLE_SUB: 'admin-test' };
       const request = (accepted: boolean) => new Request('https://api.example.invalid/v1/auth/google', {

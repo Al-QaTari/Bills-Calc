@@ -5,6 +5,7 @@ from datetime import date
 import pytest
 
 import backfill_history as bf
+from tests import support
 
 # صفوف حقيقية من صفحة البيانات التاريخية الرسمية (بنفس ترتيب الأعمدة)
 # المدة، ISIN، الإصدار، الاستحقاق، المطلوب، المقدم، المقبول، أدنى، أعلى، المتوسط المرجح
@@ -505,6 +506,7 @@ def test_postgres_end_to_end(monkeypatch, official_file):
     import tempfile
 
     srv = pgserver.get_server(tempfile.mkdtemp(prefix="pgbackfill_"))
+    support.ensure_cbe_table(srv.get_uri())
     try:
         monkeypatch.setenv(
             "POSTGRES_URI", srv.get_uri().replace("postgresql://", "postgres://", 1)
@@ -599,6 +601,7 @@ def pg_backfill(monkeypatch):
     import postgres_manager as m
 
     srv = pgserver.get_server(tempfile.mkdtemp(prefix="pgverify_"))
+    support.ensure_cbe_table(srv.get_uri())
     monkeypatch.setenv(
         "POSTGRES_URI", srv.get_uri().replace("postgresql://", "postgres://", 1)
     )

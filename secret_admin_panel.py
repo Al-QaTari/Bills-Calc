@@ -13,6 +13,7 @@ import streamlit as st
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerifyMismatchError
 
+import db_access
 import update_runner
 from tenors import yield_change_alerts
 from timeutil import cairo_now, cairo_tz
@@ -84,20 +85,21 @@ class AlertManager:
         self.cache = self._load_cache()
 
     def _init_db_table(self):
+        """فحص جدول التنبيهات. الإنشاء ملك الترحيلات، والتطبيق مابينشئش جداول."""
         if self.engine is None:
             return
-        from sqlalchemy import text
-
         try:
-            with self.engine.begin() as conn:
-                conn.execute(
-                    text(
-                        "CREATE TABLE IF NOT EXISTS sent_alerts "
-                        "(alert_hash VARCHAR(64) PRIMARY KEY, sent_at VARCHAR(40))"
-                    )
-                )
+            db_access.require_schema(
+                self.engine,
+                "sent_alerts",
+                ("alert_hash", "sent_at"),
+                migration="scripts/sql/python_side_tables.sql",
+            )
+        except db_access.SchemaMissing as e:
+            logger.error(f"{e} اللوحة هتشتغل من غير سجل التنبيهات في القاعدة.")
+            self.engine = None
         except Exception as e:  # noqa: BLE001
-            logger.warning(f"تعذر تجهيز جدول التنبيهات في القاعدة ({e})")
+            logger.warning(f"تعذر قراءة جدول التنبيهات ({type(e).__name__})")
             self.engine = None
 
     def _db_has(self, alert_hash: str) -> bool:

@@ -7,7 +7,11 @@ name: API smoke
 # started by hand, and only if the three values below exist.
 #
 # Repository secrets for "staging" (Settings, Secrets and variables, Actions):
-#   CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID  the same two deploy-api.yml uses
+#   STAGING_CLOUDFLARE_API_TOKEN  a token of its own, scoped to Workers Scripts
+#                           Edit for this account. It is NOT the production token:
+#                           a staging run that shares the production credential can
+#                           deploy over production, and one leak would be both.
+#   CLOUDFLARE_ACCOUNT_ID   the account id, which is not a credential
 #   STAGING_HYPERDRIVE_ID   id of a Hyperdrive config that points at a TEST
 #                           database, never the production one
 # Repository variable:
@@ -40,6 +44,12 @@ jobs:
           cache: npm
           cache-dependency-path: api/package-lock.json
       - run: npm ci
+      # The route table is generated from src/index.ts (item 7). If a route was added
+      # or removed without regenerating it, this fails here rather than shipping a
+      # contract that documents 27 of 46 routes.
+      - name: The generated contract matches the routes
+        working-directory: api
+        run: npx vitest run test/contract.test.ts
       - name: Start the Worker locally
         env:
           CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_DB: postgres://smoke:smoke@127.0.0.1:5432/smoke
@@ -61,7 +71,8 @@ jobs:
       run:
         working-directory: api
     env:
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      # The staging token, never the production one (deploy-api.yml keeps that).
+      CLOUDFLARE_API_TOKEN: ${{ secrets.STAGING_CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       STAGING_HYPERDRIVE_ID: ${{ secrets.STAGING_HYPERDRIVE_ID }}
     steps:
@@ -75,6 +86,8 @@ jobs:
       - name: Require the staging values
         run: |
           for name in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID STAGING_HYPERDRIVE_ID; do
+            # CLOUDFLARE_API_TOKEN here is the staging one, read from
+            # STAGING_CLOUDFLARE_API_TOKEN above.
             [ -n "${!name}" ] || { echo "missing $name"; exit 1; }
           done
       - name: Write the staging config (no Cron, test database only)

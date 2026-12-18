@@ -169,6 +169,12 @@ async function verifyWithKey(
   if (typeof claims.iat === 'number' && claims.iat - CLOCK_SKEW_SECONDS > now) {
     throw new ApiError(401, 'google_token_invalid', 'تعذّر التحقق من حساب جوجل.');
   }
+  // A token that is not valid yet is not valid now. `nbf` was never read, so a
+  // token minted with a start time in the future was accepted as soon as it was
+  // signed. Same skew as every other time check here.
+  if (typeof claims.nbf === 'number' && claims.nbf - CLOCK_SKEW_SECONDS > now) {
+    throw new ApiError(401, 'google_token_invalid', 'تعذّر التحقق من حساب جوجل.');
+  }
   if (!claims.sub || !claims.email) {
     throw new ApiError(401, 'google_token_invalid', 'تعذّر التحقق من حساب جوجل.');
   }

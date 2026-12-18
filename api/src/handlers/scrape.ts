@@ -127,15 +127,20 @@ export async function dispatchScrape(options: DispatchOptions): Promise<ScrapeOu
   const fetchImpl = options.fetchImpl ?? fetch;
 
   if (options.force !== true) {
-    const running = await runs(fetchImpl, token, repo, 'in_progress');
-    const current = running[0];
-    if (current) {
-      return {
-        status: 'alreadyRunning',
-        runId: current.id,
-        runUrl: current.html_url,
-        message: 'تحديث السوق قيد التنفيذ بالفعل. انتظر انتهاءه ثم حدّث.',
-      };
+    // Queued counts as running. Only asking for `in_progress` missed a dispatch that
+    // GitHub had accepted but not started, so two clicks seconds apart dispatched two
+    // runs - and the second one scrapes the same pages again while the first is
+    // still queued.
+    for (const status of ['in_progress', 'queued']) {
+      const current = (await runs(fetchImpl, token, repo, status))[0];
+      if (current) {
+        return {
+          status: 'alreadyRunning',
+          runId: current.id,
+          runUrl: current.html_url,
+          message: 'تحديث السوق قيد التنفيذ بالفعل. انتظر انتهاءه ثم حدّث.',
+        };
+      }
     }
   }
 

@@ -3,11 +3,12 @@
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import create_engine, event
+from sqlalchemy import event
 
 import ledger
 import update_runner
 import utils
+from tests import support
 from ui import strips
 
 SECRET = 987654321.0
@@ -366,7 +367,7 @@ def test_strip_copies_always_cover_the_widest_screen():
 
 # ---------------- القراءة الضيقة من القاعدة ----------------
 def _store(tmp_path):
-    eng = create_engine(f"sqlite:///{tmp_path / 'l.db'}")
+    eng = support.ledger_engine(f"sqlite:///{tmp_path / 'l.db'}")
     st = ledger.LedgerStore(engine=eng)
     for d in (45, 12):
         st.add(

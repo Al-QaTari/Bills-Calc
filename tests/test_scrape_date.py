@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 import pytest
 
 import backfill_history as bf
+from tests import support
 from tests.test_backfill_history import DB_ROWS, OFFICIAL, _make_sqlite, _run
 
 
@@ -199,6 +200,7 @@ def test_postgres_stale_fix_and_scrape_date_end_to_end(monkeypatch, official_fil
     import tempfile
 
     srv = pgserver.get_server(tempfile.mkdtemp(prefix="pgstale_"))
+    support.ensure_cbe_table(srv.get_uri())
     try:
         monkeypatch.setenv(
             "POSTGRES_URI", srv.get_uri().replace("postgresql://", "postgres://", 1)

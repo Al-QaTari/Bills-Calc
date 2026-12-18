@@ -74,19 +74,49 @@ export function cairoToday(now: Date = new Date()): string {
 }
 
 /**
- * Next auction day: Thursday or Sunday, whichever comes first, and today counts
- * if today is an auction day. Same rule as get_next_auction_date() in
- * ui/home_page.py, so the app and the Streamlit page never disagree.
+ * Next auction day: the first Sunday or Thursday at or after the date given.
+ *
+ * `lastRecordedIso` is the newest session date already in the table, and it is the
+ * fix for a card that pointed at a session the database already held. The rule used
+ * to be "today, if today is an auction day", so on the afternoon of a recorded
+ * Thursday the card still read Thursday - the fetch had succeeded, the tenors were
+ * stored and shown, and the card waited for midnight to move.
+ *
+ * The trigger is the recording, not the clock. If the newest recorded session is
+ * today or later, the next auction is the one after it, whatever the hour. If
+ * nothing is recorded for today, today counts as before.
+ *
+ * The dates here are Cairo calendar dates (cairoToday); the weekday arithmetic is
+ * done in UTC on a date-only value, so no offset can move a date across a boundary.
  */
-export function nextAuctionDate(todayIso: string): string {
-  const [year, month, day] = todayIso.split('-').map(Number) as [number, number, number];
-  const today = new Date(Date.UTC(year, month - 1, day));
-  const jsDay = today.getUTCDay(); // 0 = Sunday
-  const pythonDay = (jsDay + 6) % 7; // 0 = Monday, 6 = Sunday
-  const daysToThursday = (3 - pythonDay + 7) % 7;
-  const daysToSunday = (6 - pythonDay + 7) % 7;
-  const pick = daysToThursday < daysToSunday ? daysToThursday : daysToSunday;
-  return isoDate(new Date(today.getTime() + pick * 86_400_000));
+export function nextAuctionDate(todayIso: string, lastRecordedIso: string | null = null): string {
+  if (lastRecordedIso !== null && lastRecordedIso >= todayIso) {
+    return auctionDayOnOrAfter(isoDate(addDays(isoToUtc(lastRecordedIso), 1)));
+  }
+  return auctionDayOnOrAfter(todayIso);
+}
+
+/** Sunday (0) and Thursday (4) are the auction days. */
+const AUCTION_WEEKDAYS = new Set([0, 4]);
+
+function auctionDayOnOrAfter(iso: string): string {
+  const date = isoToUtc(iso);
+  for (let step = 0; step < 7; step += 1) {
+    if (AUCTION_WEEKDAYS.has(date.getUTCDay())) return isoDate(date);
+    date.setUTCDate(date.getUTCDate() + 1);
+  }
+  return isoDate(date);
+}
+
+function isoToUtc(iso: string): Date {
+  const [year, month, day] = iso.split('-').map(Number) as [number, number, number];
+  return new Date(Date.UTC(year, month - 1, day));
+}
+
+function addDays(date: Date, days: number): Date {
+  const moved = new Date(date.getTime());
+  moved.setUTCDate(moved.getUTCDate() + days);
+  return moved;
 }
 
 function isoDate(d: Date): string {
@@ -169,11 +199,15 @@ export function buildMarket(rows: AuctionRowInput[], todayIso: string): MarketVi
     });
   }
 
-  const latestDate = sorted[0]?.date ?? todayIso;
+  const latestRecorded = sorted[0]?.date ?? null;
+  const latestDate = latestRecorded ?? todayIso;
 
   return {
     market: {
-      nextAuction: { date: nextAuctionDate(todayIso), lastRecordedDate: latestDate },
+      // A recorded session is what advances the card. An empty table is not a
+      // recorded session, so it must not be read as one: `lastRecordedDate` keeps
+      // its old fallback for the payload, but `latestRecorded` stays null here.
+      nextAuction: { date: nextAuctionDate(todayIso, latestRecorded), lastRecordedDate: latestDate },
       totalAuctions: normalised.length,
       quotes,
     },

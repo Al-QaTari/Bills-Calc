@@ -7,6 +7,7 @@ import pandas as pd
 import constants as C
 import update_data as u
 from db_manager import SQLiteDBManager
+from tests import support
 
 
 def _rows(items):
@@ -43,6 +44,7 @@ def test_sent_alert_not_resent_even_with_fresh_cache_file(tmp_path):
     db.save_data(_rows([(91, 24.0, "01/11/2026"), (91, 25.0, "08/11/2026")]))
     alerts = db.check_yield_changes(0.5)
     assert alerts
+    support.ensure_sent_alerts(db.engine)
     first = u.AlertManager(cache_file=tmp_path / "c1.json", engine=db.engine)
     assert not first.is_duplicate(alerts[0])
     first.mark_sent(alerts[0])
@@ -81,6 +83,8 @@ def test_postgres_alert_dedupe_and_retired_tenor(tmp_path, monkeypatch):
     import tempfile
 
     srv = pgserver.get_server(tempfile.mkdtemp(prefix="pgalerts_"))
+    support.ensure_cbe_table(srv.get_uri())
+    support.ensure_sent_alerts(srv.get_uri())
     try:
         uri = srv.get_uri().replace("postgresql://", "postgres://", 1)
         monkeypatch.setenv("POSTGRES_URI", uri)

@@ -8,8 +8,9 @@ import type { Account, AccountStore } from '../accounts';
 import { verifyGoogleIdToken } from '../google';
 import { accountSubject, checkThrottle, clearThrottle, ipSubject, recordFailure } from '../throttle';
 import { enforceApiLimit } from '../api-throttle';
-import { sessionKeys, signSession, verifySession } from '../session';
-import { assertCodeShape, claimCode, requireCodeSecret, type CodeRow } from '../codes';
+import { deviceIdFrom, sessionKeys, signSession, verifySession } from '../session';
+import { cookieMode, readSessionCookie, withClearedSessionCookie, withSessionCookie } from '../session-cookie';
+import { assertCodeShape, bumpCodeAttempts, claimCode, requireCodeSecret, type CodeRow } from '../codes';
 import type { SessionClaims } from '../session';
 import type { Env } from '../env';
 import type { RequestContext } from '../request-context';
@@ -20,11 +21,30 @@ export interface Session {
   store: AccountStore;
 }
 
+/**
+ * The caller's session: the bearer token when the request carries one, otherwise the
+ * session cookie.
+ *
+ * The two are not mixed. A request that sends an `Authorization` header is judged on
+ * that header alone, even if a cookie came with it: a header is chosen by the client
+ * on purpose, a cookie is attached by the browser without asking, and silently falling
+ * back from a bad header to a good cookie would let a stale or hostile header ride a
+ * real session. The Android APK, the scheduled workflows and every service caller keep
+ * using the header; the web build uses the cookie; neither can affect the other.
+ */
 export async function requireSession(request: Request, env: Env, ctx: RequestContext): Promise<Session> {
   const header = request.headers.get('authorization') ?? '';
-  const [scheme, token] = header.split(' ');
-  if (!scheme || scheme.toLowerCase() !== 'bearer' || !token) {
-    throw new ApiError(401, 'session_missing', 'سجّل الدخول أولًا.');
+  let token: string;
+  if (header.trim() !== '') {
+    const [scheme, value] = header.split(' ');
+    if (!scheme || scheme.toLowerCase() !== 'bearer' || !value) {
+      throw new ApiError(401, 'session_missing', 'سجّل الدخول أولًا.');
+    }
+    token = value;
+  } else {
+    const cookie = readSessionCookie(request, cookieMode(env));
+    if (cookie === null) throw new ApiError(401, 'session_missing', 'سجّل الدخول أولًا.');
+    token = cookie;
   }
   const claims = await verifySession(token, sessionKeys(env));
   const store = postgresAccounts(ctx.db());
@@ -50,6 +70,15 @@ export async function requireSession(request: Request, env: Env, ctx: RequestCon
 export function requireAdmin(session: Session): void {
   if (!session.account.isAdmin) {
     throw new ApiError(403, 'not_admin', 'هذا الإجراء للمدير فقط.');
+  }
+  // Being the admin is not the same as being allowed to act. A suspended or blocked
+  // admin kept every admin route, because this check never looked at the state - so
+  // suspending him, the one action meant to stop him, did not.
+  if (session.account.state === 'suspended') {
+    throw new ApiError(403, 'account_suspended', 'هذا الحساب موقوف مؤقتًا.');
+  }
+  if (session.account.state === 'blocked') {
+    throw new ApiError(403, 'account_blocked', 'هذا الحساب موقوف نهائيًا.');
   }
 }
 
@@ -172,9 +201,17 @@ export async function postGoogle(request: Request, env: Env, ctx: RequestContext
     { sub: account.id, sid: sessionId, sv: account.sessionVersion },
     sessionKeys(env),
   );
-  await store.recordSession(account.id, sessionId, request.headers.get('user-agent'));
+  await store.recordSession(account.id, sessionId, request.headers.get('user-agent'), deviceIdFrom(request));
 
-  return json({ sessionToken: token, expiresAt, account: accountSummary(account) });
+  // The token still comes back in the body, because the APK and the workflows have
+  // no cookie jar. The web build reads it from the httpOnly cookie instead and never
+  // sees this field; it is the same token either way.
+  return withSessionCookie(
+    json({ sessionToken: token, expiresAt, account: accountSummary(account) }),
+    request,
+    cookieMode(env),
+    token,
+  );
 }
 
 export async function getMe(request: Request, env: Env, ctx: RequestContext): Promise<Response> {
@@ -193,26 +230,39 @@ export async function postLogout(request: Request, env: Env, ctx: RequestContext
   if (body.allDevices === true) {
     const sessionVersion = await session.store.bumpSessionVersion(session.account.id);
     // Bumping the version voids every token, including the one on this device.
-    // He asked to keep the session he is on, so the same call hands back a fresh
-    // one at the new version: every other device is out, this one stays in.
-    const sessionId = crypto.randomUUID();
+    // He asked to keep the session he is on, so this call hands back a fresh token
+    // at the new version - but on the session row this device already had, not on
+    // a new one. It used to insert a row and return a token the app may drop, and
+    // the row then sat in the device list for seven days with nobody holding it.
+    const sessionId = session.claims.sid ?? crypto.randomUUID();
     const { token, expiresAt } = await signSession(
       { sub: session.account.id, sid: sessionId, sv: sessionVersion },
       sessionKeys(env),
     );
-    await session.store.recordSession(
+    await session.store.restampSession(
       session.account.id,
       sessionId,
       request.headers.get('user-agent'),
+      deviceIdFrom(request),
     );
-    return json({ ok: true, sessionVersion, sessionToken: token, expiresAt });
+    // The same reasoning as login: the new token is in the body for the header
+    // clients, and in the cookie for the browser. Without the cookie here the
+    // customer would be signed out of the one device he asked to keep.
+    return withSessionCookie(
+      json({ ok: true, sessionVersion, sessionToken: token, expiresAt }),
+      request,
+      cookieMode(env),
+      token,
+    );
   }
   // Signing out on one device ends that device's session. It used to return ok
   // and touch nothing, so a copied token kept working for its full seven days.
   if (session.claims.sid) {
     await session.store.revokeSession(session.account.id, session.claims.sid);
   }
-  return json({ ok: true });
+  // Clearing is harmless for a header client - it ignores Set-Cookie - and required
+  // for a browser, or the cookie outlives the session it names.
+  return withClearedSessionCookie(json({ ok: true }), request, cookieMode(env));
 }
 
 interface RawCode {
@@ -224,6 +274,7 @@ interface RawCode {
   used_at: string | null;
   revoked_at: string | null;
   attempts: number;
+  grant_days: number | null;
 }
 
 function toCodeRow(raw: RawCode): CodeRow {
@@ -236,6 +287,7 @@ function toCodeRow(raw: RawCode): CodeRow {
     usedAt: raw.used_at,
     revokedAt: raw.revoked_at,
     attempts: Number(raw.attempts),
+    grantDays: raw.grant_days === null || raw.grant_days === undefined ? null : Number(raw.grant_days),
   };
 }
 
@@ -245,9 +297,12 @@ function toCodeRow(raw: RawCode): CodeRow {
  */
 export async function postClaimCode(request: Request, env: Env, ctx: RequestContext): Promise<Response> {
   const session = await requireSession(request, env, ctx);
-  // A pending account waiting for its first code, and an expired one renewing:
-  // both may claim a code. Only an account that is already active is refused.
-  if (session.account.state !== 'pendingApproval' && session.account.state !== 'expired') {
+  // A pending account waiting for its first code, and a lapsed one renewing: both
+  // may claim a code. Lapsed is readOnly (023), which is also what the old
+  // 'expired' rows are read as - the check used to name 'expired' alone, so a
+  // customer whose grace month had ended was told "already active" and could
+  // never renew at all.
+  if (session.account.state !== 'pendingApproval' && !isReadOnly(session.account)) {
     throw new ApiError(400, 'already_active', 'هذا الحساب مفعّل بالفعل.');
   }
   // أ٠٤: six attempts per ten minutes, keyed by the address and the account
@@ -275,7 +330,8 @@ export async function postClaimCode(request: Request, env: Env, ctx: RequestCont
     const rows = await tx.unsafe<RawCode[]>(
       `select id::text as id, account_id::text as account_id, code_hash,
               issued_at::text as issued_at, expires_at::text as expires_at,
-              used_at::text as used_at, revoked_at::text as revoked_at, attempts
+              used_at::text as used_at, revoked_at::text as revoked_at, attempts,
+              grant_days
          from access_codes
         where account_id = $1::uuid and used_at is null and revoked_at is null
         order by issued_at desc limit 1`,
@@ -284,33 +340,96 @@ export async function postClaimCode(request: Request, env: Env, ctx: RequestCont
     const row = rows[0] ? toCodeRow(rows[0]) : null;
     const claim = await claimCode(row, submitted, requireCodeSecret(env));
 
+    // A code issued before 030 carries no grant. Claiming it would have to invent
+    // a length, and inventing one hands out time he did not grant; the admin
+    // issues a fresh code instead. Checked before the row is marked used, so the
+    // code is not burned by the attempt.
+    if (claim.ok && row && row.grantDays === null) {
+      throw new ApiError(
+        409,
+        'code_has_no_grant',
+        'هذا الكود قديم ومش محدد له مدة تجديد. اطلب كودًا جديدًا بالمدة المطلوبة.',
+      );
+    }
+
     if (!claim.ok) {
-      if (row) failedCodeId = row.id;
+      // Only a guess that was actually compared counts. A code that was already
+      // used, revoked, expired or burned is refused without being tested, and
+      // inflating the counter for those would burn a fresh code for nothing.
+      if (row && claim.code === 'code_invalid') failedCodeId = row.id;
       const status = claim.code === 'too_many_attempts' ? 429 : 400;
       throw new ApiError(status, claim.code, claim.message);
     }
 
-    await tx.unsafe(`update access_codes set used_at = now() where id = $1::uuid`, [row!.id]);
+    // Two claims can both pass the read above; only one may take the row. The
+    // guard is in the statement, so the loser sees zero rows here and the whole
+    // transaction (the activation included) rolls back instead of claiming twice.
+    const claimed = await tx.unsafe<{ id: string }[]>(
+      `update access_codes set used_at = now()
+        where id = $1::uuid and used_at is null
+        returning id::text as id`,
+      [row!.id],
+    );
+    if (claimed.length === 0) {
+      throw new ApiError(400, 'code_used', 'تم استخدام هذا الكود من قبل.');
+    }
+    // 033 guards the account columns that decide access: a customer's transaction
+    // may not set state or paid_until. Proving a code is the one exception, and it
+    // is declared here for this transaction only, so the guard can tell a real
+    // claim from a customer writing to his own row.
+    await tx.unsafe(`select set_config('app.subscription_claim', 'on', true)`);
+    // 036: the log says which path moved the date, not just that it moved.
+    await tx.unsafe(`select set_config('app.subscription_reason', 'code_claim', true)`);
+
+    // The grant comes from the code, never from a default: the subscription
+    // extends by exactly the length he chose when he issued it. `greatest` keeps a
+    // renewal from shortening a subscription that still has time on it.
     await tx.unsafe(
-      `update accounts set state = 'active', last_login_at = now() where id = $1::uuid`,
-      [session.account.id],
+      `update accounts
+          set state = 'active',
+              paid_until = greatest(coalesce(paid_until, current_date), current_date) + $2::int,
+              last_login_at = now()
+        where id = $1::uuid`,
+      [session.account.id, row!.grantDays],
     );
 
-    const fresh = await tx.unsafe<{ id: string }[]>(`select id::text as id from accounts where id = $1::uuid`, [
+    // 037: the renewal says so, in the app. A notice that is already there for this
+    // exact end date is not written twice, so a retried claim cannot leave two.
+    await tx.unsafe(`select notify_subscription_extended_once($1::uuid, (select paid_until from accounts where id = $1::uuid))`, [
       session.account.id,
     ]);
+
+    const fresh = await tx.unsafe<{ id: string; paid_until: string | null }[]>(
+      `select id::text as id, paid_until::text as paid_until from accounts where id = $1::uuid`,
+      [session.account.id],
+    );
     if (!fresh[0]) throw new ApiError(500, 'account_missing', 'تعذّر تفعيل الحساب.');
-      const account = { ...session.account, state: 'active' as const };
+      const account = { ...session.account, state: 'active' as const, paidUntil: fresh[0].paid_until };
       return { account, snapshot: await snapshotAfter(tx, account, session.claims.sid, env) };
     });
   } catch (error) {
     if (failedCodeId !== null) {
       // Outside the rolled-back transaction, on its own connection: the attempt
-      // is recorded even though the request was refused.
+      // is recorded even though the request was refused. It runs inside the
+      // account's own scope (bumpCodeAttempts), because `access_codes` is under
+      // row-level security and the unscoped statement this used to be updated
+      // zero rows - the counter stayed at zero and five guesses never burned the
+      // code. The new count is read back, so that cannot pass silently again.
+      let counted = 0;
       try {
-        await ctx.db().unsafe(`update access_codes set attempts = attempts + 1 where id = $1::uuid`, [
-          failedCodeId,
-        ]);
+        counted = await withAccount(ctx.db(), session.account.id, (tx) =>
+          bumpCodeAttempts(tx, failedCodeId as string),
+        );
+      } catch {
+        logWorkerError('code_counter_failed');
+      }
+      if (counted === 0) {
+        // Not counted means the guess was free, and a free guess is the defect.
+        // Say so instead of answering as if the attempt had been recorded.
+        logWorkerError('code_attempt_not_counted');
+        throw new ApiError(503, 'code_attempt_not_counted', 'تعذّر تسجيل المحاولة. حاول بعد لحظات.');
+      }
+      try {
         await recordFailure(ctx.db(), throttleSubject);
       } catch {
         logWorkerError('code_counter_failed');

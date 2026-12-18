@@ -46,9 +46,16 @@ async function failure(promise: Promise<unknown>): Promise<ApiError> {
 
 describe('starting a scrape', () => {
   it('dispatches the workflow and reports the run it started', async () => {
-    const { fetchImpl, calls } = github((call, index) => {
-      if (call.method === 'POST') return dispatched();
-      return index === 0 ? noRuns() : someRuns(run(901));
+    // Both "is anything running" lookups answer empty; the lookup after the dispatch
+    // answers with the run it started. Keyed on the status, not on call order,
+    // because the check now asks twice (in_progress, then queued).
+    let dispatchedYet = false;
+    const { fetchImpl, calls } = github((call) => {
+      if (call.method === 'POST') {
+        dispatchedYet = true;
+        return dispatched();
+      }
+      return dispatchedYet ? someRuns(run(901)) : noRuns();
     });
 
     const outcome = await dispatchScrape({ token: TOKEN, fetchImpl });
@@ -70,6 +77,22 @@ describe('starting a scrape', () => {
 
     expect(outcome.status).toBe('alreadyRunning');
     expect(outcome.runUrl).toBe(`https://github.com/${REPO}/actions/runs/900`);
+    expect(calls.every((call) => call.method === 'GET')).toBe(true);
+  });
+
+  it('treats a queued run as one already going', async () => {
+    // GitHub accepts a dispatch and leaves it queued; the old check asked only for
+    // `in_progress`, so two clicks a second apart dispatched two runs.
+    const { fetchImpl, calls } = github((call) => {
+      if (call.method === 'POST') return dispatched();
+      const url = new URL(call.url);
+      return url.searchParams.get('status') === 'queued' ? someRuns(run(903)) : noRuns();
+    });
+
+    const outcome = await dispatchScrape({ token: TOKEN, fetchImpl });
+
+    expect(outcome.status).toBe('alreadyRunning');
+    expect(outcome.runId).toBe(903);
     expect(calls.every((call) => call.method === 'GET')).toBe(true);
   });
 
@@ -135,9 +158,13 @@ describe('starting a scrape', () => {
   });
 
   it('still reports accepted when the follow-up lookup for the run url fails', async () => {
-    const { fetchImpl } = github((call, index) => {
-      if (call.method === 'POST') return dispatched();
-      if (index === 0) return noRuns();
+    let dispatchedYet = false;
+    const { fetchImpl } = github((call) => {
+      if (call.method === 'POST') {
+        dispatchedYet = true;
+        return dispatched();
+      }
+      if (!dispatchedYet) return noRuns();
       throw new Error('rate limited');
     });
     const outcome = await dispatchScrape({ token: TOKEN, fetchImpl });

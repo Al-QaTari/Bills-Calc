@@ -4,6 +4,7 @@ import isolationSql from '../sql/004_isolation_policies.sql?raw';
 import consentSql from '../sql/008_consent.sql?raw';
 import devicesSql from '../sql/003_sessions_devices.sql?raw';
 import linkSql from '../sql/017_telegram_link.sql?raw';
+import linkHashSql from '../sql/025_telegram_code_hash.sql?raw';
 import apiThrottleSql from '../sql/019_api_throttle.sql?raw';
 import prefsSql from '../sql/022_notification_prefs.sql?raw';
 import { postTelegramLink, postTelegramWebhook } from '../src/handlers/telegram';
@@ -73,6 +74,8 @@ async function seeded(): Promise<PGliteLike> {
   `);
   await db.exec(isolationSql);
   await db.exec(linkSql);
+  // 025 turns the stored code into a hash; the route writes that column now.
+  await db.exec(linkHashSql);
   await db.exec(`insert into accounts (id, google_sub, email, name, state, is_admin)
                  values ('${ACCOUNT}', 'sub-1', 'a@example.test', 'A', 'active', true);
                  insert into sessions (id, account_id)
@@ -84,7 +87,9 @@ live('linking a chat', () => {
   it('issues a code and links the chat the webhook reports', async () => {
     const db = await seeded();
     const ctx = { db: () => shim(db) } as unknown as RequestContext;
-    const env = { SESSION_SECRET: SECRET, TELEGRAM_BOT_USERNAME: 'bills_calc_bot', TELEGRAM_WEBHOOK_SECRET: 'hook' } as unknown as Env;
+    // SECRET_CODE is what the link code is hashed under now (sql/025): without it
+    // the route answers 503 rather than storing a code in clear text.
+    const env = { SESSION_SECRET: SECRET, SECRET_CODE: 'separate-code-key-for-testing-only-012345', TELEGRAM_BOT_USERNAME: 'bills_calc_bot', TELEGRAM_WEBHOOK_SECRET: 'hook' } as unknown as Env;
     const { token } = await signSession({ sub: ACCOUNT, sid: '22222222-2222-4222-8222-222222222222', sv: 1 }, SECRET);
     const auth = { authorization: `Bearer ${token}` };
 

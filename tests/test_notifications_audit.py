@@ -18,6 +18,7 @@ from sqlalchemy import create_engine, text
 
 import ledger
 import update_data as U
+from tests import support
 
 TOKEN = "123456:DUMMY-TOKEN-abcdef"
 CHAT = "-100999"
@@ -119,6 +120,7 @@ def test_ledger_script_network_error_returns_false_no_token(capsys):
 # ---- 2. dedup + retry via sent_alerts
 def test_dedupe_retry_and_mark(tmp_path):
     eng = create_engine("sqlite://")
+    support.ensure_sent_alerts(eng)
 
     class DB:
         engine = eng
@@ -156,6 +158,7 @@ def test_alerts_disabled_env(monkeypatch):
 @pytest.fixture
 def alarm_engine(monkeypatch):
     eng = create_engine("sqlite://")
+    support.ensure_sent_alerts(eng)
     monkeypatch.setattr(U, "_ALARM_ENGINE", eng)
     monkeypatch.delenv("SLACK_WEBHOOK_URL", raising=False)
     monkeypatch.delenv("SENTRY_DSN", raising=False)
@@ -290,7 +293,7 @@ def test_process_update_result_no_data_and_stale_call_sites(alarm_engine):
 
 # ---- 4. ledger alerts end to end (sqlite, dummy)
 def _store():
-    eng = create_engine("sqlite://")
+    eng = support.ledger_engine()
     return ledger.LedgerStore(engine=eng)
 
 
@@ -510,7 +513,7 @@ def test_ledger_imports_in_the_alerts_workflow_environment(tmp_path):
     root = pathlib.Path(__file__).resolve().parent.parent
     sparse = tmp_path / "sparse"
     (sparse / "scripts").mkdir(parents=True)
-    for name in ("ledger.py", "constants.py", "timeutil.py"):
+    for name in ("ledger.py", "constants.py", "timeutil.py", "db_access.py"):
         shutil.copy(root / name, sparse / name)
     shutil.copy(
         root / "scripts" / "ledger_maturity_alert.py",

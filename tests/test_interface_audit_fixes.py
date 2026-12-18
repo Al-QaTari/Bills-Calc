@@ -280,7 +280,17 @@ def test_empty_ledger_password_is_not_counted_as_wrong_attempt(monkeypatch):
     monkeypatch.setattr(
         ledger_auth, "check_password", lambda p: checked.append(p) or True
     )
-    monkeypatch.setattr(ledger_auth, "_record_global_fail", lambda: fails.append(1))
+
+    def _fake_login(candidate, engine=None):
+        # نفس سلوك site_auth: الحقل الفاضي مش محاولة خاطئة ومابيتحسبش
+        if not (candidate or "").strip():
+            return ledger_auth.site_auth.LoginResult(
+                False, None, "أدخل كلمة المرور أولًا."
+            )
+        fails.append(1)
+        return ledger_auth.site_auth.LoginResult(False, None, "كلمة المرور غير صحيحة.")
+
+    monkeypatch.setattr(ledger_auth.site_auth, "login", _fake_login)
 
     script = f"""
 import sys

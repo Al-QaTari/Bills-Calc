@@ -385,26 +385,42 @@ def _shift_days(dt: datetime, days: int) -> datetime:
     return shifted
 
 
-def get_next_auction_date(today: datetime) -> tuple:
+def get_next_auction_date(today: datetime, latest_session=None) -> tuple:
     """
     Calculate the next auction date.
     حساب تاريخ العطاء القادم.
 
+    القاعدة واحدة في الموقع والتطبيق والـWorker (api/src/market.ts): العطاء القادم
+    هو أول يوم عطاء بعد آخر جلسة مسجّلة، ولو الجلسة الأخيرة النهارده أو بعده يبقى
+    العطاء اللي بعده، مهما كانت الساعة. لو مفيش جلسة مسجّلة (None)، النهارده نفسه
+    بيتحسب، فالعطاء اللي النهارده بيظهر النهارده.
+
+    السبب: الفحص على يوم الأسبوع لوحده كان بيرجّع النهارده يوم الخميس طول اليوم،
+    فالبطاقة كانت بتقول «العطاء القادم: 17/12، اليوم» بعد ما جلسة 17/12 تكون
+    مسجّلة ومعروضة تحتها. القاعدة هنا مابتقدرش تتنسى من نقطة نداء: آخر جلسة
+    بتتمرر للدالة نفسها.
+
     Args:
-        today: Current date
+        today: Current moment, in Cairo time.
+        latest_session: أحدث جلسة مسجّلة (date)، أو None لو مفيش أي جلسة.
 
     Returns:
         Tuple of (next_auction_date, day_name)
     """
-    days_to_thursday = (3 - today.weekday() + 7) % 7
-    days_to_sunday = (6 - today.weekday() + 7) % 7
-    next_thursday = _shift_days(today, days_to_thursday)
-    next_sunday = _shift_days(today, days_to_sunday)
-    return (
-        (next_thursday, "الخميس")
-        if next_thursday.date() < next_sunday.date()
-        else (next_sunday, "الأحد")
-    )
+    today_date = today.date()
+    base = today_date
+    if latest_session is not None and latest_session >= today_date:
+        # الجلسة الأخيرة النهارده أو بعده: العطاء اللي بعدها، مش هي نفسها.
+        base = latest_session + timedelta(days=1)
+    days_to_thursday = (3 - base.weekday() + 7) % 7
+    days_to_sunday = (6 - base.weekday() + 7) % 7
+    thursday_date = base + timedelta(days=days_to_thursday)
+    sunday_date = base + timedelta(days=days_to_sunday)
+    offset = (
+        thursday_date if thursday_date < sunday_date else sunday_date
+    ) - today_date
+    target = _shift_days(today, offset.days)
+    return (target, "الخميس") if thursday_date < sunday_date else (target, "الأحد")
 
 
 def _auction_header_html(day_title: str, session_date_str: str, pills_html: str) -> str:
@@ -587,28 +603,28 @@ def render_home_page():
 
     # Calculate next auction date
     now_cairo = datetime.now(pytz.timezone(C.TIMEZONE))
-    next_auction_dt, next_auction_day = get_next_auction_date(now_cairo)
 
-    # لو النهارده يوم عطاء (خميس/أحد) وبيانات عطاء النهارده دخلت قاعدة البيانات
-    # بالفعل، البطاقة تنقل للعطاء اللي بعده فورًا بدل ما تستنى لحد نص الليل
-    # آخر جلسة محفوظة فعلًا بتتقرا مرة واحدة، وبتستخدم كمان في عنصر «آخر تشغيل»:
+    # آخر جلسة مسجّلة بتتاخد من التاريخ كله (نفس اللي بيتعرض تحت) ومش من بطاقة
+    # «آخر بيانات» لوحدها: البطاقة دي كاش دقيقة، ولو الجلسة الجديدة دخلت بعد الكاش
+    # البطاقة تفضل على اليوم اللي فات والنتيجة تبان كأن مفيش عطاء النهارده.
+    # آخر جلسة محفوظة بتتقرا مرة واحدة، وبتستخدم كمان في عنصر «آخر تشغيل»:
     # يوم عطاء يعدّي من غير جلسة جديدة = خلل، مش سوق واقف.
     latest_session_date = None
-    if not data_df.empty:
-        latest_session = pd.to_datetime(
-            data_df[C.SESSION_DATE_COLUMN_NAME], format="%d/%m/%Y", errors="coerce"
+    history_df = _cached_all_history(db_adapter, type(db_adapter).__name__)
+    for frame in (data_df, history_df):
+        if frame is None or frame.empty or C.SESSION_DATE_COLUMN_NAME not in frame:
+            continue
+        stamp = pd.to_datetime(
+            frame[C.SESSION_DATE_COLUMN_NAME], format="%d/%m/%Y", errors="coerce"
         ).max()
-        if pd.notna(latest_session):
-            latest_session_date = latest_session.date()
+        if pd.notna(stamp) and (
+            latest_session_date is None or stamp.date() > latest_session_date
+        ):
+            latest_session_date = stamp.date()
 
-    if (
-        now_cairo.weekday() in (3, 6)
-        and latest_session_date is not None
-        and latest_session_date >= now_cairo.date()
-    ):
-        next_auction_dt, next_auction_day = get_next_auction_date(
-            _shift_days(now_cairo, 1)
-        )
+    next_auction_dt, next_auction_day = get_next_auction_date(
+        now_cairo, latest_session_date
+    )
 
     # تحذير لو البيانات المعروضة قديمة (أكتر من 3 أيام). العطاءات أحد وخميس بس، فأكبر فجوة
     # طبيعية 3 أيام (خميس → أحد). بيظهر كعنصر برتقالي في الشريط لما يكون صحيح بس.

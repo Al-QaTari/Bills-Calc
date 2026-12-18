@@ -140,4 +140,22 @@ describe('Google ID token', () => {
     await verifyGoogleIdToken(await token(), opts);
     expect(calls).toBe(1);
   });
+
+  /**
+   * Report item 14: `nbf` was read by nobody, so a token minted with a start time
+   * in the future was accepted as soon as it was signed. The five-minute skew is
+   * the same one `iat` and `exp` already allow.
+   */
+  it('refuses a token that is not valid yet', async () => {
+    const future = await token({ nbf: NOW_S + 600 });
+    await expect(
+      verifyGoogleIdToken(future, { clientId: CLIENT_ID, fetchImpl: fakeFetch(jwksBody()), now: () => NOW_MS }),
+    ).rejects.toMatchObject({ code: 'google_token_invalid' });
+  });
+
+  it('accepts a token whose nbf has already passed, or that carries none', async () => {
+    const opts = { clientId: CLIENT_ID, fetchImpl: fakeFetch(jwksBody()), now: () => NOW_MS };
+    expect((await verifyGoogleIdToken(await token({ nbf: NOW_S - 60 }), opts)).sub).toBe('google-sub-1');
+    expect((await verifyGoogleIdToken(await token(), opts)).sub).toBe('google-sub-1');
+  });
 });

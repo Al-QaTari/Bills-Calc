@@ -1,13 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import accountsSql from '../sql/001_accounts.sql?raw';
 import auditSql from '../sql/012_admin_audit.sql?raw';
+import isolationSql from '../sql/004_isolation_policies.sql?raw';
+import narrowSessionCodeSql from '../sql/027_narrow_session_code_policies.sql?raw';
+import codeGrantDaysSql from '../sql/030_code_grant_days.sql?raw';
 import consentSql from '../sql/008_consent.sql?raw';
 import sessionsSql from '../sql/003_sessions_devices.sql?raw';
 import apiThrottleSql from '../sql/019_api_throttle.sql?raw';
 import prefsSql from '../sql/022_notification_prefs.sql?raw';
+import deviceIdentitySql from '../sql/034_device_identity.sql?raw';
 import { postLogout, requireSession } from '../src/handlers/auth';
 import { postIssueCode } from '../src/handlers/admin';
-import { readJsonOptional } from '../src/http';
+import { readJson, readJsonOptional } from '../src/http';
 import { signSession } from '../src/session';
 import type { Env } from '../src/env';
 import type { RequestContext } from '../src/request-context';
@@ -69,7 +73,18 @@ async function seeded() {
   await db.exec(prefsSql);
     await db.exec(consentSql);
   await db.exec(auditSql);
+  // 027 names the API role in its policies, so the role has to exist first, the
+  // same way the console creates it before applying the migrations.
   await db.exec(sessionsSql);
+  await db.exec(deviceIdentitySql);
+  await db.exec('create role bills_api; grant usage on schema public to bills_api;');
+  // 004 defines app_account_id(), which 027's policies call, and gives the role
+  // its grants; the console applies it long before either of these.
+  await db.exec(isolationSql);
+  // 027: issuing a code and suspending both go through the functions it creates,
+  // and it reads sessions.revoked_at, which 003 adds.
+  await db.exec(narrowSessionCodeSql);
+  await db.exec(codeGrantDaysSql);
   await db.query(
     `insert into accounts (id, google_sub, email, name, state, is_admin, session_version)
      values ($1::uuid, 'sub-admin', 'a@example.com', 'مستخدم', 'active', true, 1)`,
@@ -141,13 +156,14 @@ live('the options actually take effect', () => {
     const request = new Request(`https://api.example.com/v1/admin/accounts/${ADMIN}/code`, {
       method: 'POST',
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-      body: '{"ttlHours":168}',
+      body: '{"ttlHours":168,"grantDays":90}',
     });
     expect(request.headers.get('content-length')).toBeNull();
     const response = await postIssueCode(request, env, ADMIN, ctx);
     expect(response.status).toBe(200);
-    const body = (await response.json()) as { ttlHours: number; code: string };
+    const body = (await response.json()) as { ttlHours: number; grantDays: number; code: string };
     expect(body.ttlHours).toBe(168);
+    expect(body.grantDays).toBe(90);
     expect(body.code).toMatch(/^\d{6}$/);
     const audit = await db.query<{ actor_id: string; action: string; target_id: string }>(
       'select actor_id, action, target_id from admin_audit');
@@ -172,5 +188,33 @@ live('optional bodies on the notification and telegram routes', () => {
       const all = new Request('https://api.example.invalid/v1/notifications/read', { method: 'POST', headers });
       expect((await postMarkRead(all, env, ctx)).status).toBe(200);
     } finally { await db.close(); }
+  });
+});
+
+/**
+ * Report item 13: a client body that parses but is not an object.
+ *
+ * `null`, `"x"` and `[]` are all valid JSON, so the parser accepted them and the
+ * first handler that read a field off the result threw a TypeError - which the
+ * Worker can only answer as a 500 "something unexpected happened" for what is
+ * plainly a bad request.
+ */
+describe('a body that is not an object is the caller\'s mistake', () => {
+  const post = (body: string) =>
+    new Request('https://api.example.invalid/v1/anything', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body,
+    });
+
+  it('refuses null, a bare value and an array with 400', async () => {
+    for (const body of ['null', '"text"', '42', '[]', '[1,2]']) {
+      await expect(readJson(post(body))).rejects.toMatchObject({ status: 400, code: 'bad_json' });
+    }
+  });
+
+  it('still accepts an object, and still refuses broken JSON', async () => {
+    expect(await readJson<{ a: number }>(post('{"a":1}'))).toEqual({ a: 1 });
+    await expect(readJson(post('{'))).rejects.toMatchObject({ status: 400, code: 'bad_json' });
   });
 });

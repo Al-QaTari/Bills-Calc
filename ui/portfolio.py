@@ -9,6 +9,7 @@ import streamlit as st
 import streamlit.components.v1 as components
 
 import constants as C
+import db_access
 import ledger
 import ledger_auth
 import market_compare as mc
@@ -67,6 +68,8 @@ def render_save_to_ledger() -> None:
         prepare_arabic_text("تسجيل شراء هذا الإذن 🛒"),
         key="ledger_buy_button",
         width="stretch",
+        disabled=db_access.read_only_mode(),
+        help=db_access.READ_ONLY_MESSAGE if db_access.read_only_mode() else None,
     ):
         st.session_state["ledger_save_open"] = True
 
@@ -624,6 +627,12 @@ def render_portfolio() -> None:
     if store is None:
         return
 
+    # وضع الطوارئ: كل الأرقام بتتعرض، وأي زرار بيكتب بيتقفل. البانر ظاهر فوق
+    # عشان محدش يفتكر إن الحفظ اشتغل وهو متوقف.
+    read_only = db_access.read_only_mode()
+    if read_only:
+        notify("error", db_access.READ_ONLY_MESSAGE)
+
     flash_del = st.session_state.pop("ledger_flash_del", None)
     if flash_del:
         notify("success", flash_del)
@@ -633,6 +642,16 @@ def render_portfolio() -> None:
         if st.button("خروج 🚪", key="ledger_logout", width="stretch"):
             ledger_auth.logout()
             ledger_auth.rerun_page()
+
+    # رقم نسخة الدفتر: بيتغير مع كل كتابة (إضافة، تعديل، نقل للمهملات)، فالتطبيق
+    # والموقع يقدر أي حد فيهم يشوف إن نسخته قديمة بدل ما يقارن أرقام بالعين.
+    try:
+        stamp = store.version_stamp()
+    except Exception as e:  # noqa: BLE001
+        logger.warning("could not read the ledger version: %s", type(e).__name__)
+        stamp = None
+    if stamp:
+        st.caption(f"رقم نسخة الدفتر {isolate_ltr(str(stamp))}")
 
     try:
         rows = ledger.number_rows(store.list_all())
@@ -754,7 +773,8 @@ def render_portfolio() -> None:
     r = by_id[sel]
     st.caption(
         f"الإصدار {format_date(r['issue_date'])} • "
-        f"الاستحقاق {format_date(r['maturity_date'])}"
+        f"الاستحقاق {format_date(r['maturity_date'])} • "
+        f"نسخة الإذن {isolate_ltr(str(r.get('version') or 1))}"
     )
 
     with st.expander("الحركات المتوقعة على الحساب (تقدير تلقائي) 🧾"):
@@ -766,20 +786,33 @@ def render_portfolio() -> None:
 
     _render_statement_confirmation(store, sel, r)
 
-    with st.expander("حذف هذا الأذن 🗑️"):
-        sure = st.checkbox("أؤكد رغبتي في حذفه", key=f"ledger_del_ok_{sel}")
-        if st.button("احذف", key=f"ledger_del_{sel}", disabled=not sure):
+    with st.expander("نقل هذا الأذن إلى المهملات 🗑️"):
+        # النص بيقول اللي بيحصل فعلًا: الحذف من هنا ناعم (٣٠ يوم في المهملات،
+        # والاسترداد من التطبيق)، والحذف النهائي بعد كده في الخادم.
+        st.caption(
+            "الإذن بيتنقل إلى المهملات ٣٠ يومًا وتقدر ترجّعه من التطبيق، "
+            "وبعدها بيتحذف نهائيًا."
+        )
+        sure = st.checkbox("أؤكد رغبتي في نقله", key=f"ledger_del_ok_{sel}")
+        if st.button(
+            "انقل إلى المهملات",
+            key=f"ledger_del_{sel}",
+            disabled=not sure or db_access.read_only_mode(),
+        ):
             try:
                 store.delete_row(sel)
+            except ledger.LedgerUnavailable as e:
+                notify("error", str(e))
+                return
             except Exception as e:  # noqa: BLE001
                 logger.error("ledger delete failed: %s", type(e).__name__)
                 notify(
                     "error",
-                    "تعذّر الحذف (قاعدة البيانات غير متاحة). لم يُحذف شيء.",
+                    "تعذّر النقل إلى المهملات (قاعدة البيانات غير متاحة). لم يتغير شيء.",
                 )
                 return
             st.session_state["ledger_flash_del"] = (
-                f"تم حذف الإذن #{ledger.display_no(r)}."
+                f"تم نقل الإذن #{ledger.display_no(r)} إلى المهملات (٣٠ يومًا)."
             )
             ledger_auth.rerun_here()
 

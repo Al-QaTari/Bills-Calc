@@ -13,6 +13,9 @@ import billSequenceSql from '../sql/010_bill_sequence.sql?raw';
 import billIdsSql from '../sql/005_bill_ids.sql?raw';
 import apiThrottleSql from '../sql/019_api_throttle.sql?raw';
 import prefsSql from '../sql/022_notification_prefs.sql?raw';
+import idempotencySql from '../sql/024_bill_idempotency.sql?raw';
+import codeGrantDaysSql from '../sql/030_code_grant_days.sql?raw';
+import deviceIdentitySql from '../sql/034_device_identity.sql?raw';
 import { assemble, etagFor, getSnapshot, loadMarketRows } from '../src/handlers/snapshot';
 import { postBill, postSecondaryPreview } from '../src/handlers/ledger';
 import { postLogout } from '../src/handlers/auth';
@@ -55,10 +58,12 @@ async function migrated(): Promise<PGliteLike> {
   if (!PGlite) throw new Error('pglite is not installed');
   const db = new PGlite();
   await db.exec(accountsSql);
+  await db.exec(codeGrantDaysSql);
   await db.exec(apiThrottleSql);
   await db.exec(prefsSql);
     await db.exec(consentSql);
   await db.exec(sessionsSql);
+  await db.exec(deviceIdentitySql);
   await db.exec(`
     create table cbe_t_bills (tenor int, session_date text, "yield" numeric);
     -- The real tbill_purchases, column for column, from information_schema on his
@@ -114,6 +119,9 @@ async function migrated(): Promise<PGliteLike> {
   await db.exec(trashSql);
   await db.exec(trashPurgeSql);
   await db.exec(lastRunSql);
+  // 024 adds the create key the insert now writes; the table above is the real
+  // one without it, which is exactly the state his database was in.
+  await db.exec(idempotencySql);
   return db;
 }
 
@@ -355,7 +363,7 @@ live('the snapshot, against a real Postgres', () => {
 
     // The screen's choices, plus the one-hour floor and the one-year ceiling.
     for (const ttlHours of [1, 24, 168, 720, 2160, 4320, 8760]) {
-      const row = await insertCode(asTx, ADMIN, `hash-${ttlHours}`, ttlHours);
+      const row = await insertCode(asTx, ADMIN, `hash-${ttlHours}`, ttlHours, 30);
       const span = await db.query<{ hours: number }>(
         `select round(extract(epoch from ($2::timestamptz - $1::timestamptz)) / 3600)::int as hours
            from access_codes where id = $3::uuid`,
@@ -458,11 +466,12 @@ live('the snapshot, against a real Postgres', () => {
 
     const { getDevices, deleteDevice } = await import('../src/handlers/devices');
     const deviceResponse = await getDevices(new Request('https://api.example.invalid/v1/account/devices', { headers: auth }), env, ctx);
-    const devices = (await deviceResponse.json() as { devices: { id: string; current: boolean }[] }).devices;
+    const devices = (await deviceResponse.json() as { devices: { id: string; deviceId: string; current: boolean }[] }).devices;
     expect(devices.some((device) => device.id === sid && device.current)).toBe(true);
+    // The path takes the device key, never a session id.
     const other = devices.find((device) => !device.current);
     if (other) {
-      expect((await deleteDevice(new Request('https://api.example.invalid/v1/account/devices', { headers: auth }), env, ctx, other.id)).status).toBe(200);
+      expect((await deleteDevice(new Request('https://api.example.invalid/v1/account/devices', { headers: auth }), env, ctx, other.deviceId)).status).toBe(200);
     }
 
     // 1. the snapshot
@@ -592,7 +601,17 @@ live('the 30-day trash', () => {
     try {
       const sql = shim(db);
       const ctx = { db: () => sql } as unknown as RequestContext;
-      const session = await db.query<{ id: string }>(`select id::text as id from sessions where account_id = $1::uuid limit 1`, [ADMIN]);
+      // A live session, explicitly. `limit 1` with no filter picked whichever row the
+      // planner returned, and seeded() inserts eight sign-ins plus one thirty days
+      // old - so this test failed whenever it got the old one, which is most of the
+      // time when it runs alone. The flake was the query, not the clock.
+      const session = await db.query<{ id: string }>(
+        `select id::text as id from sessions
+          where account_id = $1::uuid and revoked_at is null
+            and created_at > now() - interval '7 days'
+          order by created_at desc limit 1`,
+        [ADMIN],
+      );
       const { token } = await signSession({ sub: ADMIN, sid: session.rows[0]!.id, sv: 1 }, SECRET);
       const env2 = { SESSION_SECRET: SECRET, ALLOWED_ORIGINS: 'https://example.invalid' } as unknown as Env;
       const auth = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };

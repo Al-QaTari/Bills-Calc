@@ -19,6 +19,12 @@ export interface Account {
   telegramChatId: string | null;
   /** خ٠١: when the privacy notice was accepted, or null. */
   consentAt?: string | null;
+  /**
+   * When the account row was created - for a customer, the moment they asked for
+   * an account. ISO-8601 in UTC, the same shape as every other timestamp the API
+   * returns, and null only if an old row has no value.
+   */
+  createdAt?: string | null;
   /** Shared yield alerts (a new auction landed). Switchable. */
   notifyMarket: boolean;
   /** Maturity alerts about this account's own bills. Switchable. */
@@ -30,10 +36,16 @@ export interface AccountStore {
   getById(id: string): Promise<Account | null>;
   createFromGoogle(identity: GoogleIdentity, opts: { isAdmin: boolean }): Promise<Account>;
   recordConsent(accountId: string): Promise<string>;
-  recordSession(accountId: string, sessionId: string, userAgent: string | null): Promise<void>;
+  recordSession(accountId: string, sessionId: string, userAgent: string | null, deviceId?: string | null): Promise<void>;
   bumpSessionVersion(accountId: string): Promise<number>;
   /** Ends one device's session: the row is marked, and the token stops working. */
   revokeSession(accountId: string, sessionId: string): Promise<void>;
+  /**
+   * Brings one device's own session row back to life after a version bump, so the
+   * device that asked to stay signed in keeps the row it already had instead of a
+   * second one nobody holds a token for.
+   */
+  restampSession(accountId: string, sessionId: string, userAgent: string | null, deviceId?: string | null): Promise<void>;
   /** False once the session row is revoked or past the seven-day lifetime. */
   isSessionLive(accountId: string, sessionId: string): Promise<boolean>;
 }
@@ -49,6 +61,7 @@ interface AccountRow {
   session_version: number;
   telegram_chat_id: string | null;
   consent_at: string | null;
+  created_at: string | null;
   notify_market: boolean;
   notify_maturity: boolean;
 }
@@ -65,6 +78,7 @@ function toAccount(row: AccountRow): Account {
     sessionVersion: Number(row.session_version),
     telegramChatId: row.telegram_chat_id,
     consentAt: row.consent_at ?? null,
+    createdAt: row.created_at ?? null,
     // A row that predates 022 reads as "on", which is what it was receiving.
     notifyMarket: row.notify_market ?? true,
     notifyMaturity: row.notify_maturity ?? true,
@@ -84,6 +98,7 @@ export function selectAccountById(q: Sql, id: string) {
     select id, google_sub, email, name, state, paid_until::text as paid_until,
            is_admin, session_version, telegram_chat_id,
            consent_at::text as consent_at,
+           to_char(created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as created_at,
            notify_market, notify_maturity
     from accounts where id = ${id}::uuid limit 1`;
 }
@@ -124,6 +139,7 @@ export function postgresAccounts(sql: Sql): AccountStore {
         returning id, google_sub, email, name, state, paid_until::text as paid_until,
                   is_admin, session_version, telegram_chat_id,
                   consent_at::text as consent_at,
+                  to_char(created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as created_at,
                   notify_market, notify_maturity`);
       const row = rows[0];
       if (!row) throw new ApiError(500, 'account_create_failed', 'تعذّر إنشاء الحساب.');
@@ -138,14 +154,14 @@ export function postgresAccounts(sql: Sql): AccountStore {
       if (!result) throw new ApiError(500, 'consent_not_saved', 'تعذّر تسجيل الموافقة.');
       return result;
     },
-    async recordSession(accountId, sessionId, userAgent) {
+    async recordSession(accountId, sessionId, userAgent, deviceId = null) {
       // One transaction for the three statements: the session row, the login
       // stamp and the prune. Outside one they were three separate connections,
       // each without the account id the policy needs.
       await withAccount(sql, accountId, async (tx) => {
         await tx`
-          insert into sessions (id, account_id, user_agent, last_seen_at)
-          values (${sessionId}::uuid, ${accountId}::uuid, ${userAgent}, now())`;
+          insert into sessions (id, account_id, user_agent, device_id, last_seen_at)
+          values (${sessionId}::uuid, ${accountId}::uuid, ${userAgent}, ${deviceId}, now())`;
         // The account carries the last login as well, so it survives pruning.
         await tx`update accounts set last_login_at = now() where id = ${accountId}::uuid`;
         // Prune, bounded and on a write: this account only, at most 500 rows, and
@@ -168,6 +184,19 @@ export function postgresAccounts(sql: Sql): AccountStore {
         update sessions set revoked_at = now()
         where id = ${sessionId}::uuid and account_id = ${accountId}::uuid
           and revoked_at is null`);
+    },
+    async restampSession(accountId, sessionId, userAgent, deviceId = null) {
+      // The version bump above revoked every row, this device's included. This
+      // makes that one row live again - same id, fresh clock - so the token signed
+      // at the new version has a row behind it and no extra row is created.
+      await withAccount(sql, accountId, async (tx) => {
+        await tx`
+          update sessions
+             set revoked_at = null, created_at = now(), last_seen_at = now(),
+                 user_agent = coalesce(${userAgent}, user_agent),
+                 device_id = coalesce(${deviceId}, device_id)
+           where id = ${sessionId}::uuid and account_id = ${accountId}::uuid`;
+      });
     },
     async isSessionLive(accountId: string, sessionId: string): Promise<boolean> {
       // This is the read requireSession makes on every authenticated request.
@@ -351,5 +380,8 @@ export function accountSummary(account: Account): Record<string, unknown> {
     // خ٠١: when he accepted the privacy notice, or null when he has not yet.
     // The app asks once and records the answer with the account.
     consentAt: account.consentAt ?? null,
+    // When the account was requested, so the app's waiting screen has a real date
+    // to show instead of dropping the line. Additive: an older build ignores it.
+    requestedAt: account.createdAt ?? null,
   };
 }

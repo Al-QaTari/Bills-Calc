@@ -4,8 +4,10 @@ import { logWorkerError, logWorkerEvent } from './logging';
 export { databaseErrorLog } from './logging';
 import { ApiError, jsonError, mapDatabaseError } from './errors';
 import { allowedOrigins, corsHeaders, withCors } from './cors';
+import { originVerdictFor } from './csrf';
 import { applyCachePolicy } from './cache';
 import { createContext, type RequestContext } from './request-context';
+import { assertNotReadOnly } from './read-only';
 import { createDb, isConnectionError } from './db';
 import { health } from './handlers/health';
 import { getFeed } from './handlers/feed';
@@ -35,6 +37,8 @@ import {
   getExport,
   getTrash,
   postRestoreBill,
+  purgeAuthThrottle,
+  purgeExpiredBillExports,
   purgeExpiredTrash,
   patchBill,
   postBill,
@@ -56,7 +60,7 @@ interface Route {
   handler: Handler;
 }
 
-const routes: Route[] = [
+export const routes: Route[] = [
   { method: 'GET', pattern: /^\/v1\/health$/, handler: (_r, env) => Promise.resolve(health(env)) },
   { method: 'GET', pattern: /^\/v1\/feed$/, handler: (r, env, _p, ctx) => getFeed(r, ctx) },
   { method: 'POST', pattern: /^\/v1\/auth\/google$/, handler: (r, env, _p, ctx) => postGoogle(r, env, ctx) },
@@ -161,6 +165,17 @@ function match(method: string, pathname: string): { route: Route; params: Params
 async function route(request: Request, env: Env, ctx: RequestContext): Promise<Response> {
   const { pathname } = new URL(request.url);
   const path = pathname.replace(/\/+$/, '') || '/';
+  // The emergency brake, before any handler runs: a read passes, a write is
+  // refused with a message the app shows as it is (src/read-only.ts).
+  assertNotReadOnly(request.method, path, env);
+  // The CSRF gate: an unsafe request that would be authenticated by the session
+  // cookie must name an origin this API serves (src/csrf.ts says what is exempt and
+  // why). It runs before the route is chosen, so a route added later cannot forget
+  // it, and before any handler touches the database.
+  const verdict = originVerdictFor(request, env);
+  if (verdict.problem !== null) {
+    throw new ApiError(403, 'origin_refused', 'الطلب من مصدر غير مسموح.');
+  }
   const found = match(request.method.toUpperCase(), path);
   if (!found) throw new ApiError(404, 'not_found', 'المسار غير موجود.');
   return found.route.handler(request, env, found.params, ctx);
@@ -178,6 +193,20 @@ export default {
       if (removed > 0) logWorkerEvent('trash_purged', { removed });
     } catch {
       logWorkerError('trash_purge_failed');
+    }
+    try {
+      // The sign-in throttle kept one row per address forever, and the recovery
+      // copies of deleted bills were never removed at all (031).
+      const pruned = await purgeAuthThrottle(db);
+      if (pruned > 0) logWorkerEvent('throttle_pruned', { removed: pruned });
+    } catch {
+      logWorkerError('throttle_prune_failed');
+    }
+    try {
+      const purged = await purgeExpiredBillExports(db);
+      if (purged > 0) logWorkerEvent('bill_exports_purged', { removed: purged });
+    } catch {
+      logWorkerError('bill_exports_purge_failed');
     }
     try {
       // A lapsed subscription becomes 'readOnly' once its grace month is over

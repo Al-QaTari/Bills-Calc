@@ -3,9 +3,8 @@
 from datetime import date
 from pathlib import Path
 
-from sqlalchemy import create_engine
-
 import ledger
+from tests import support
 from tests.test_ledger import _row
 from ui import portfolio
 
@@ -36,7 +35,7 @@ def test_single_bill_with_high_db_id_is_number_one():
 
 
 def test_delete_then_add_starts_from_one_and_counts_up():
-    store = ledger.LedgerStore(engine=create_engine("sqlite://"))
+    store = ledger.LedgerStore(engine=support.ledger_engine())
     first = store.add(_row())
     assert portfolio._new_bill_label(store, first) == " (رقم 1)"
     store.delete_row(first)

@@ -44,13 +44,21 @@ Errors:
 
 ## 3. Endpoints
 
+> The authoritative route list is `CONTRACT.routes.md`, generated from the route table
+> in `src/index.ts` by `test/contract.test.ts`; CI fails when the two disagree. The
+> table below is the same routes with what each one is for, kept by hand.
+
 | Method | Path | Who | Purpose |
 |---|---|---|---|
 | GET | `/v1/health` | anyone | liveness, no database touch |
+| GET | `/v1/feed` | anyone | the public market feed: cacheable (`public, max-age=300`) and limited to 60 requests a minute per address, answered `429 rate_limited` beyond that |
 | POST | `/v1/auth/google` | anyone | exchange Google ID token for a session |
 | POST | `/v1/auth/code` | pending account | claim the one-day code, activate |
 | POST | `/v1/auth/logout` | any session | `{"allDevices": true}` bumps sessionVersion |
 | GET | `/v1/me` | any session | account + permissions, no snapshot |
+| GET | `/v1/account/devices` | any session | one row per device: `deviceId`, `sessions` (a count), `current`, `userAgent`, `lastSeenAt`; live sessions of the last 7 days only |
+| DELETE | `/v1/account/devices/{deviceId}` | any session | ends every session of that device; the path is the device key the list showed, never a session id; `404 device_not_found` for a device that is not the caller's |
+| | | | the account block carries `requestedAt`: when the account row was created, ISO-8601 UTC, e.g. `2026-12-14T07:30:00Z`. It is what the waiting screen shows, and it is additive - a build that does not know it ignores it. |
 | GET | `/v1/snapshot` | active account | everything the app renders |
 | GET | `/v1/ledger/export` | active account | the whole ledger as a CSV file |
 | POST | `/v1/ledger/preview` | active account | compute a bill without saving |
@@ -65,9 +73,9 @@ Errors:
 | POST | `/v1/telegram/webhook/{secret}` | Telegram | bot updates, the secret in the path (checked) |
 | POST | `/v1/admin/refresh` | admin | «تحديث سريع»: re-read the database, return a fresh snapshot |
 | POST | `/v1/admin/scrape` | admin | start the full scrape; body `{"force": true}` optional |
-| POST | `/v1/admin/requests/{accountId}/approve` | admin | approve + issue the one-day code |
+| POST | `/v1/admin/requests/{accountId}/approve` | admin | approve + issue its code; body `{"grantDays": 90}` |
 | POST | `/v1/admin/requests/{accountId}/reject` | admin | reject a pending signup |
-| POST | `/v1/admin/accounts/{accountId}/code` | admin | reissue a code (revokes the old one); body `{"ttlHours": 72}` |
+| POST | `/v1/admin/accounts/{accountId}/code` | admin | reissue a code (revokes the old one); body `{"grantDays": 90, "ttlHours": 72}` |
 | POST | `/v1/admin/accounts/{accountId}/suspend` | admin | suspend, bumps sessionVersion |
 | POST | `/v1/admin/accounts/{accountId}/resume` | admin | lift a suspension |
 | PATCH | `/v1/admin/accounts/{accountId}/subscription` | admin | `{"paidUntil": "2027-03-01"}` |
@@ -297,6 +305,13 @@ rule) when `paidUntil` is within 7 days, once per subscription period, so a rene
 `POST /v1/ledger/bills` — same body plus `note`. The Worker **recomputes** every derived figure with its own port of the Python calculator; anything the client sends for a derived field is ignored. That keeps one authority for money and stops a tampered client from storing a fantasy profit. The port is tested against the same cases as `tests/test_calculations.py`, and against the app's `calculator_test.dart`, so the three cannot drift apart silently.
 
 Response: `201` with `{"bill": {...}, "snapshot": {...}}`.
+
+`POST /v1/ledger/bills` also takes an `Idempotency-Key` header, or `idempotencyKey` in the body. Two calls that
+carry the same key are one create: the second inserts nothing and answers with the first bill's id, `201`, and the
+same body, so a double tap or a retry after a timeout cannot leave two bills. The key is kept per account
+(`sql/024`, one live row per account and key); a caller that sends none - the Python side, an older build - keeps
+the old behaviour exactly. The create also takes the account's row lock before it counts the 20,000 ceiling, so two
+concurrent saves cannot both read 19,999 and both insert.
 
 Every bill row carries a `version`. `PATCH` and `DELETE` must send the version they last saw; a mismatch returns `409 stale_version` and the client re-reads. This is the fix for the two-tab overwrite the adversarial review found.
 
@@ -606,11 +621,18 @@ save the bytes it gets; it does not build the file. Columns, in order: رقم ا
 → `200 {"account": {...}, "snapshot": {...}}`. Errors: `code_malformed` (400), `code_invalid` (400,
 with the attempts left in `message`), `too_many_attempts` (429, after the fifth wrong guess),
 `code_expired` (400), `code_used` (400), `code_revoked` (400), `code_missing` (400),
-`already_active` (400).
+`already_active` (400, only for an account that is active with time left), `code_has_no_grant` (409,
+a code issued before 030: it carries no length, so it cannot grant one - reissue it).
 
-`POST /admin/requests/{accountId}/approve` → `200 {"accountId": "...", "code": "482913", "expiresAt": "..."}`
+A successful claim extends the subscription by the grant stored on the code:
+`paid_until = greatest(coalesce(paid_until, today), today) + grant_days`, and the account becomes
+active. An account whose grace month has ended (`readOnly`) may claim; an active one may not.
+
+`POST /admin/requests/{accountId}/approve` body `{"grantDays": 90, "ttlHours": 24}` →
+`200 {"accountId": "...", "code": "482913", "ttlHours": 24, "grantDays": 90, "expiresAt": "..."}`
 `POST /admin/requests/{accountId}/reject` → `200 {"ok": true}`
-`POST /admin/accounts/{accountId}/code` → `200 {"accountId": "...", "code": "...", "expiresAt": "..."}`
+`POST /admin/accounts/{accountId}/code` body `{"grantDays": 90, "ttlHours": 72}` →
+`200 {"accountId": "...", "code": "...", "ttlHours": 72, "grantDays": 90, "expiresAt": "..."}`
 `POST /admin/accounts/{accountId}/suspend` → `200 {"ok": true}`
 `POST /admin/accounts/{accountId}/resume` → `200 {"ok": true}`
 `PATCH /admin/accounts/{accountId}/subscription` body `{"paidUntil": "2027-03-01"}` → `200 {"ok": true, "paidUntil": "2027-03-01"}`
@@ -659,10 +681,15 @@ as-is and does nothing special with `sub`.
   "runUrl", "message"}`, and `{"force": true}` dispatches even while a run is in flight. Failures are
   honest and never a fake success: `503 scrape_not_configured` (the Worker has no GitHub token yet),
   `502 scrape_unauthorized`, `502 scrape_workflow_missing`, `502 scrape_failed`. Show `message` as it is.
-- **`POST /admin/accounts/{id}/code`** takes `{"ttlHours": 168}`: default 24, bounded 1 hour to 1 year
-  (8760 hours). The screen's choices are 24 (1 day), 168 (1 week), 720 (1 month), 2160 (3 months),
-  4320 (6 months), 8760 (1 year). The response carries `ttlHours`, `expiresAt`, `daysLeft`, `hoursLeft`
-  and a ready `validUntil` string.
+- **`POST /admin/accounts/{id}/code`** takes `{"grantDays": 90, "ttlHours": 168}`.
+  `grantDays` is **required** and is how long claiming the code pays for: exactly 30, 90 or 365, and
+  nothing else - a missing or other value is refused with `grant_days_required` / `grant_days_invalid`
+  rather than defaulted, because the length is his decision. `ttlHours` is how long the code itself
+  stays valid: default 24, bounded 1 hour to 1 year (8760 hours). The screen's choices are 24 (1 day),
+  168 (1 week), 720 (1 month), 2160 (3 months), 4320 (6 months), 8760 (1 year). The response carries
+  `ttlHours`, `grantDays`, `expiresAt`, `daysLeft`, `hoursLeft` and a ready `validUntil` string.
+- **`POST /admin/requests/{id}/approve`** takes the same body, and the grant is why: approving issues
+  the account's first code, and an activated account is never left without a `paid_until`.
 - **`notifications.devicesCount` is distinct devices**, not sign-ins: distinct user agents among valid
   sessions. `sessionsCount` is the number of valid sessions, `sessionLifetimeDays` is 7, and
   `lastLoginAt` is the previous sign-in (ISO) with `lastLogin` as the ready Arabic clock string.

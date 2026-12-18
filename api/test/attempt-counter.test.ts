@@ -5,6 +5,7 @@ import sessionsSql from '../sql/003_sessions_devices.sql?raw';
 import throttleSql from '../sql/006_auth_throttle.sql?raw';
 import apiThrottleSql from '../sql/019_api_throttle.sql?raw';
 import prefsSql from '../sql/022_notification_prefs.sql?raw';
+import codeGrantDaysSql from '../sql/030_code_grant_days.sql?raw';
 import { postClaimCode } from '../src/handlers/auth';
 import { hashCode } from '../src/codes';
 import { signSession } from '../src/session';
@@ -67,6 +68,7 @@ live('a wrong code is counted even though the claim is rolled back', () => {
   await db.exec(apiThrottleSql);
   await db.exec(prefsSql);
     await db.exec(consentSql);
+    await db.exec(codeGrantDaysSql);
     await db.exec(sessionsSql);
     await db.exec(throttleSql);
     await db.query(
@@ -80,7 +82,7 @@ live('a wrong code is counted even though the claim is rolled back', () => {
     );
     const hash = await hashCode('123456', ACCOUNT, 'separate-code-key-for-testing-only-012345');
     await db.query(
-      `insert into access_codes (account_id, code_hash, expires_at) values ($1::uuid, $2, now() + interval '1 day')`,
+      `insert into access_codes (account_id, code_hash, expires_at, grant_days) values ($1::uuid, $2, now() + interval '1 day', 30)`,
       [ACCOUNT, hash],
     );
 

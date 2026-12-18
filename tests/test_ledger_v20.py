@@ -11,7 +11,7 @@ from sqlalchemy import create_engine
 from streamlit.testing.v1 import AppTest
 
 import ledger
-import ledger_auth
+from tests import support
 from tests.test_ledger_v19 import _bill, _with_id
 
 ROOT = os.path.join(os.path.dirname(__file__), "..")
@@ -52,7 +52,7 @@ def test_big_ledger_5000_bills_is_fast_and_capped():
 
 
 def test_big_ledger_roundtrip_sqlite_1000_rows():
-    store = ledger.LedgerStore(engine=create_engine("sqlite://"))
+    store = ledger.LedgerStore(engine=support.ledger_engine())
     for r in _many(1000):
         r.pop("id")
         store.add(r)
@@ -68,14 +68,31 @@ def test_cap_timeline_small_ledger_untouched():
     assert hidden == 0 and len(capped) == 10
 
 
-def test_global_lockout_across_sessions(monkeypatch):
-    monkeypatch.setattr(ledger_auth, "_global_locked_until", 0.0)
-    ledger_auth._GLOBAL_FAILS.clear()
-    for _ in range(20):
-        ledger_auth._record_global_fail()
-    assert ledger_auth._globally_locked()
-    monkeypatch.setattr(ledger_auth, "_global_locked_until", 0.0)
-    assert not ledger_auth._globally_locked()
+def test_the_lockout_is_stored_and_survives_a_restart(monkeypatch):
+    """القفل بقى في المخزن: مخزن جديد (إعادة تشغيل أو بروسيس تاني) بيلاقيه شغال."""
+    import site_auth
+
+    engine = support.ledger_engine()
+    for name in (site_auth.SESSION_TABLE, site_auth.ATTEMPT_TABLE):
+        with engine.begin() as conn:
+            conn.execute(
+                __import__("sqlalchemy").text(
+                    f"create table if not exists {name} (session_id varchar(64), "
+                    "principal varchar(64), created_at float, expires_at float, "
+                    "revoked_at float, attempt_id varchar(64), attempted_at float, "
+                    "outcome varchar(16))"
+                )
+            )
+    first = site_auth.AuthStore(engine=engine)
+    now = __import__("time").time()
+    for i in range(site_auth.GLOBAL_MAX_FAILS):
+        first.record_failure(now - 1 + i * 0.001)
+    assert first.locked(now) is True
+    # مخزن تاني على نفس القاعدة: القفل لسه شغال
+    second = site_auth.AuthStore(engine=engine)
+    assert second.locked(now) is True
+    # وبعد نافذة القفل بيفتح
+    assert second.locked(now + site_auth.LOCK_SECONDS + 1) is False
 
 
 def test_db_down_fails_fast_and_closed(monkeypatch):
@@ -97,7 +114,7 @@ def test_no_postgres_uri_is_unavailable_not_local_fallback(monkeypatch):
 def test_alert_send_failure_is_not_marked_and_retries(capsys):
     import ledger_maturity_alert as m
 
-    store = ledger.LedgerStore(engine=create_engine("sqlite://"))
+    store = ledger.LedgerStore(engine=support.ledger_engine())
     store.add(_bill(date(2026, 9, 2), 91))
     d = date(2026, 12, 1)
     assert m.run(d, store.list_all(), True, sender=lambda t: False, store=store) == -1
@@ -113,17 +130,26 @@ def test_alert_main_without_db_exits_nonzero_and_sends_nothing(monkeypatch, caps
     assert "nothing sent" in capsys.readouterr().out
 
 
-def test_old_table_without_alerted_on_is_upgraded():
+def test_old_table_missing_columns_is_refused_with_a_clear_message():
+    """جدول قديم ناقص أعمدة: التطبيق بيقف برسالة واضحة، ومابيضيفش الأعمدة بنفسه.
+
+    الإضافة بقت ملك الترحيلات (2026-12-17): دور قاعدة بايثون الجديد ماعندوش ALTER،
+    والإنشاء وقت التشغيل كان بيخفي الترحيل الناقص لحد ما استعلام يفشل في نص الليل.
+    """
     from sqlalchemy import text
 
     eng = create_engine("sqlite://")
     with eng.begin() as c:
         c.execute(text("CREATE TABLE tbill_purchases (id INTEGER PRIMARY KEY)"))
     ledger._ENSURED.discard(eng)
-    ledger.LedgerStore(engine=eng)
+    with pytest.raises(ledger.LedgerUnavailable) as err:
+        ledger.LedgerStore(engine=eng)
+    message = str(err.value)
+    assert "مخطط القاعدة ناقص" in message
+    assert "alerted_on" in message
     with eng.connect() as c:
         cols = [r[1] for r in c.execute(text("PRAGMA table_info(tbill_purchases)"))]
-    assert "alerted_on" in cols
+    assert "alerted_on" not in cols  # ولا عمود واحد بيتضاف من التطبيق
 
 
 def test_alert_workflow_is_separate_light_and_scraper_untouched():
@@ -132,21 +158,28 @@ def test_alert_workflow_is_separate_light_and_scraper_untouched():
     assert "ledger_maturity_alert" not in scrape  # الـ scraper مالوش علاقة بالتنبيه
     src = open(os.path.join(wf, "ledger_alerts.yml"), encoding="utf-8").read()
     assert "vars.LEDGER_ALERTS_ENABLED || '0'" in src
+    # الأربعة معروفين ومقصودين. أي خامس جديد بيفشل الاختبار: السر الجديد مش
+    # بيتضاف للـ workflow من غير ما حد يقصده ويكتبه هنا.
     assert set(re.findall(r"secrets\.([A-Z_]+)", src)) == {
         "POSTGRES_URI",
         "TELEGRAM_BOT_TOKEN",
         "TELEGRAM_CHAT_ID",
+        "LEDGER_ALERTS_DEADMAN_URL",
     }
     assert "permissions: {}" in src and "concurrency" in src
     assert "git-auto-commit" not in src and "git push" not in src  # من غير commits
-    assert len(re.findall(r"cron:", src)) == 1 and "5,9,13,17" in src  # 4 مرات يوميًا
+    # 4 مرات يوميًا على توقيت القاهرة، مش UTC: الجدولة بقت بتاخد timezone،
+    # فالساعات اتكتبت على الساعة اللي المستخدم شايفها (7،11،15،19).
+    assert re.findall(r"- cron: '([^']+)'", src) == ["17 7,11,15,19 * * *"]
+    assert "timezone: 'Africa/Cairo'" in src
 
 
 # ---- جلسات وباسورد (AppTest) ----
 def _auth_app():
     import streamlit as st
 
-    import ledger_auth
+    # استيراد جوه الدالة مقصود: AppTest.from_function بينفّذ نص الدالة في موديول جديد
+    import ledger_auth  # noqa: F811
 
     if ledger_auth.require_auth("t"):
         st.write("INSIDE")
@@ -165,7 +198,6 @@ def test_missing_password_locks_everything(monkeypatch):
 
 def test_login_logout_cycles_and_independent_sessions(monkeypatch):
     monkeypatch.setenv("LEDGER_PASSWORD", "pw-test-only")
-    monkeypatch.setattr(ledger_auth.time, "sleep", lambda s: None)
     a = AppTest.from_function(_auth_app).run()
     b = AppTest.from_function(_auth_app).run()
     for _ in range(5):
@@ -180,9 +212,9 @@ def test_login_logout_cycles_and_independent_sessions(monkeypatch):
 
 def test_wrong_password_never_enters(monkeypatch):
     monkeypatch.setenv("LEDGER_PASSWORD", "pw-test-only")
-    monkeypatch.setattr(ledger_auth.time, "sleep", lambda s: None)
-    monkeypatch.setattr(ledger_auth, "_global_locked_until", 0.0)
-    ledger_auth._GLOBAL_FAILS.clear()
+    import site_auth
+
+    site_auth.reset_store()
     at = AppTest.from_function(_auth_app).run()
     for _ in range(7):
         if not at.text_input:  # القفل اشتغل بعد المحاولات الغلط
@@ -192,7 +224,7 @@ def test_wrong_password_never_enters(monkeypatch):
         assert not any("INSIDE" in m.value for m in at.markdown)
     assert not at.text_input and (at.error or at.get("html"))  # مقفول ومفيش نموذج
     assert not at.exception
-    ledger_auth._GLOBAL_FAILS.clear()
+    site_auth.reset_store()
 
 
 def test_countdown_text_formats():
