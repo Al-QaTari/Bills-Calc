@@ -53,6 +53,21 @@ class AccountMissing(RuntimeError):
     """مش عارفين الموقع بيخدم أنهي حساب: بنقف بدل ما نرجّع نتيجة فاضية."""
 
 
+# السائق صريح في الرابط قبل create_engine: من SQLAlchemy 2.1 بقى postgresql://
+# معناه سائق psycopg (v3)، والتطبيق بيشحن psycopg2 بس. أي محرك من رابط من غير
+# سائق بيفشل بـ ModuleNotFoundError. الرابط اللي فيه سائق أصلًا بيتساب زي ما هو.
+_PSYCOPG2_PREFIXES = ("postgres://", "postgresql://")
+_PSYCOPG2_URL = "postgresql+psycopg2://"
+
+
+def psycopg2_url(uri: str) -> str:
+    """الرابط بسائق psycopg2 صريح، سواء جه postgres:// أو postgresql://."""
+    for prefix in _PSYCOPG2_PREFIXES:
+        if uri.startswith(prefix):
+            return _PSYCOPG2_URL + uri[len(prefix) :]
+    return uri
+
+
 def _setting(name: str) -> str:
     """قيمة إعداد من متغير بيئة، وبعده من أسرار Streamlit (لو احنا جوه Streamlit)."""
     value = os.environ.get(name)

@@ -75,7 +75,7 @@ def pg_server():
 
 
 def test_every_connection_carries_the_account_id(pg_server):
-    uri = pg_server.get_uri().replace("postgres://", "postgresql://", 1)
+    uri = db_access.psycopg2_url(pg_server.get_uri())
     engine = create_engine(uri)
     try:
         assert db_access.apply_account_context(
@@ -97,7 +97,7 @@ def test_every_connection_carries_the_account_id(pg_server):
 
 def test_a_connection_without_the_context_sees_no_account(pg_server):
     """ده بالظبط اللي بيخلي الدفتر يبان فاضي: من غير الهوية السياسة بتحجب كل صف."""
-    uri = pg_server.get_uri().replace("postgres://", "postgresql://", 1)
+    uri = db_access.psycopg2_url(pg_server.get_uri())
     engine = create_engine(uri)
     try:
         with engine.connect() as conn:
@@ -119,7 +119,7 @@ def test_a_missing_account_is_a_loud_failure_not_an_empty_ledger(
 ):
     """مفيش BILLS_ACCOUNT_ID ومفيش حساب أدمن مقروء: بنقف، مابنرجعش دفتر فاضي."""
     monkeypatch.delenv(db_access.ACCOUNT_ENV, raising=False)
-    uri = pg_server.get_uri().replace("postgres://", "postgresql://", 1)
+    uri = db_access.psycopg2_url(pg_server.get_uri())
     engine = create_engine(uri)
     try:
         with engine.begin() as conn:
@@ -147,7 +147,7 @@ def test_the_configured_account_wins_without_asking_the_database(
     pg_server, monkeypatch
 ):
     monkeypatch.setenv(db_access.ACCOUNT_ENV, "33333333-3333-3333-3333-333333333333")
-    uri = pg_server.get_uri().replace("postgres://", "postgresql://", 1)
+    uri = db_access.psycopg2_url(pg_server.get_uri())
     engine = create_engine(uri)
     try:
         assert (
@@ -161,7 +161,7 @@ def test_postgres_manager_refuses_to_create_the_yields_table(pg_server, monkeypa
     """الدور الجديد ماعندوش CREATE: الفحص بيقف برسالة، والجدول مايتعملش."""
     monkeypatch.setenv("POSTGRES_URI", pg_server.get_uri())
     postgres_manager.dispose_shared_engines()
-    uri = pg_server.get_uri().replace("postgres://", "postgresql://", 1)
+    uri = db_access.psycopg2_url(pg_server.get_uri())
     probe = create_engine(uri)
     try:
         with probe.begin() as conn:

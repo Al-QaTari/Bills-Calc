@@ -32,6 +32,6 @@ sentry-sdk==3.0.2                # (إرسال الأخطاء إلى Sentry)
 # Database (قاعدة البيانات)
 # =============================================================================
 psycopg2-binary==2.9.9         # PostgreSQL driver (مشغل PostgreSQL)
-SQLAlchemy==2.0.31             # ORM and database management (ORM وإدارة قواعد البيانات)
+SQLAlchemy==2.1.10             # ORM and database management (ORM وإدارة قواعد البيانات)
 # أدوات الاختبار والتطوير في requirements-dev.txt (مش جزء من صورة التشغيل).
 

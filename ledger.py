@@ -478,10 +478,7 @@ def _get_engine():
     if not uri:
         raise LedgerUnavailable("POSTGRES_URI غير مضبوط")
     # السائق صريح (psycopg2) عشان SQLAlchemy 2.1+ بتستخدم psycopg (v3) لو الرابط postgresql:// من غير سائق
-    for prefix in ("postgres://", "postgresql://"):
-        if uri.startswith(prefix):
-            uri = "postgresql+psycopg2://" + uri[len(prefix) :]
-            break
+    uri = db_access.psycopg2_url(uri)
     try:
         eng = _ENGINES.get(uri)
         if eng is None:

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from sqlalchemy import create_engine, text
 
+import db_access
 import ledger
 
 
@@ -50,7 +51,11 @@ def ledger_engine(url: str = "sqlite://", *, accounts: bool = True):
 
 def ensure_sent_alerts(target):
     """جدول سجل التنبيهات (نفس تعريف scripts/sql/python_side_tables.sql)."""
-    engine = create_engine(target) if isinstance(target, str) else target
+    engine = (
+        create_engine(db_access.psycopg2_url(target))
+        if isinstance(target, str)
+        else target
+    )
     with engine.begin() as conn:
         conn.execute(
             text(
@@ -82,7 +87,11 @@ def ensure_cbe_table(target):
     """
     import constants as C
 
-    engine = create_engine(target) if isinstance(target, str) else target
+    engine = (
+        create_engine(db_access.psycopg2_url(target))
+        if isinstance(target, str)
+        else target
+    )
     with engine.begin() as conn:
         conn.execute(
             text(
