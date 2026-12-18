@@ -23,6 +23,9 @@ PYTHON_SIDE_SCHEMA = ROOT / "scripts" / "sql" / "python_side_tables.sql"
 # وأعمدته من 002 و014). بننفّذها هي نفسها بدل ما نكتب نسخة تانية من الـDDL هنا
 # وتفرق عن الأصل بصمت.
 API_MIGRATIONS = sorted((ROOT / "api" / "sql").glob("*.sql"))
+# نفس الحساب اللي tests/support.py بيزرعه في قواعد الاختبار التانية.
+ADMIN_ACCOUNT_ID = "99999999-9999-9999-9999-999999999999"
+_ADMIN_ACCOUNT_SQL = ROOT / "tests" / "sql" / "admin_account.sql"
 _LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
 # الجداول اللي scripts/sql/python_side_tables.sql بيملكها.
 PYTHON_SIDE_TABLES = (
@@ -82,6 +85,9 @@ def _cold_install(uri):
         except Exception as e:  # noqa: BLE001
             raise AssertionError(f"cold install stopped at {path.name}: {e}") from e
     _run_sql_file(uri, PYTHON_SIDE_SCHEMA)
+    # حساب أدمن حقيقي: الدفتر بيقرا حساب صاحبه من جدول accounts، والتركيب البارد
+    # بيسيب الجدول فاضي. من غير الصف ده الدفتر بيقف برسالة RLS بدل ما يقرا صفر صف.
+    _run_sql_file(uri, _ADMIN_ACCOUNT_SQL)
 
 
 @pytest.fixture(autouse=True)
