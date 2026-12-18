@@ -8,4 +8,4 @@ pyyaml==6.0.5                  # Workflow file syntax check in tests
 numpy==2.4.6                   # imported directly by tests/test_market_compare.py
 pgserver==0.1.4                # PostgreSQL مدمج للاختبارات (يشغّل اختبارات postgres في الـCI)
 ruff==0.17.7                   # Linter
-black==26.10.1                 # Formatter
+black==26.12.0                 # Formatter
