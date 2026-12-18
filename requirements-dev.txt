@@ -7,5 +7,5 @@ pytest-asyncio==1.5.0          # Async testing support (دعم الاختبار�
 pyyaml==6.0.3                  # Workflow file syntax check in tests
 numpy==2.4.6                   # imported directly by tests/test_market_compare.py
 pgserver==0.1.4                # PostgreSQL مدمج للاختبارات (يشغّل اختبارات postgres في الـCI)
-ruff==0.17.6                   # Linter
+ruff==0.17.7                   # Linter
 black==26.10.1                 # Formatter
