@@ -13,11 +13,16 @@ import os
 from pathlib import Path
 
 import pytest
+from sqlalchemy import create_engine, text
 
 import site_auth
 
 ROOT = Path(__file__).resolve().parent.parent
 PYTHON_SIDE_SCHEMA = ROOT / "scripts" / "sql" / "python_side_tables.sql"
+# ترحيلات الـAPI بترتيبها: هي اللي بتملك جدول الدفتر (tbill_purchases من 000،
+# وأعمدته من 002 و014). بننفّذها هي نفسها بدل ما نكتب نسخة تانية من الـDDL هنا
+# وتفرق عن الأصل بصمت.
+API_MIGRATIONS = sorted((ROOT / "api" / "sql").glob("*.sql"))
 _LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
 # الجداول اللي scripts/sql/python_side_tables.sql بيملكها.
 PYTHON_SIDE_TABLES = (
@@ -47,6 +52,38 @@ def _local_postgres_uri():
     return uri if host in _LOCAL_HOSTS else None
 
 
+def _run_sql_file(uri, path):
+    """ينفّذ ملف SQL زي psql: ملف كامل على اتصال AUTOCOMMIT، ملف ورا ملف."""
+    engine = create_engine(uri)
+    try:
+        raw = engine.raw_connection()
+        try:
+            # السواقة نفسها، مش الغلاف: الملف فيه '%' (010 و030) فمينفعش يعدي على
+            # SQLAlchemy، وautocommit لازم يتظبط على الاتصال الحقيقي عشان الـDDL يثبت.
+            dbapi = raw.driver_connection
+            dbapi.autocommit = True
+            cur = dbapi.cursor()
+            try:
+                cur.execute("set client_encoding to 'UTF8'")
+                cur.execute(path.read_text(encoding="utf-8"))
+            finally:
+                cur.close()
+        finally:
+            raw.close()
+    finally:
+        engine.dispose()
+
+
+def _cold_install(uri):
+    """التركيب البارد الحقيقي: ترحيلات api/sql بالترتيب، وبعدها جداول بايثون."""
+    for path in API_MIGRATIONS:
+        try:
+            _run_sql_file(uri, path)
+        except Exception as e:  # noqa: BLE001
+            raise AssertionError(f"cold install stopped at {path.name}: {e}") from e
+    _run_sql_file(uri, PYTHON_SIDE_SCHEMA)
+
+
 @pytest.fixture(autouse=True)
 def _python_side_schema_on_postgres():
     """ينشئ جداول بايثون على قاعدة الاختبار لو ناقصة (مكرر التنفيذ آمن).
@@ -59,13 +96,17 @@ def _python_side_schema_on_postgres():
     if uri is None or not PYTHON_SIDE_SCHEMA.exists():
         yield
         return
-    from sqlalchemy import create_engine, text
-
     if _schema_engine is None:
         _schema_engine = create_engine(uri)
     with _schema_engine.begin() as conn:
         # الملف مكتوب بالعربي، وقاعدة بـSQL_ASCII بترفضه. الإنتاج وCI بـUTF8،
         # والسطر ده بيخلي الاختبار يشتغل على أي قاعدة محلية من غير مفاجآت.
+        conn.execute(text("set client_encoding to 'UTF8'"))
+        ledger_table = conn.execute(text("select to_regclass('tbill_purchases')"))
+    if ledger_table.scalar() is None:
+        # قاعدة عمرها ما شافت مخطط: تركيب بارد بالملفات الحقيقية، مش نسخة هنا.
+        _cold_install(uri)
+    with _schema_engine.begin() as conn:
         conn.execute(text("set client_encoding to 'UTF8'"))
         # كل جدول في الملف، مش جدولين: اختبارات الحجم بتسقط sent_alerts عن قصد
         # عشان تمثّل قاعدة فاضية، واللي بعدها محتاجها موجودة.
