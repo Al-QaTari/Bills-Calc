@@ -3,6 +3,18 @@ export interface Env {
   /** "1" opens account creation; anything else and the Worker refuses to create an account. */
   MULTI_ACCOUNT_ENABLED: string;
   ALLOWED_ORIGINS: string;
+  /**
+   * "1" puts the whole API in read-only mode: reads keep working, every write is
+   * refused with read_only_mode. The emergency brake (src/read-only.ts).
+   */
+  READ_ONLY_MODE?: string;
+  /**
+   * "development" is the only value that changes behaviour, and it only relaxes the
+   * session cookie so a local http server can hold one: the unprefixed `session`
+   * name without Secure. Anything else - absent, "production", a typo - is treated
+   * as production, because the safe reading of a missing setting is the strict one.
+   */
+  APP_ENV?: string;
   SESSION_SECRET: string;
   SESSION_KID?: string;
   PREVIOUS_SESSION_SECRET?: string;

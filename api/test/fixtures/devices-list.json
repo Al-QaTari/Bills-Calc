@@ -1,0 +1,28 @@
+{
+  "devices": [
+    {
+      "deviceId": "phone-b",
+      "sessions": 1,
+      "current": false,
+      "id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+      "userAgent": "Flutter/3.24",
+      "lastSeenAt": "2026-12-17T09:00:00Z"
+    },
+    {
+      "deviceId": "phone-a",
+      "sessions": 2,
+      "current": true,
+      "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "userAgent": "Flutter/3.24",
+      "lastSeenAt": "2026-12-17T08:00:00Z"
+    },
+    {
+      "deviceId": "Dart/3.5",
+      "sessions": 1,
+      "current": false,
+      "id": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+      "userAgent": "Dart/3.5",
+      "lastSeenAt": "2026-12-17T07:00:00Z"
+    }
+  ]
+}

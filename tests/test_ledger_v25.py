@@ -1,8 +1,7 @@
 from datetime import date
 
-from sqlalchemy import create_engine
-
 import ledger
+from tests import support
 
 
 def _row(**kw):
@@ -101,8 +100,8 @@ def test_legacy_row_without_column_still_counts():
     assert ledger.is_settled(r) and ledger.realized_net(r) == 2300.0
 
 
-def test_store_roundtrip_and_old_table_gets_column():
-    eng = create_engine("sqlite://")
+def test_store_roundtrip():
+    eng = support.ledger_engine()
     store = ledger.LedgerStore(engine=eng)
     base = {
         k: v

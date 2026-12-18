@@ -1,4 +1,6 @@
 import { json } from '../http';
+import { PUBLIC_CACHE_HEADER } from '../cache';
+import { enforceFeedLimit } from '../api-throttle';
 import { TENORS } from '../market';
 import type { RequestContext } from '../request-context';
 
@@ -75,6 +77,11 @@ function addDays(isoDate: string, days: number): string {
 }
 
 export async function getFeed(request: Request, ctx: RequestContext): Promise<Response> {
+  // This is the only route that reads the database without a session, so it is the
+  // only one a stranger can hammer. One counter per address, sixty a minute, and a
+  // refusal costs one write and never reaches the query below.
+  await enforceFeedLimit(ctx.db(), request);
+
   // `auction_date_key` is the same function the snapshot's queries use, and it
   // is what turns both source formats (2026-12-13 and 13/12/2026) into one ISO
   // key. Selecting it, rather than the raw column, is the fix for the 500 this
@@ -152,6 +159,16 @@ export async function getFeed(request: Request, ctx: RequestContext): Promise<Re
       tenors,
       sessions,
     },
-    { headers: { 'cache-control': `public, max-age=${CACHE_SECONDS}` } },
+    // Market data only, the same answer for everybody, and CACHE_SECONDS is the
+    // only place the number lives. The `cache-control` is for anything that reads
+    // this route's answer directly; the marker is what survives the Worker's
+    // wrapper in index.ts, which otherwise overwrites every response with
+    // `private, no-store` - that is how a public route came to be cached nowhere.
+    {
+      headers: {
+        'cache-control': `public, max-age=${CACHE_SECONDS}`,
+        [PUBLIC_CACHE_HEADER]: `public, max-age=${CACHE_SECONDS}`,
+      },
+    },
   );
 }

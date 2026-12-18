@@ -2,12 +2,16 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import accountsSql from '../sql/001_accounts.sql?raw';
 import auditSql from '../sql/012_admin_audit.sql?raw';
 import auditReadSql from '../sql/020_admin_audit_read.sql?raw';
+import isolationSql from '../sql/004_isolation_policies.sql?raw';
+import narrowSessionCodeSql from '../sql/027_narrow_session_code_policies.sql?raw';
+import codeGrantDaysSql from '../sql/030_code_grant_days.sql?raw';
 import consentSql from '../sql/008_consent.sql?raw';
 import sessionsSql from '../sql/003_sessions_devices.sql?raw';
 import { postLogout, requireSession } from '../src/handlers/auth';
 import feeSql from '../sql/013_fee_settings.sql?raw';
 import apiThrottleSql from '../sql/019_api_throttle.sql?raw';
 import prefsSql from '../sql/022_notification_prefs.sql?raw';
+import renewalNoticeSql from '../sql/037_renewal_notice.sql?raw';
 import { patchSubscription, postApprove, postIssueCode, postReject, postResume, postSuspend } from '../src/handlers/admin';
 import { getAuditLog } from '../src/handlers/admin';
 import { postTelegramSelfTest } from '../src/handlers/telegram';
@@ -72,6 +76,7 @@ const env = { SESSION_SECRET: SECRET, SECRET_CODE: 'separate-code-key-for-testin
 async function seeded(userState: string) {
   const db = new PGlite!();
   await db.exec(accountsSql);
+  await db.exec(renewalNoticeSql);
   await db.exec(apiThrottleSql);
   await db.exec(prefsSql);
   await db.exec(consentSql);
@@ -80,6 +85,12 @@ async function seeded(userState: string) {
   await db.exec(sessionsSql);
   await db.exec('create table if not exists tbill_purchases (id bigint primary key)');
   await db.exec(feeSql);
+  // 027 last: its policies name the API role, it calls app_account_id() from 004,
+  // and its functions read sessions.revoked_at, which 003 adds.
+  await db.exec('create role bills_api; grant usage on schema public to bills_api;');
+  await db.exec(isolationSql);
+  await db.exec(narrowSessionCodeSql);
+  await db.exec(codeGrantDaysSql);
   await db.query(`insert into accounts (id, google_sub, email, name, state, is_admin, session_version)
     values ($1::uuid, 'sub-admin', 'a@example.com', 'مدير', 'active', true, 1)`, [ADMIN]);
   await db.query(`insert into accounts (id, google_sub, email, name, state, is_admin, session_version)
@@ -102,7 +113,12 @@ async function seeded(userState: string) {
 live('every admin action leaves one audit row', () => {
   it('approve', async () => {
     const t = await seeded('pendingApproval');
-    expect((await postApprove(t.req(`/v1/admin/requests/${USER}/approve`, 'POST'), env, USER, t.ctx)).status).toBe(200);
+    // Approval now carries the grant: an activated account is never left without
+    // a paid_until, so the admin names the length when he approves.
+    expect(
+      (await postApprove(t.req(`/v1/admin/requests/${USER}/approve`, 'POST', { grantDays: 30 }), env, USER, t.ctx))
+        .status,
+    ).toBe(200);
     expect(await t.rows()).toEqual([{ actor_id: ADMIN, action: 'request_approved', target_id: USER }]);
     await t.db.close();
   });

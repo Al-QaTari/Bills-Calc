@@ -1,71 +1,58 @@
 """
 بوابة كلمة المرور لدفتر المحفظة.
 
-- الباسورد بيتقرا من Streamlit Secrets (LEDGER_PASSWORD) أو متغير بيئة بنفس الاسم.
+- الباسورد بيتقرا من Streamlit Secrets (`LEDGER_PASSWORD_HASH` أولًا، وبعده
+  `LEDGER_PASSWORD`) أو متغير بيئة بنفس الاسم.
+- المقارنة دايمًا على هاش argon2id (site_auth). مفيش مقارنة نص خالص.
 - لو الباسورد مش مضبوط: الدفتر يتقفل بالكامل (مفيش قراءة ولا كتابة).
+- الجلسة صف في القاعدة بمُعرّف، فالخروج أو الإلغاء بيسري على طول، والقفل
+  بيتقرا من القاعدة فيعدّي إعادة التشغيل وبروسيس تاني.
 - مفيش باسورد افتراضي لأن المستودع عام.
 """
 
-import hmac
-import os
-import threading
-import time
+import logging
 
 import streamlit as st
 
 import constants as C
+import site_auth
 from utils import notify
 
-_AUTH_KEY = "ledger_auth_expiry"
-_ATTEMPTS_KEY = "ledger_auth_attempts"
-_LOCK_KEY = "ledger_auth_locked_until"
+logger = logging.getLogger(__name__)
 
-# عدّاد عام لكل الجلسات: لو حد بيفتح جلسات جديدة عشان يهرب من قفل الجلسة الواحدة.
-_GLOBAL_FAILS: list = []
-_GLOBAL_LOCK = threading.Lock()
-_GLOBAL_WINDOW = 600
-_GLOBAL_LOCK_SECONDS = 300
-_global_locked_until = 0.0
+_SESSION_KEY = "ledger_session_id"
 
 
-def _globally_locked() -> bool:
-    return time.time() < _global_locked_until
-
-
-def _record_global_fail() -> None:
-    global _global_locked_until
-    now = time.time()
-    with _GLOBAL_LOCK:
-        _GLOBAL_FAILS[:] = [t for t in _GLOBAL_FAILS if now - t < _GLOBAL_WINDOW]
-        _GLOBAL_FAILS.append(now)
-        if len(_GLOBAL_FAILS) >= C.LEDGER_GLOBAL_MAX_FAILS:
-            _global_locked_until = now + _GLOBAL_LOCK_SECONDS
-            _GLOBAL_FAILS.clear()
-
-
-def _configured_password() -> str:
+def _engine():
+    """نفس محرك الدفتر لو متاح (صفوف الجلسة في نفس القاعدة)، وإلا الذاكرة."""
     try:
-        value = st.secrets.get("LEDGER_PASSWORD", "")
-    except Exception:  # noqa: BLE001 (لا يوجد ملف secrets)
-        value = ""
-    return str(value or os.environ.get("LEDGER_PASSWORD", "") or "")
+        import ledger
+
+        return ledger._get_engine()
+    except Exception as e:  # noqa: BLE001
+        logger.warning("ledger auth: no database engine (%s)", type(e).__name__)
+        return None
+
+
+def _store():
+    return site_auth.store(_engine())
 
 
 def is_configured() -> bool:
-    return bool(_configured_password())
+    return site_auth.is_configured()
 
 
 def is_authenticated() -> bool:
+    """مين داخل: بيتقرا من صف الجلسة، مش من ذاكرة العملية."""
     if not is_configured():
         return False
-    return time.time() < float(st.session_state.get(_AUTH_KEY, 0))
+    return (
+        site_auth.principal(st.session_state.get(_SESSION_KEY), _engine()) is not None
+    )
 
 
 def check_password(candidate: str) -> bool:
-    expected = _configured_password()
-    if not expected:
-        return False
-    return hmac.compare_digest(candidate.encode("utf-8"), expected.encode("utf-8"))
+    return site_auth.verify_password(candidate)
 
 
 def rerun_here() -> None:
@@ -77,8 +64,13 @@ def rerun_here() -> None:
 
 
 def logout() -> None:
-    st.session_state.pop(_AUTH_KEY, None)
-    st.session_state.pop(_ATTEMPTS_KEY, None)
+    site_auth.logout(st.session_state.pop(_SESSION_KEY, None), _engine())
+
+
+def logout_everywhere() -> None:
+    """إلغاء كل الجلسات (كل الأجهزة): الصفوف كلها بتتقفل."""
+    site_auth.logout_everywhere(_engine())
+    st.session_state.pop(_SESSION_KEY, None)
 
 
 def rerun_page() -> None:
@@ -95,16 +87,14 @@ def require_auth(key: str) -> bool:
         st.error("دفتر المحفظة مغلق: لم تُضبط كلمة المرور.")
         return False
 
-    if is_authenticated():
-        st.session_state[_AUTH_KEY] = time.time() + C.LEDGER_SESSION_TIMEOUT_SECONDS
+    session_id = st.session_state.get(_SESSION_KEY)
+    if session_id and is_authenticated():
+        _store().touch(session_id, C.LEDGER_SESSION_TIMEOUT_SECONDS)
         return True
 
-    locked_until = float(st.session_state.get(_LOCK_KEY, 0))
-    if _globally_locked() or time.time() < locked_until:
-        notify(
-            "error",
-            "محاولات كثيرة خاطئة. انتظر قليلًا ثم أعد المحاولة.",
-        )
+    # القفل قبل النموذج: وقت القفل مفيش خانة تتكتب أصلًا (زي السلوك القديم).
+    if _store().locked():
+        notify("error", "محاولات كثيرة خاطئة. انتظر قليلًا ثم أعد المحاولة.")
         return False
 
     with st.form(f"ledger_login_{key}"):
@@ -113,20 +103,10 @@ def require_auth(key: str) -> bool:
         )
         submitted = st.form_submit_button("دخول")
     if submitted:
-        # حقل فاضي مش محاولة خاطئة: رسالة واضحة، ومن غير ما تتحسب في العدّاد
-        if not (pwd or "").strip():
-            notify("error", "أدخل كلمة المرور أولًا.")
-            return False
-        if check_password(pwd):
-            st.session_state[_AUTH_KEY] = time.time() + C.LEDGER_SESSION_TIMEOUT_SECONDS
-            st.session_state[_ATTEMPTS_KEY] = 0
+        result = site_auth.login(pwd, _engine())
+        if result.ok:
+            st.session_state[_SESSION_KEY] = result.session_id
             rerun_page()
         else:
-            _record_global_fail()
-            attempts = int(st.session_state.get(_ATTEMPTS_KEY, 0)) + 1
-            st.session_state[_ATTEMPTS_KEY] = attempts
-            if attempts >= C.LEDGER_MAX_LOGIN_ATTEMPTS:
-                st.session_state[_LOCK_KEY] = time.time() + 300
-                st.session_state[_ATTEMPTS_KEY] = 0
-            notify("error", "كلمة المرور غير صحيحة.")
+            notify("error", result.message)
     return False

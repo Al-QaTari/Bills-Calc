@@ -56,7 +56,22 @@ export const ISO_TIMESTAMP_SQL = (column: string): string =>
 function isoDateParts(iso: string): { year: number; month: number; day: number } | null {
   const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso.trim());
   if (!match) return null;
-  return { year: Number(match[1]), month: Number(match[2]), day: Number(match[3]) };
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  // The shape is not the date. "2026-02-30" and "2026-13-01" pass the pattern
+  // above, and `Date.UTC` then rolls them over - 30 February quietly becomes
+  // 2 March - so a day count came back wrong with nothing to show for it. The
+  // parts have to survive a round trip through the calendar to count.
+  const probe = new Date(Date.UTC(year, month - 1, day));
+  if (
+    probe.getUTCFullYear() !== year ||
+    probe.getUTCMonth() !== month - 1 ||
+    probe.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return { year, month, day };
 }
 
 /**

@@ -11,6 +11,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.exc import IntegrityError
 
 import constants as C
+import db_access
 from gaps import ISSUE_DATE_COLUMN, find_session_gaps
 from scrape_guards import (
     PartialScrapeError,
@@ -96,23 +97,25 @@ class PostgresDBManager(HistoricalDataStore):
         return self.engine.connect()
 
     def _init_db(self) -> None:
+        """فحص إن جدول العوائد موجود. الإنشاء ملك الترحيلات، مش وقت التشغيل.
+
+        الدور الجديد لبايثون ماعندوش CREATE، فالإنشاء هنا كان بيوقع الموقع كله
+        بـ permission denied عند الإقلاع. الفحص بيرجّع رسالة بتقول ينفّذ أنهي ملف.
+        """
         try:
-            with self._get_connection() as conn:
-                with conn.begin():
-                    conn.execute(text(f"""
-                            CREATE TABLE IF NOT EXISTS "{C.TABLE_NAME}" (
-                                "{C.TENOR_COLUMN_NAME}" INTEGER NOT NULL,
-                                "{C.YIELD_COLUMN_NAME}" REAL NOT NULL,
-                                "{C.SESSION_DATE_COLUMN_NAME}" TEXT NOT NULL,
-                                "{C.DATE_COLUMN_NAME}" TIMESTAMPTZ NOT NULL,
-                                PRIMARY KEY ("{C.TENOR_COLUMN_NAME}", "{C.SESSION_DATE_COLUMN_NAME}")
-                            );
-                            """))
-            logger.info("✅ PostgreSQL table initialized or already exists.")
-        except Exception as e:
-            logger.error(
-                f"❌ PostgreSQL initialization failed: {str(e)}", exc_info=True
+            db_access.require_schema(
+                self.engine,
+                C.TABLE_NAME,
+                (
+                    C.TENOR_COLUMN_NAME,
+                    C.YIELD_COLUMN_NAME,
+                    C.SESSION_DATE_COLUMN_NAME,
+                    C.DATE_COLUMN_NAME,
+                ),
+                migration="ترحيلات api/sql (أو scripts/sql/python_side_tables.sql)",
             )
+        except db_access.SchemaMissing as e:
+            logger.error(f"❌ {e}")
             raise
 
     def save_data(self, df: pd.DataFrame) -> None:

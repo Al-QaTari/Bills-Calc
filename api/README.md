@@ -121,14 +121,35 @@ deployed; `GET /v1/admin/db` reports `sessionsRevokedAt: true` once it has.
 Known limit: two devices that send an identical user agent count as one. Fixing that needs a device id
 from the app (`X-Device-Id`), which is an app-side change, not an API one.
 
+## The emergency brake, and DDL
+
+`READ_ONLY_MODE=1` in the Worker's environment stops every write and keeps the site
+readable: GET and HEAD pass, the auth routes and `POST /v1/admin/refresh` pass, and
+everything else answers `503 read_only_mode` with a message the app shows as it is
+(`src/read-only.ts`). The allow-list is a list of what stays open, so a route added
+later is refused during an incident rather than accidentally writable. Turning it off
+is the same variable removed or set to anything else.
+
+Migrations are DDL, and DDL is a deliberate act: `scripts/migrate.mjs` refuses to
+apply anything unless `MIGRATIONS_ALLOWED=1` is set in the environment. `--dry-run`
+is always allowed because it changes nothing. The point is that a migration runs
+because someone decided to run it, not because a script happened to be on a path.
+
 ## Access codes
 
 Six digits, HMAC'd in the database, single use, five wrong guesses burn it, one live code per account.
-**The lifetime is chosen at issue time**: `POST /v1/admin/accounts/{id}/code` takes
-`{"ttlHours": 168}`, default 24, bounded server-side to 1 hour .. 1 year (8760 hours) by
-`assertCodeTtlHours` in `src/codes.ts`. The screen's choices in hours: 24 (1 day), 168 (1 week),
-720 (1 month), 2160 (3 months), 4320 (6 months), 8760 (1 year).
-The response returns the expiry it used, with `daysLeft`, `hoursLeft` and a ready `validUntil` string.
+Two lengths are chosen at issue time, and they are different things:
+- **`grantDays`, required**: how long claiming the code pays for - exactly 30, 90 or 365
+  (`assertGrantDays` in `src/codes.ts`, and a check constraint in `sql/030`). Nothing defaults: a
+  missing value is refused with `grant_days_required`. A code issued before 030 carries none, and
+  claiming it is refused with `code_has_no_grant` instead of guessing.
+- **`ttlHours`, optional**: how long the code itself stays valid - default 24, bounded server-side to
+  1 hour .. 1 year (8760 hours) by `assertCodeTtlHours`. The screen's choices in hours: 24 (1 day),
+  168 (1 week), 720 (1 month), 2160 (3 months), 4320 (6 months), 8760 (1 year).
+
+`POST /v1/admin/accounts/{id}/code` and `POST /v1/admin/requests/{id}/approve` both take
+`{"grantDays": 90, "ttlHours": 168}`. The response returns the expiry it used plus `grantDays`, with
+`daysLeft`, `hoursLeft` and a ready `validUntil` string.
 
 ## Caching
 

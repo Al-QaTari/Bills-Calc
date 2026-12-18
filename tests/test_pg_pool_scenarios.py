@@ -13,12 +13,14 @@ from sqlalchemy.exc import TimeoutError as PoolTimeout
 
 pgserver = pytest.importorskip("pgserver")
 import constants as C  # noqa: E402
+from tests import support  # noqa: E402
 
 
 @pytest.fixture(scope="module")
 def pg():
     d = tempfile.mkdtemp(prefix="pgpool_")
     srv = pgserver.get_server(d)
+    support.ensure_cbe_table(srv.get_uri())
     yield srv, d
     srv.cleanup()
 

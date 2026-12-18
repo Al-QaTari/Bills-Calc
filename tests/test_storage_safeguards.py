@@ -12,6 +12,7 @@ import pytest
 from sqlalchemy import create_engine, text
 
 import constants as C
+from tests import support
 from tests.pg_local import local_pg_uri
 
 ROOT = os.path.join(os.path.dirname(__file__), "..")
@@ -207,7 +208,7 @@ def test_ledger_row_cap_blocks_new_rows_and_never_touches_old_ones(monkeypatch):
 
     import ledger
 
-    e = create_engine("sqlite://")
+    e = support.ledger_engine()
     store = ledger.LedgerStore(e)
     monkeypatch.setattr(C, "LEDGER_MAX_ROWS", 5)
     d = dt.date(2026, 1, 1)
@@ -259,6 +260,7 @@ def test_same_alert_marked_1000_times_is_one_row(tmp_path):
     import update_data
 
     e = create_engine("sqlite://")
+    support.ensure_sent_alerts(e)
     m = update_data.AlertManager(cache_file=tmp_path / "c.json", engine=e)
     alert = {
         "tenor": 91,
@@ -277,6 +279,7 @@ def test_failure_counter_upserts_stay_one_row(tmp_path):
     import update_data
 
     e = create_engine("sqlite://")
+    support.ensure_update_state(e)
     c = update_data.FailureTracker(engine=e, state_file=tmp_path / "s.json")
     for i in range(2000):
         c._db_set(i % 5)
@@ -484,6 +487,7 @@ def test_two_writers_of_the_same_new_session_both_succeed(tmp_path, monkeypatch)
     pgserver = pytest.importorskip("pgserver")
     srv = pgserver.get_server(tmp_path / "pg", cleanup_mode="stop")
     monkeypatch.setenv("POSTGRES_URI", srv.get_uri())
+    support.ensure_cbe_table(create_engine(srv.get_uri()))
     import postgres_manager as pm
 
     pm.dispose_shared_engines()

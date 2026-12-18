@@ -3,7 +3,7 @@ import { ApiError } from '../errors';
 import { json, readJson } from '../http';
 import type { Env } from '../env';
 import type { RequestContext } from '../request-context';
-import { requireSession } from './auth';
+import { requireReadable, requireSession } from './auth';
 import { verifyGoogleIdToken } from '../google';
 import { cacheDelete, snapshotKey } from '../redis';
 import { rightsFingerprint } from '../accounts';
@@ -31,6 +31,12 @@ export async function postConsent(request: Request, env: Env, ctx: RequestContex
  */
 export async function postDeleteAccount(request: Request, env: Env, ctx: RequestContext): Promise<Response> {
   const session = await requireSession(request, env, ctx);
+  // Deleting is refused to a suspended or blocked account: a suspension is a billing
+  // or conduct hold, and it is not the moment to let someone destroy the ledger he
+  // may be disputing. He can still take a copy out - see the export below - because
+  // his records are his. A lapsed (read-only) customer may delete: the data is his
+  // and the subscription has nothing to do with that right.
+  requireReadable(session);
   if (session.account.isAdmin) {
     throw new ApiError(400, 'cannot_delete_admin', 'حساب المدير لا يُحذف من التطبيق.');
   }
@@ -60,7 +66,12 @@ export async function postDeleteAccount(request: Request, env: Env, ctx: Request
 
 /** Export account-owned records only, never authentication secrets. */
 export async function getAccountExport(request: Request, env: Env, ctx: RequestContext): Promise<Response> {
-  const { account } = await requireSession(request, env, ctx);
+  // The opposite of the delete beside it, on purpose: a suspended or blocked account
+  // may still export everything it owns. A suspension is a billing or conduct hold,
+  // not a reason to keep a customer away from his own records, and refusing the copy
+  // is what would make a dispute impossible to argue. A pending account never gets
+  // here with a session worth having, so this stays a session check.
+  const account = (await requireSession(request, env, ctx)).account;
   const result = await withAccount(ctx.db(), account.id, async (tx) => {
     const profile = await tx`select id, google_sub, email, name, state, paid_until,
       is_admin, blocked, telegram_chat_id, created_at, last_login_at, consent_at

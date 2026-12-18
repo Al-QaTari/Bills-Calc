@@ -39,8 +39,18 @@ export async function postInvestmentPreview(
   const account = requireReadable(await requireSession(request, env, ctx));
   const body = (await readJson<Body>(request)) ?? {};
   const amount = Number(body.amount);
-  if (!Number.isFinite(amount) || amount <= 0 || amount > AMOUNT_MAX) {
+  if (!Number.isFinite(amount) || amount <= 0) {
     throw new ApiError(400, 'invalid_input', 'أدخل مبلغًا صحيحًا أكبر من صفر.');
+  }
+  // A large amount is not an invalid one: it is above what the preview will price,
+  // and saying "enter an amount greater than zero" to someone who typed 100 million
+  // is the misleading part. The cap gets its own answer, and the message names it.
+  if (amount > AMOUNT_MAX) {
+    throw new ApiError(
+      400,
+      'amount_above_limit',
+      `أقصى مبلغ للمعاينة ${AMOUNT_MAX.toLocaleString('en-US')} جنيه.`,
+    );
   }
   const taxRate = body.taxRate === undefined || body.taxRate === null ? 20 : Number(body.taxRate);
   if (!Number.isFinite(taxRate) || taxRate < 0 || taxRate > 100) {

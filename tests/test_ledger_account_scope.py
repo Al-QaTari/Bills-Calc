@@ -11,6 +11,7 @@ import pytest
 from sqlalchemy import create_engine, text
 
 import ledger
+from tests import support
 
 HIS = "11111111-1111-1111-1111-111111111111"
 CUSTOMER = "22222222-2222-2222-2222-222222222222"
@@ -18,7 +19,7 @@ CUSTOMER = "22222222-2222-2222-2222-222222222222"
 
 def _engine_with_accounts(*, admin: bool = True):
     """sqlite بقاعدة فيها جدول accounts زي الإنتاج، عشان الحل يشتغل زي ما بيشتغل هناك."""
-    eng = create_engine("sqlite://")
+    eng = support.ensure_ledger_schema(create_engine("sqlite://"))
     with eng.begin() as conn:
         conn.execute(
             text(
@@ -100,9 +101,11 @@ def test_a_customers_bill_cannot_be_changed_or_deleted_through_his_store():
     his_id = _bill(store, 100000.0)
     their_id = _bill(other, 500000.0)
 
-    # نفس اللي بيحصل لو رقم إذن اتكتب بالغلط: التعديل والمسح مالهمش أثر على غيره.
+    # نفس اللي بيحصل لو رقم إذن اتكتب بالغلط: التعديل مالوش أثر، والمسح بيرفض
+    # بصوت عالي بدل ما يعدي كأنه نجح.
     store.update_row(their_id, {"note": "اتعدل من دفتر تاني"})
-    store.delete_row(their_id)
+    with pytest.raises(ledger.LedgerUnavailable):
+        store.delete_row(their_id)
 
     with eng.connect() as conn:
         row = conn.execute(
@@ -123,13 +126,20 @@ def test_no_admin_account_is_a_loud_stop_not_a_full_list():
         ledger.LedgerStore(engine=eng)
 
 
-def test_a_schema_without_accounts_is_the_old_single_account_one():
-    """قاعدة قبل المالتي يوزر: مفيش جدول accounts، ومفيش حساب تاني ممكن يملك صفوف."""
-    eng = create_engine("sqlite://")
+def test_a_schema_without_accounts_can_read_but_not_write():
+    """قاعدة قبل المالتي يوزر: مفيش جدول accounts، فالقراءة مش مفلترة (مفيش حساب تاني).
+
+    الإضافة بقت مرفوضة برسالة واضحة: بعد الترحيل account_id مبقاش يقبل NULL،
+    فالكتابة من غير حساب مستحيلة، والرسالة بتقول العلاج بدل خطأ القاعدة.
+    """
+    eng = support.ledger_engine(accounts=False)
     store = ledger.LedgerStore(engine=eng)
     assert store.account_id is None
-    _bill(store)
-    assert len(store.list_all()) == 1
+    assert store.list_all() == []
+    with pytest.raises(ledger.LedgerUnavailable) as err:
+        _bill(store)
+    assert "BILLS_ACCOUNT_ID" in str(err.value)
+    assert store.list_all() == []
 
 
 # ---------------------------------------------------------------------------

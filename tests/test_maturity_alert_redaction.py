@@ -9,9 +9,8 @@ import importlib.util
 import os
 from datetime import date
 
-from sqlalchemy import create_engine
-
 import ledger
+from tests import support
 
 
 def _load_script():
@@ -25,7 +24,7 @@ def _load_script():
 
 
 def _store():
-    return ledger.LedgerStore(engine=create_engine("sqlite://"))
+    return ledger.LedgerStore(engine=support.ledger_engine())
 
 
 def _bill(store, maturity):

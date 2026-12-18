@@ -12,6 +12,7 @@
 - الرسوم غير المعروفة قيمتها None (مش صفر) وبتتعلم "غير مؤكدة".
 """
 
+import json
 import logging
 import os
 import weakref
@@ -23,12 +24,12 @@ from sqlalchemy import (
     Boolean,
     Column,
     Date,
+    DateTime,
     Float,
     Integer,
     MetaData,
     String,
     Table,
-    delete,
     func,
     insert,
     select,
@@ -36,6 +37,7 @@ from sqlalchemy import (
 )
 
 import constants as C
+import db_access
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +73,10 @@ def _format_date(value) -> str:
 
 class LedgerUnavailable(RuntimeError):
     """الدفتر مقفول: القاعدة مش متاحة أو الإعدادات ناقصة."""
+
+
+class LedgerReadOnly(LedgerUnavailable):
+    """وضع القراءة فقط: القراءة شغالة، والكتابة بتترفض برسالة مفهومة."""
 
 
 # ---------------------------------------------------------------------------
@@ -316,9 +322,19 @@ purchases = Table(
     Column("confirmed_fields", String, nullable=True),
     # صاحب الإذن. في القاعدة uuid؛ هنا String(36) عشان يشتغل زي ما هو على sqlite في الاختبارات.
     Column("account_id", String(36), nullable=True),
+    # رقم النسخة (002): بيزيد مع كل كتابة، من الموقع ومن الـ Worker، عشان عميل عنده
+    # نسخة قديمة ما يكتبش فوق تعديل أحدث.
+    Column("version", Integer, nullable=False, default=1),
+    Column("updated_at", DateTime, nullable=True),
+    # الحذف ناعم (014): الصف بيفضل ٣٠ يوم في المهملات، والحذف النهائي في الـ Worker.
+    Column("deleted_at", DateTime, nullable=True),
 )
 
 _LEDGER_COLS = [c.name for c in purchases.columns]
+
+# الأعمدة اللي التطبيق محتاجها فعلًا. المخطط ملك الترحيلات، فالفحص بيقول الناقص
+# بالاسم بدل ما التطبيق ينشئ أو يشتغل على جدول ناقص.
+_REQUIRED_COLUMNS = tuple(_LEDGER_COLS)
 
 
 _ENGINES: Dict[str, Any] = {}
@@ -327,37 +343,89 @@ _ENSURED: "weakref.WeakSet" = weakref.WeakSet()
 _ACCOUNT_IDS: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
 
 
-def _resolve_account_id(engine) -> Optional[str]:
+def _admin_account_id_off_context(engine):
     """
-    صاحب الدفتر: حساب الأدمن الوحيد، بنفس القاعدة اللي في trigger tbill_default_account (002).
+    حساب الأدمن من اتصال مستقل من غير `app.account_id`.
 
-    ده اللي بيخلي كل قراءة وكتابة في الدفتر محصورة على حسابه. سايد بايثون بيتصل كمالك
-    الجداول، فالـ RLS اللي بيحمي الـ Worker مش بيحميه: لو استعلام نسي الفلتر، صفوف
-    العملاء بتظهر في محفظته. عشان كده الفلترة هنا إجبارية، ومفيش حالة "شوف الكل".
-
-    بترجع None في حالة واحدة بس: قاعدة قديمة لسه فيها جدول accounts أصلًا (قبل المالتي
-    يوزر). ساعتها مفيش حساب تاني ممكن يملك صفوف، فمفيش حاجة تتفلتر. لو الجدول موجود
-    ومفيش فيه حساب أدمن، دي مش "مفيش فلترة"، دي خطأ بيتوقف عنده بصراحة.
+    الاتصال ده مالوش هوية، فالسياسات بتحجب عنه كل صف. مع دور المالك (اللي بيشوف كل
+    حاجة) بيرجع الحساب، ومع دور بايثون الجديد بيرجع None، وساعتها الإعداد
+    `BILLS_ACCOUNT_ID` هو الطريق الوحيد. بيرجع None كمان لو جدول accounts مش موجود
+    (قاعدة قبل المالتي يوزر).
     """
-    from sqlalchemy import inspect, text
+    import psycopg2
 
-    if "accounts" not in inspect(engine).get_table_names():
-        logger.warning(
-            "ledger: no accounts table, single-account schema: the ledger is not filtered"
-        )
-        return None
-    with engine.connect() as conn:
-        row = conn.execute(
-            # من غير ::text: الاستعلام ده بيشتغل على Postgres وأيضًا على sqlite في الاختبارات.
-            text(
+    url = engine.url.set(drivername="postgresql")
+    conn = psycopg2.connect(
+        url.render_as_string(hide_password=False),
+        connect_timeout=C.LEDGER_DB_CONNECT_TIMEOUT,
+    )
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
                 "select id from accounts where is_admin order by created_at, id limit 1"
             )
-        ).fetchone()
+            row = cur.fetchone()
+    except psycopg2.errors.UndefinedTable:
+        return None
+    finally:
+        conn.close()
     if row is None or row[0] is None:
-        raise LedgerUnavailable(
-            "مفيش حساب أدمن في جدول accounts: الدفتر مش هيعرف يقرا مين صاحبه، ووقفنا بدل ما نعرض كل الصفوف."
-        )
+        return None
     return str(row[0])
+
+
+def _resolve_account_id(engine):
+    """
+    صاحب الدفتر: الحساب اللي الموقع بيخدمه.
+
+    الترتيب: `BILLS_ACCOUNT_ID` من الإعداد الأول، وبعده حساب الأدمن الوحيد من القاعدة.
+    الإعداد هو الطريق اللي بيشتغل مع دور قاعدة خاضع لـ RLS، لأن قراءة جدول accounts
+    نفسها محجوبة من غير هوية، فالبحث عن الأدمن بيرجع صفر صف.
+
+    ده اللي بيخلي كل قراءة وكتابة في الدفتر محصورة على حسابه: لو استعلام نسي الفلتر،
+    صفوف العملاء بتظهر في محفظته. عشان كده الفلترة إجبارية، ومفيش حالة "شوف الكل".
+
+    بترجع None في حالة واحدة بس: قاعدة قديمة لسه ما فيهاش جدول accounts أصلًا (قبل
+    المالتي يوزر). ساعتها مفيش حساب تاني ممكن يملك صفوف، فمفيش حاجة تتفلتر. لو الجدول
+    موجود ومفيش فيه حساب أدمن، دي مش "مفيش فلترة"، دي خطأ بيتوقف عنده بصراحة.
+    """
+    configured = db_access.configured_account_id()
+    if configured:
+        return configured
+
+    from sqlalchemy import inspect, text
+
+    if not db_access.is_postgres(engine):
+        # sqlite في الاختبارات: نفس القاعدة القديمة، من غير RLS ولا هوية اتصال.
+        if "accounts" not in inspect(engine).get_table_names():
+            logger.warning(
+                "ledger: no accounts table, single-account schema: the ledger is not filtered"
+            )
+            return None
+        with engine.connect() as conn:
+            row = conn.execute(
+                text(
+                    "select id from accounts where is_admin order by created_at, id limit 1"
+                )
+            ).fetchone()
+        if row is None or row[0] is None:
+            raise LedgerUnavailable(
+                "مفيش حساب أدمن في جدول accounts: الدفتر مش هيعرف يقرا مين صاحبه، ووقفنا بدل ما نعرض كل الصفوف."
+            )
+        return str(row[0])
+
+    try:
+        found = _admin_account_id_off_context(engine)
+    except Exception as e:  # noqa: BLE001
+        raise LedgerUnavailable(
+            f"تعذر تحديد حساب الدفتر من القاعدة ({type(e).__name__}): اضبط BILLS_ACCOUNT_ID بحساب الموقع."
+        ) from e
+    if found is None:
+        raise LedgerUnavailable(
+            "مفيش حساب مقروء من القاعدة والدور الحالي محجوب بـ RLS: اضبط BILLS_ACCOUNT_ID "
+            "بحساب id الموجود في جدول accounts، وإلا كل قراءة بترجع صفر صف."
+        )
+    return found
 
 
 def _account_id_for(engine) -> Optional[str]:
@@ -443,15 +511,22 @@ class LedgerStore:
     def __init__(self, engine=None, account_id=None):
         # engine بيتمرر في الاختبارات بس. في التشغيل العادي بيتجاب من PostgreSQL.
         self.engine = engine if engine is not None else _get_engine()
+        # المخطط ملك الترحيلات: بنفحصه مرة واحدة لكل محرك، ومابننشئش أي جدول هنا.
+        # الدور الجديد لبايثون ماعندوش CREATE، والإنشاء وقت التشغيل كان بيخفي أي
+        # ترحيل ناقص لحد ما استعلام يفشل في نص الليل.
         try:
             if self.engine not in _ENSURED:  # مرة واحدة لكل محرك، مش مع كل rerun
-                metadata.create_all(self.engine, tables=[purchases])
-                self._ensure_columns()
+                db_access.require_schema(
+                    self.engine,
+                    purchases.name,
+                    _REQUIRED_COLUMNS,
+                    migration="ترحيلات api/sql (002 ثم 014)",
+                )
                 _ENSURED.add(self.engine)
+        except db_access.SchemaMissing as e:
+            raise LedgerUnavailable(str(e)) from e
         except Exception as e:  # noqa: BLE001
-            raise LedgerUnavailable(
-                f"تعذر تجهيز جدول الدفتر: {type(e).__name__}"
-            ) from e
+            raise LedgerUnavailable(f"تعذر فحص جدول الدفتر: {type(e).__name__}") from e
         # صاحب الدفتر. بيتحل من القاعدة مرة واحدة لكل محرك، وممكن يتحدد صراحة في الاختبارات.
         # فشل الاتصال هنا بيتحوّل لنفس رسالة القاعدة غير المتاحة، مش استثناء سائق خام.
         try:
@@ -464,25 +539,10 @@ class LedgerStore:
             raise LedgerUnavailable(
                 f"تعذر تحديد صاحب الدفتر: {type(e).__name__}"
             ) from e
-
-    def _ensure_columns(self) -> None:
-        """جدول قديم ناقصه أعمدة جديدة: بنضيفها (مرة واحدة، من غير ما نلمس الصفوف)."""
-        from sqlalchemy import inspect, text
-
-        have = {c["name"] for c in inspect(self.engine).get_columns(purchases.name)}
-        wanted = (
-            ("alerted_on", "DATE"),
-            ("confirmed_fields", "VARCHAR"),
-            ("alert_stage", "INTEGER"),
-        )
-        for name, sql_type in wanted:
-            if name not in have:
-                with self.engine.begin() as conn:
-                    conn.execute(
-                        text(
-                            f"ALTER TABLE {purchases.name} ADD COLUMN {name} {sql_type}"
-                        )
-                    )
+        # الهوية على كل اتصال: الدور الجديد خاضع لـ RLS، ومن غير app.account_id كل
+        # استعلام بيرجع صفر صف، وده بيبان زي دفتر فاضي.
+        if self.account_id is not None:
+            db_access.apply_account_context(self.engine, self.account_id)
 
     def notification_prefs(self) -> Dict[str, bool]:
         """
@@ -519,6 +579,24 @@ class LedgerStore:
             return default
         return {"market": bool(row[0]), "maturity": bool(row[1])}
 
+    def _guard_write(self) -> None:
+        """بوابة واحدة لكل كتابة: وضع الطوارئ بيتقفل هنا، مش في كل زرار لوحده."""
+        message = db_access.write_blocked()
+        if message:
+            raise LedgerReadOnly(message)
+
+    def _run_write(self, work):
+        """ينفّذ كتابة، ولو القاعدة نفسها بترفض الكتابة بيرفع رسالة وضع القراءة."""
+        self._guard_write()
+        try:
+            return work()
+        except LedgerUnavailable:
+            raise
+        except Exception as e:  # noqa: BLE001
+            if db_access.looks_read_only(e):
+                raise LedgerReadOnly(db_access.READ_ONLY_MESSAGE) from e
+            raise
+
     def _scoped(self, stmt):
         """
         كل استعلام على الدفتر بيعدي من هنا: صفوف حساب واحد بس.
@@ -526,6 +604,9 @@ class LedgerStore:
         لو الحساب مش معروف (قاعدة قديمة من غير جدول accounts) مفيش فلتر، وده آمن
         لأنه ساعتها مفيش حساب تاني في القاعدة. في أي حالة تانية الفلتر موجود.
         """
+        # المحذوف ناعم مش جزء من الدفتر: الـ Worker بيستبعده، والموقع لازم يشوف نفس
+        # الحقيقة، وإلا الإذن اللي اتمسح من التطبيق يفضل ظاهر هنا.
+        stmt = stmt.where(purchases.c.deleted_at.is_(None))
         if self.account_id is None:
             return stmt
         return stmt.where(purchases.c.account_id == self.account_id)
@@ -534,20 +615,34 @@ class LedgerStore:
         self.update_row(row_id, {"alerted_on": when, "alert_stage": stage})
 
     def add(self, data: Dict[str, Any]) -> int:
+        # من غير حساب مفيش إضافة. القاعدة بترفض account_id فاضي بـ NOT NULL، ورسالة
+        # القاعدة مش بتقول للمستخدم يعمل إيه، ولا بتبان زي مشكلة إعداد. الرسالة دي
+        # بتقول السبب والعلاج قبل أي استعلام.
+        if self.account_id is None:
+            raise LedgerUnavailable(
+                "مش قادرين نحدد صاحب الدفتر، فمفيش إذن بيتسجل من غير حساب: "
+                "اضبط BILLS_ACCOUNT_ID بـ id الحساب في جدول accounts، "
+                "أو تأكد إن فيه حساب أدمن واحد في الجدول."
+            )
         values = {k: v for k, v in data.items() if k in _LEDGER_COLS and k != "id"}
         values.setdefault("confirmed_fields", "")  # صف جديد: ولا قيمة متأكدة لسه
         # الصف بيخص صاحب الدفتر صراحة، مش اعتمادًا على trigger القاعدة.
-        if self.account_id is not None:
-            values["account_id"] = self.account_id
-        with self.engine.begin() as conn:
-            # سقف أمان ضد النمو بلا حدود: بيمنع الإضافة الجديدة بس، ومابيمسحش ولا بيعدّل أي صف قديم
-            total = conn.execute(
-                self._scoped(select(func.count()).select_from(purchases))
-            ).scalar()
-            if int(total or 0) >= C.LEDGER_MAX_ROWS:
-                raise ValueError("LEDGER_MAX_ROWS reached")
-            res = conn.execute(insert(purchases).values(**values))
-            return int(res.inserted_primary_key[0])
+        values["account_id"] = self.account_id
+        values["version"] = 1
+        values["updated_at"] = func.now()
+
+        def _insert():
+            with self.engine.begin() as conn:
+                # سقف أمان ضد النمو بلا حدود: بيمنع الإضافة الجديدة بس، ومابيمسحش ولا بيعدّل أي صف قديم
+                total = conn.execute(
+                    self._scoped(select(func.count()).select_from(purchases))
+                ).scalar()
+                if int(total or 0) >= C.LEDGER_MAX_ROWS:
+                    raise ValueError("LEDGER_MAX_ROWS reached")
+                res = conn.execute(insert(purchases).values(**values))
+                return int(res.inserted_primary_key[0])
+
+        return self._run_write(_insert)
 
     def list_all(self) -> List[Dict[str, Any]]:
         with self.engine.connect() as conn:
@@ -587,19 +682,103 @@ class LedgerStore:
             return out
 
     def update_row(self, row_id: int, data: Dict[str, Any]) -> None:
-        values = {k: v for k, v in data.items() if k in _LEDGER_COLS and k != "id"}
-        with self.engine.begin() as conn:
-            conn.execute(
-                self._scoped(update(purchases).where(purchases.c.id == row_id)).values(
-                    **values
+        # version وupdated_at مش من الإدخال: بيتحسبوا هنا. من غير الزيادة دي، عميل
+        # عنده نسخة قديمة بيعدّل فوق تعديل أحدث، والفرق بيضيع في صمت.
+        values = {
+            k: v
+            for k, v in data.items()
+            if k in _LEDGER_COLS
+            and k not in ("id", "version", "updated_at", "deleted_at")
+        }
+        values["version"] = purchases.c.version + 1
+        values["updated_at"] = func.now()
+
+        def _update():
+            with self.engine.begin() as conn:
+                conn.execute(
+                    self._scoped(
+                        update(purchases).where(purchases.c.id == row_id)
+                    ).values(**values)
                 )
-            )
+
+        self._run_write(_update)
 
     def delete_row(self, row_id: int) -> None:
-        with self.engine.begin() as conn:
-            conn.execute(
-                self._scoped(delete(purchases).where(purchases.c.id == row_id))
+        """حذف ناعم: الصف بيروح للمهملات ٣٠ يوم، والحذف النهائي في الـ Worker.
+
+        الموقع ما بيمسحش صفوف خالص، ودور القاعدة ماعندوش DELETE: بينقل الصف للمهملات
+        بنفس اللي الـ Worker بيعمله (deleted_at + رقم نسخة جديد + نسخة استرداد)،
+        فالحذف من الموقع ما بيسيبش الـ Worker شايف صفًا حيًّا ولا بيضيّع استرداد.
+        """
+        c = purchases.c
+
+        def _soft_delete():
+            with self.engine.begin() as conn:
+                result = conn.execute(
+                    self._scoped(update(purchases).where(c.id == row_id)).values(
+                        deleted_at=func.now(),
+                        version=c.version + 1,
+                        updated_at=func.now(),
+                    )
+                )
+                if not result.rowcount:
+                    raise LedgerUnavailable("الإذن مش موجود أو مش من حقك.")
+                self._export_deleted(conn, row_id)
+
+        self._run_write(_soft_delete)
+
+    def _export_deleted(self, conn, row_id: int) -> bool:
+        """نسخة الاسترداد في deleted_bill_exports (011)، زي الـ Worker بالظبط.
+
+        لو الجدول مش موجود أو الصلاحية مرفوضة: تحذير والحذف بيكمل، لأن الصف أصلًا
+        في المهملات ومش ضايع. اللي بيضيع هو النسخة اللي بتتبعت في تصدير الحساب.
+        """
+        from sqlalchemy import text
+
+        row = (
+            conn.execute(select(purchases).where(purchases.c.id == row_id))
+            .mappings()
+            .first()
+        )
+        if row is None:
+            return False
+        payload = json.dumps(
+            {
+                key: (value.isoformat() if hasattr(value, "isoformat") else value)
+                for key, value in dict(row).items()
+            },
+            ensure_ascii=False,
+        )
+        values = {
+            "account_id": row["account_id"],
+            "bill_id": row["id"],
+            "row_data": payload,
+        }
+        statement = (
+            "insert into deleted_bill_exports (account_id, bill_id, row_data) "
+            "values (:account_id, :bill_id, cast(:row_data as jsonb))"
+            if db_access.is_postgres(self.engine)
+            else "insert into deleted_bill_exports (account_id, bill_id, row_data) "
+            "values (:account_id, :bill_id, :row_data)"
+        )
+        try:
+            with conn.begin_nested():
+                conn.execute(text(statement), values)
+        except Exception as e:  # noqa: BLE001
+            logger.warning(
+                "تعذر حفظ نسخة استرداد الإذن المحذوف (%s): الصف في المهملات، والنسخة ناقصة",
+                type(e).__name__,
             )
+            return False
+        return True
+
+    def version_stamp(self) -> int:
+        """رقم نسخة الدفتر: أعلى رقم نسخة بين الأذون الحالية، بيتعرض في الواجهة."""
+        with self.engine.connect() as conn:
+            value = conn.execute(
+                self._scoped(select(func.coalesce(func.max(purchases.c.version), 0)))
+            ).scalar()
+        return int(value or 0)
 
 
 @dataclass
@@ -727,9 +906,16 @@ def fee_estimates(face_value: float, days: int) -> Dict[str, float]:
 
 
 def _csv_safe(v: Any) -> Any:
-    """نص بيبدأ بـ = + - @ ممكن Excel يعتبره معادلة: بنحط قدامه ' عشان يتعرض كنص."""
-    if isinstance(v, str) and v[:1] in ("=", "+", "-", "@", "\t", "\r"):
-        return "'" + v
+    """نص بيبدأ بـ = + - @ ممكن Excel يعتبره معادلة: بنحط قدامه ' عشان يتعرض كنص.
+
+    الفحص على أول حرف غير مسافة: القيمة اللي بتبدأ بمسافات بعدين = بتعدي الفحص
+    القديم وتوصل Excel كمعادلة في بعض برامج الاستيراد اللي بتقص المسافات. المسافات
+    نفسها بتفضل زي ما هي، بنضيف ' قدامها بس.
+    """
+    if isinstance(v, str):
+        head = v.lstrip()[:1] or v[:1]
+        if head in ("=", "+", "-", "@") or v[:1] in ("\t", "\r"):
+            return "'" + v
     return v
 
 

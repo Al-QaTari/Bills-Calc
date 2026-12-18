@@ -5,6 +5,7 @@ import pytest
 
 import gaps
 from gaps import find_session_gaps, issue_tuesday
+from tests import support
 
 
 def test_normal_weekly_pattern_has_no_gaps():
@@ -112,6 +113,7 @@ def test_postgres_manager_uses_new_detector(monkeypatch):
     import tempfile
 
     srv = pgserver.get_server(tempfile.mkdtemp(prefix="pggaps_"))
+    support.ensure_cbe_table(srv.get_uri())
     try:
         monkeypatch.setenv(
             "POSTGRES_URI", srv.get_uri().replace("postgresql://", "postgres://", 1)

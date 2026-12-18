@@ -1,4 +1,5 @@
 import { arabicCount } from '../format';
+import { logWorkerEvent } from '../logging';
 import { calculateFeeSettings, readFeeSettings, type FeeSettings } from '../fee-settings';
 import { withAccount, type Sql } from '../db';
 import { ApiError } from '../errors';
@@ -45,6 +46,21 @@ function optionalMoney(value: unknown, field: string): number | null {
     throw new ApiError(400, 'invalid_input', `قيمة غير صالحة في الحقل: ${field}`);
   }
   return round2(value);
+}
+
+/** A value that has to be there: the confirm path refuses an empty one. */
+function requiredMoney(value: unknown, field: string): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    throw new ApiError(400, 'confirm_value_required', `أدخل قيمة صحيحة قبل تأكيد الحقل: ${field}`);
+  }
+  return round2(value);
+}
+
+function requiredIsoDate(value: unknown, field: string): string {
+  if (value === null || value === undefined || value === '') {
+    throw new ApiError(400, 'confirm_value_required', `أدخل تاريخًا صحيحًا قبل تأكيد الحقل: ${field}`);
+  }
+  return isoDate(value, field);
 }
 
 function note(value: unknown): string | null {
@@ -162,6 +178,34 @@ export async function purgeExpiredTrash(db: Sql): Promise<number> {
   return Number(rows[0]?.removed ?? 0);
 }
 
+/**
+ * أ٢: the sign-in throttle forgets a subject after a quiet week.
+ *
+ * `auth_throttle` had no expiry at all: one row per address that ever failed a
+ * sign-in, kept forever. A row that is blocked right now is never dropped early,
+ * which is why the function checks the block as well as the age. Security
+ * definer, like the trash purge, so the cron is not silently scoped to nothing.
+ */
+export async function purgeAuthThrottle(db: Sql): Promise<number> {
+  const rows = await db.unsafe<{ removed: number }[]>(
+    'select purge_auth_throttle(7) as removed',
+  );
+  return Number(rows[0]?.removed ?? 0);
+}
+
+/**
+ * أ٢: a recovery copy of a deleted bill goes after the same 30 days the trash
+ * keeps. `deleted_bill_exports` is under row-level security, so this has to be
+ * the function and not a delete: unscoped, the Worker's delete matches zero rows
+ * and reports success.
+ */
+export async function purgeExpiredBillExports(db: Sql): Promise<number> {
+  const rows = await db.unsafe<{ removed: number }[]>(
+    'select purge_expired_bill_exports(30) as removed',
+  );
+  return Number(rows[0]?.removed ?? 0);
+}
+
 /** Compute the secondary-market estimate without writing a bill. */
 export async function postSecondaryPreview(request: Request, env: Env, ctx: RequestContext): Promise<Response> {
   const account = requireReadable(await requireSession(request, env, ctx));
@@ -248,15 +292,59 @@ export async function getBillsPage(
   return json({ bills: view.bills, nextCursor: view.nextCursor, billsCount: view.billsCount });
 }
 
+/**
+ * The client's key for a create, when it sent one.
+ *
+ * A double tap, a request retried after a timeout, and a form submitted twice all
+ * arrive as two creates. The key is the client's statement that two calls carrying
+ * it are one request, and the database keeps one row for it (sql/024). A caller
+ * that sends nothing keeps the old behaviour exactly.
+ */
+function idempotencyKey(request: Request, body: { idempotencyKey?: unknown } | null): string | null {
+  const header = request.headers.get('idempotency-key')?.trim() ?? '';
+  const fromBody = typeof body?.idempotencyKey === 'string' ? body.idempotencyKey.trim() : '';
+  const key = header || fromBody;
+  if (key === '') return null;
+  if (key.length > 100) {
+    throw new ApiError(400, 'idempotency_key_invalid', 'مفتاح تكرار الطلب أطول من المسموح.');
+  }
+  return key;
+}
+
 /** POST /v1/ledger/bills */
 export async function postBill(request: Request, env: Env, ctx: RequestContext): Promise<Response> {
   const session = await requireSession(request, env, ctx);
   const account = requireWritable(session);
-  const body = await readJson<BillInput>(request);
+  const body = await readJson<BillInput & { idempotencyKey?: unknown }>(request);
   const issueDate = isoDate(body?.issueDate, 'issueDate');
   const text = note(body.note);
+  const key = idempotencyKey(request, body);
 
   const result = await withAccount(ctx.db(), account.id, async (tx) => {
+    // One create at a time per account. The cap below is a count followed by an
+    // insert, and two requests that both read the count before either inserted
+    // both passed it; the row lock makes the second wait and count again. It also
+    // keeps the idempotency check below and the insert it guards in one order, so
+    // two replays of the same key cannot both miss.
+    await tx.unsafe(`select id from accounts where id = $1::uuid for update`, [account.id]);
+
+    if (key !== null) {
+      const existing = await tx.unsafe<{ id: string; applied_fee_settings: FeeSettings | null }[]>(
+        `select id::text as id, applied_fee_settings
+           from tbill_purchases
+          where account_id = $1::uuid and idempotency_key = $2 and deleted_at is null`,
+        [account.id, key],
+      );
+      const row = existing[0];
+      if (row) {
+        // The same request again: the bill already exists, so nothing is inserted
+        // and the answer is the one the first call gave - its id, and the numbers
+        // it was stored with (that day's fee settings, not today's).
+        const computed = computeBill(body, row.applied_fee_settings ?? undefined);
+        return { id: row.id, computed, replay: true, snapshot: await snapshotAfter(tx, account, null, env) };
+      }
+    }
+
     const count = await tx.unsafe<{ n: number }[]>(
       `select count(*)::int as n from tbill_purchases where account_id = $1::uuid and deleted_at is null`,
       [account.id],
@@ -284,11 +372,19 @@ export async function postBill(request: Request, env: Env, ctx: RequestContext):
       custodyFee: computed.fees.custody,
       note: text,
       feeSettings,
+      idempotencyKey: key,
     });
 
-    return { id, computed, snapshot: await snapshotAfter(tx, account, null, env) };
+    return { id, computed, replay: false, snapshot: await snapshotAfter(tx, account, null, env) };
   });
 
+  if (result.replay) {
+    // Logged, not returned: the client asked for one create and gets the one
+    // answer it would have got, which is what makes a retry safe to send.
+    logWorkerEvent('bill_replayed');
+  }
+  // Same status and same body on a replay: an idempotent call has to look like
+  // the call it repeats, or the app would have to know which one it is holding.
   return json({ bill: { id: result.id, ...result.computed }, snapshot: result.snapshot }, { status: 201 });
 }
 
@@ -388,15 +484,15 @@ export async function patchBill(request: Request, env: Env, id: string, ctx: Req
   if (sets.length === 0) throw new ApiError(400, 'nothing_to_update', 'لا يوجد ما يُعدّل.');
 
   // ح٠٥: a sale is money. A zero or negative price, or a net that is not the
-  // price minus its tax, is refused here rather than stored and shown in the
-  // ledger as if it were real.
+  // price minus its tax, is refused - but only where the tax is known, which is
+  // inside the transaction below, on the row merged with what the request carries.
+  //
+  // There used to be a second, earlier check here that passed the price and the
+  // net with no tax at all. Its expected net was therefore `price - 0`, so every
+  // sale that carried a tax was refused as a mismatch before the correct check
+  // could run: price 480000, tax 900, net 479100 came back 400. The app could not
+  // record a taxed sale at all. One check, with the tax, is the whole rule.
   const saleTouched = ['salePrice', 'saleTax', 'saleNet'].some((key) => key in body);
-  if (saleTouched) {
-    assertSaleAmounts({
-      price: 'salePrice' in body ? optionalMoney(body.salePrice, 'salePrice') : null,
-      net: 'saleNet' in body ? optionalMoney(body.saleNet, 'saleNet') : null,
-    });
-  }
 
   const result = await withAccount(ctx.db(), account.id, async (tx) => {
     if (saleTouched) {
@@ -465,8 +561,11 @@ export async function postConfirm(request: Request, env: Env, id: string, ctx: R
   const column = CONFIRM_COLUMNS[field];
   if (!column) throw new ApiError(400, 'invalid_field', 'حقل غير معروف في كشف الحساب.');
 
+  // A confirmation is the bank statement's figure, so there has to be a figure.
+  // These two used to accept null, and a body with no value wrote NULL over the
+  // amount the customer had just confirmed.
   const isDate = column.endsWith('_date');
-  const value = isDate ? optionalIsoDate(body.value, field) : optionalMoney(body.value, field);
+  const value = isDate ? requiredIsoDate(body.value, field) : requiredMoney(body.value, field);
   const version = Number(body.version);
   if (!Number.isInteger(version)) {
     throw new ApiError(400, 'version_required', 'النسخة مطلوبة لتأكيد القيمة.');
@@ -478,8 +577,20 @@ export async function postConfirm(request: Request, env: Env, id: string, ctx: R
     const updated = await tx.unsafe<{ id: string }[]>(
       `update tbill_purchases
           set ${column} = $1,
-              confirmed_fields = nullif(trim(both ',' from
-                coalesce(confirmed_fields, '') || ',' || $2), ''),
+              -- The list of confirmed fields, built once per name: confirming the
+              -- same field twice used to append it a second time, so the column
+              -- grew with every re-confirmation. Order is kept - the entry stays
+              -- where it first appeared.
+              confirmed_fields = (
+                select string_agg(entry.name, ',' order by entry.first_at)
+                  from (
+                    select name, min(ord) as first_at
+                      from unnest(string_to_array(coalesce(confirmed_fields, ''), ',') || $2::text)
+                           with ordinality as u(name, ord)
+                     where name <> ''
+                     group by name
+                  ) as entry
+              ),
               fees_confirmed = case when $2 = 'fees' then true else fees_confirmed end,
               version = version + 1,
               updated_at = now()

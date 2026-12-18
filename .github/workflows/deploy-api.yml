@@ -14,6 +14,18 @@ on:
 permissions:
   contents: read
 
+# Item 8: three things this workflow did not have, and now does.
+#
+# 1. A gate before the deploy. `environment: production` is what lets the repository's
+#    protection rules (Settings, Environments, production, required reviewers) hold a
+#    deploy until someone approves it. Without those rules configured it is a no-op;
+#    with them, a push to main no longer reaches production on its own. The PR side is
+#    already covered: api-smoke runs on every pull request under api/ and is the check
+#    to mark required in branch protection.
+# 2. A smoke test against the Worker that was actually deployed, not a local one.
+# 3. A rollback when that smoke fails, plus api/docs/operations/rollback.md, because a
+#    deploy that fails the smoke and stays live is worse than no smoke at all.
+
 concurrency:
   group: deploy-api
   cancel-in-progress: false
@@ -21,6 +33,7 @@ concurrency:
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    environment: production
     timeout-minutes: 10
     defaults:
       run:
@@ -38,8 +51,37 @@ jobs:
         run: npm run typecheck
       - name: Test
         run: npm test
+      - name: The generated contract matches the routes
+        run: npx vitest run test/contract.test.ts
       - name: Deploy
+        id: deploy
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: npx wrangler deploy
+        run: |
+          set -o pipefail
+          npx wrangler deploy 2>&1 | tee /tmp/deploy.log
+          # The URL wrangler printed, so the smoke hits the deployment that just
+          # happened rather than a guess.
+          url=$(grep -oE 'https://[A-Za-z0-9._-]+\.workers\.dev' /tmp/deploy.log | tail -1)
+          if [ -z "$url" ]; then
+            echo "::error::wrangler did not print a workers.dev URL; the smoke test cannot run"
+            exit 1
+          fi
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          echo "deployed $url"
+      - name: Smoke the deployed Worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: node scripts/smoke.mjs "${{ steps.deploy.outputs.url }}"
+      - name: Roll back when the smoke fails
+        if: failure() && steps.deploy.outputs.url != ''
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          # Forward only for the Worker: the database is not rolled back, because a
+          # migration that has run cannot be un-run safely. See the rollback doc.
+          npx wrangler rollback --message "smoke failed on ${{ github.sha }}" \
+            || echo "::error::rollback failed too - roll back by hand, see api/docs/operations/rollback.md"

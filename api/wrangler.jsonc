@@ -11,7 +11,19 @@
     "GOOGLE_CLIENT_ID": "1034011574818-98b9narcqb9htntsvberu8elbc6emajn.apps.googleusercontent.com",
     // Phase 1 hard guard. "0" means: no new account can be created, ever.
     "MULTI_ACCOUNT_ENABLED": "0",
-    "ALLOWED_ORIGINS": "https://al-qatari.github.io,https://bills-calc-web.pages.dev"
+    // The session cookie's shape depends on this and on nothing else: production
+    // means `__Host-session`, Secure, and no cookie at all over a plain-http request.
+    // "development" is the only other value and only relaxes the cookie for a local
+    // http server. Absent counts as production.
+    "APP_ENV": "production",
+    // Both Pages hosts are listed while the site moves to bil5azna.pages.dev:
+    // Cloudflare cannot rename a *.pages.dev subdomain, so the project is recreated
+    // and the old one keeps serving until it is deleted. One list with both, never a
+    // switch - the app and the CSRF gate read this same list (src/cors.ts), so an
+    // origin that is missing here fails as a refused write, not as a broken page.
+    // Remove the old entry only after the old project is deleted; al-qatari.github.io
+    // is the legacy GitHub Pages build and can go once nothing serves it.
+    "ALLOWED_ORIGINS": "https://al-qatari.github.io,https://bills-calc-web.pages.dev,https://bil5azna.pages.dev"
   },
   // The Neon database, through Hyperdrive. This id is the configuration already
   // created for this project; keeping it here means a deploy cannot silently

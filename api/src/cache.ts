@@ -15,10 +15,30 @@
 
 export const PRIVATE_CACHE = 'private, no-store, max-age=0';
 
+/**
+ * The header a route uses to say "this answer is the same for everybody, cache it
+ * for N seconds". Nothing else may opt out, and the marker never reaches the
+ * client: it is read here, turned into a real Cache-Control, and deleted.
+ *
+ * The market feed is the one route that sets it. Without this the wrapper below
+ * overwrote the feed's own `public, max-age=300` with `private, no-store`, so a
+ * public route that reads 4000 rows was cached nowhere and every landing-screen
+ * open was a database query.
+ */
+export const PUBLIC_CACHE_HEADER = 'x-cache-policy';
+
 export function applyCachePolicy(response: Response): Response {
   const headers = new Headers(response.headers);
-  headers.set('Cache-Control', PRIVATE_CACHE);
-  headers.set('Pragma', 'no-cache');
+  const declared = (headers.get(PUBLIC_CACHE_HEADER) ?? '').trim();
+  headers.delete(PUBLIC_CACHE_HEADER);
+  if (declared.startsWith('public')) {
+    // The route's own policy, and no Pragma: this one may be stored by a cache.
+    headers.set('Cache-Control', declared);
+    headers.delete('Pragma');
+  } else {
+    headers.set('Cache-Control', PRIVATE_CACHE);
+    headers.set('Pragma', 'no-cache');
+  }
 
   const vary = new Set(
     (headers.get('Vary') ?? '')
@@ -28,6 +48,9 @@ export function applyCachePolicy(response: Response): Response {
   );
   vary.add('Origin');
   vary.add('Authorization');
+  // The session now travels in a cookie too, and two callers differ by it just as
+  // they differ by their header.
+  vary.add('Cookie');
   headers.set('Vary', [...vary].join(', '));
 
   // A 304 carries no body; re-wrapping it keeps the headers and the status.

@@ -1,11 +1,18 @@
 import { withAccount, type Sql } from '../db';
 import { ApiError } from '../errors';
-import { json, readJson } from '../http';
+import { json, readJson, readJsonOptional } from '../http';
 import type { Env } from '../env';
 import type { RequestContext } from '../request-context';
 import { assertMultiAccountEnabled, postgresAccounts } from '../accounts';
 import { sendAccountAlert } from '../telegram';
-import { CODE_TTL_HOURS, assertCodeTtlHours, generateCode, hashCode, insertCode, requireCodeSecret } from '../codes';
+import {
+  CODE_TTL_HOURS,
+  assertCodeTtlHours,
+  assertGrantDays,
+  generateCode,
+  hashCode,
+  requireCodeSecret,
+} from '../codes';
 import { cairoStamp, daysLeft, dmy, hoursLeft, ISO_TIMESTAMP_SQL } from '../format';
 import { requireAdmin, requireSession } from './auth';
 
@@ -15,11 +22,19 @@ import { requireAdmin, requireSession } from './auth';
  * refused until MULTI_ACCOUNT_ENABLED is "1".
  */
 
+/**
+ * The id from the path, in one canonical form.
+ *
+ * Postgres accepts an upper-case uuid and hands it back lower-case, so every
+ * comparison the Worker makes between a path id and a stored id has to happen on
+ * the same case. Normalising here fixes all of them at once instead of leaving a
+ * check that a capital letter walks straight past.
+ */
 function uuidParam(value: string): string {
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)) {
     throw new ApiError(404, 'account_not_found', 'الحساب غير موجود.');
   }
-  return value;
+  return value.toLowerCase();
 }
 
 async function audit(tx: Sql, actor: string, action: string, target: string): Promise<void> {
@@ -32,8 +47,9 @@ async function issueCode(
   actorId: string,
   action: string,
   ctx: RequestContext,
+  grantDays: number,
   ttlHours: number = CODE_TTL_HOURS,
-): Promise<{ code: string; ttlHours: number; expiresAt: string }> {
+): Promise<{ code: string; ttlHours: number; grantDays: number; expiresAt: string }> {
   const code = generateCode();
   const hash = await hashCode(code, accountId, requireCodeSecret(env));
   const row = await withAccount(ctx.db(), actorId, async (tx) => {
@@ -41,11 +57,16 @@ async function issueCode(
     // so a second click cannot leave two valid codes.
     const target = await tx`select id from accounts where id = ${accountId}::uuid for update`;
     if (target.length === 0) throw new ApiError(404, 'account_not_found', 'الحساب غير موجود.');
-    const inserted = await insertCode(tx, accountId, hash, ttlHours);
+    const rows = await tx.unsafe<{ id: string; expires_at: string }[]>(
+      `select id, expires_at from issue_code_for($1::uuid, $2, $3::int, $4::int)`,
+      [accountId, hash, ttlHours, grantDays],
+    );
+    const inserted = rows[0];
+    if (!inserted) throw new ApiError(500, 'code_issue_failed', 'تعذّر إصدار الكود.');
     await audit(tx, actorId, action, accountId);
-    return inserted;
+    return { expiresAt: inserted.expires_at };
   });
-  return { code, ttlHours, expiresAt: row.expiresAt };
+  return { code, ttlHours, grantDays, expiresAt: row.expiresAt };
 }
 
 /**
@@ -53,11 +74,15 @@ async function issueCode(
  * used, already counted down, so the screen shows "صالح حتى … ويتبقى N يوم"
  * without doing date arithmetic on the client.
  */
-function codeIssuedBody(accountId: string, issued: { code: string; ttlHours: number; expiresAt: string }) {
+function codeIssuedBody(
+  accountId: string,
+  issued: { code: string; ttlHours: number; grantDays: number; expiresAt: string },
+) {
   return json({
     accountId,
     code: issued.code,
     ttlHours: issued.ttlHours,
+    grantDays: issued.grantDays,
     expiresAt: issued.expiresAt,
     daysLeft: daysLeft(issued.expiresAt),
     hoursLeft: hoursLeft(issued.expiresAt),
@@ -84,8 +109,13 @@ export async function postApprove(request: Request, env: Env, id: string, ctx: R
     throw new ApiError(409, 'not_pending', 'هذا الحساب ليس في قائمة الانتظار.');
   }
 
-  // Approving issues the default lifetime; the admin can reissue with a longer one.
-  const issued = await issueCode(env, accountId, session.account.id, 'request_approved', ctx);
+  // Approving issues the first code, and that code carries the grant: an account
+  // never becomes active without a paid_until. The length is his choice, so it is
+  // read from the body and refused when it is missing rather than assumed.
+  const body = await readJsonOptional<{ grantDays?: unknown; ttlHours?: unknown }>(request);
+  const grantDays = assertGrantDays(body.grantDays);
+  const ttlHours = assertCodeTtlHours(body.ttlHours);
+  const issued = await issueCode(env, accountId, session.account.id, 'request_approved', ctx, grantDays, ttlHours);
   return codeIssuedBody(accountId, issued);
 }
 
@@ -123,14 +153,15 @@ export async function postIssueCode(request: Request, env: Env, id: string, ctx:
   assertMultiAccountEnabled(env);
   const accountId = uuidParam(id);
 
-  let body: { ttlHours?: unknown } = {};
+  let body: { ttlHours?: unknown; grantDays?: unknown } = {};
   // No Content-Length reaches a Worker that has a body: read the body itself.
   {
-    body = await readJson<{ ttlHours?: unknown }>(request);
+    body = await readJson<{ ttlHours?: unknown; grantDays?: unknown }>(request);
   }
   const ttlHours = assertCodeTtlHours(body.ttlHours);
+  const grantDays = assertGrantDays(body.grantDays);
 
-  const issued = await issueCode(env, accountId, session.account.id, 'code_reissued', ctx, ttlHours);
+  const issued = await issueCode(env, accountId, session.account.id, 'code_reissued', ctx, grantDays, ttlHours);
   return codeIssuedBody(accountId, issued);
 }
 
@@ -139,6 +170,8 @@ export async function postSuspend(request: Request, env: Env, id: string, ctx: R
   const session = await requireSession(request, env, ctx);
   requireAdmin(session);
   const accountId = uuidParam(id);
+  // Both sides are lower-case now (uuidParam), so a capitalised id in the path
+  // can no longer be used to suspend the account making the call.
   if (accountId === session.account.id) {
     throw new ApiError(400, 'cannot_suspend_self', 'لا يمكن إيقاف حسابك أنت.');
   }
@@ -154,11 +187,10 @@ export async function postSuspend(request: Request, env: Env, id: string, ctx: R
     // Same rule as a logout everywhere: the version bump voids every token, so the
     // rows are marked void too and the device list stops counting them.
     if (updated.length > 0) {
-      await tx.unsafe(
-        `update sessions set revoked_at = now()
-          where account_id = $1::uuid and revoked_at is null`,
-        [accountId],
-      );
+      // A narrow security-definer function, not a policy exemption: the suspend
+        // route needs to void one named account's sessions, and nothing else in
+        // the Worker needs to see them (sql/027).
+        await tx.unsafe(`select revoke_account_sessions($1::uuid)`, [accountId]);
     }
     if (updated.length > 0) await audit(tx, session.account.id, 'account_suspended', accountId);
     return updated;
@@ -193,6 +225,10 @@ export async function patchSubscription(request: Request, env: Env, id: string, 
   const session = await requireSession(request, env, ctx);
   requireAdmin(session);
   const accountId = uuidParam(id);
+  // Re-dating an account is an activation path, so it goes through the same guard
+  // as every other one. His own row is not a second account: without that
+  // exemption the guard would lock him out of his own subscription date.
+  if (accountId !== session.account.id) assertMultiAccountEnabled(env);
   const body = await readJson<{ paidUntil?: string | null }>(request);
 
   let paidUntil: string | null = null;
@@ -204,12 +240,20 @@ export async function patchSubscription(request: Request, env: Env, id: string, 
   }
 
   const rows = await withAccount(ctx.db(), session.account.id, async (tx) => {
+    // 036: the renewal log records who moved the date and by how much, and the
+    // reason says this was an admin edit rather than a code claim.
+    await tx.unsafe(`select set_config('app.subscription_reason', 'admin_patch', true)`);
     const updated = await tx.unsafe<{ id: string }[]>(
       `update accounts
           set paid_until = $2::date,
               state = case
                         when state = 'blocked' then 'blocked'
                         when state = 'suspended' then 'suspended'
+                        -- A pending account is activated by claiming its code,
+                        -- never by an edit to its date. Without this line a date
+                        -- alone turned an unapproved request into a live account,
+                        -- which is the whole point of the guard above.
+                        when state = 'pendingApproval' then 'pendingApproval'
                         when $2::date is null or $2::date >= current_date then 'active'
                         else 'expired'
                       end
@@ -217,7 +261,13 @@ export async function patchSubscription(request: Request, env: Env, id: string, 
         returning id::text as id`,
       [accountId, paidUntil],
     );
-    if (updated.length > 0) await audit(tx, session.account.id, 'subscription_updated', accountId);
+    if (updated.length > 0) {
+      await audit(tx, session.account.id, 'subscription_updated', accountId);
+      // 037: the customer is told, in the app, that his subscription was extended.
+      // Security definer, because this transaction belongs to the admin and the
+      // notifications policy is owner-only.
+      await tx.unsafe(`select notify_subscription_extended_once($1::uuid, $2::date)`, [accountId, paidUntil]);
+    }
     return updated;
   });
   if (rows.length === 0) throw new ApiError(404, 'account_not_found', 'الحساب غير موجود.');

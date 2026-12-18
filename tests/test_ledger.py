@@ -1,9 +1,9 @@
 from datetime import date
 
 import pytest
-from sqlalchemy import create_engine
 
 import ledger
+from tests import support
 
 
 def _row(**over):
@@ -66,7 +66,7 @@ def test_realized_needs_statement_numbers():
 
 
 def test_store_roundtrip_and_summary():
-    store = ledger.LedgerStore(engine=create_engine("sqlite://"))
+    store = ledger.LedgerStore(engine=support.ledger_engine())
     i = store.add(_row())
     rows = store.list_all()
     assert rows[0]["id"] == i and rows[0]["purchase_fee"] is None
@@ -125,7 +125,7 @@ def test_annual_report_spanning_years():
 
 @pytest.mark.parametrize("days", [91, 182, 273, 364])
 def test_all_four_tenors_store_and_timeline(days):
-    store = ledger.LedgerStore(engine=create_engine("sqlite://"))
+    store = ledger.LedgerStore(engine=support.ledger_engine())
     issue = date(2026, 12, 1)
     store.add(
         _row(

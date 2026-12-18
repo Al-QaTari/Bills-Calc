@@ -11,11 +11,20 @@ export async function readJson<T>(request: Request): Promise<T> {
   if (raw.length > 64 * 1024) {
     throw new ApiError(413, 'body_too_large', 'حجم الطلب أكبر من المسموح.');
   }
+  let parsed: unknown;
   try {
-    return JSON.parse(raw) as T;
+    parsed = JSON.parse(raw);
   } catch {
     throw new ApiError(400, 'bad_json', 'تعذّر قراءة الطلب.');
   }
+  // `null`, a bare string and an array all parse cleanly, and then the first
+  // handler that reads a field off them throws a TypeError, which the Worker can
+  // only answer as a 500. A body that is not an object is the caller's mistake,
+  // and it now says so.
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new ApiError(400, 'bad_json', 'تعذّر قراءة الطلب.');
+  }
+  return parsed as T;
 }
 
 /**

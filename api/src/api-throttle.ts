@@ -24,6 +24,10 @@ import type { Sql } from './db';
 export const API_WINDOW_SECONDS = 60;
 export const API_WINDOW_REQUESTS = 120;
 
+/** The public feed's own window: sixty requests a minute per address. */
+export const FEED_WINDOW_SECONDS = 60;
+export const FEED_WINDOW_REQUESTS = 60;
+
 export interface ApiLimitState {
   used: number;
   retryAfterSeconds: number;
@@ -37,33 +41,59 @@ export interface ApiLimitState {
  * opened, and no bill row is read.
  */
 export async function enforceApiLimit(sql: Sql, accountId: string): Promise<ApiLimitState> {
+  return countAndRefuse(sql, `acct:${accountId}`, API_WINDOW_SECONDS, API_WINDOW_REQUESTS, 'حساب');
+}
+
+/**
+ * The public market feed: the one route that reads the database without a session.
+ *
+ * Keyed on the address Cloudflare saw, sixty requests a minute, and kept in the
+ * same table as the per-account window (the daily cron prunes both). A refused
+ * caller costs one write and never reaches the 4000-row query.
+ */
+export async function enforceFeedLimit(sql: Sql, request: Request): Promise<ApiLimitState> {
+  const ip =
+    request.headers.get('cf-connecting-ip') ??
+    request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ??
+    'unknown';
+  return countAndRefuse(sql, `feed:${ip}`, FEED_WINDOW_SECONDS, FEED_WINDOW_REQUESTS, 'عنوان');
+}
+
+/** The window itself: one row per subject, bumped in one statement. */
+async function countAndRefuse(
+  sql: Sql,
+  subject: string,
+  windowSeconds: number,
+  limit: number,
+  what: string,
+): Promise<ApiLimitState> {
   const rows = await sql.unsafe<{ used: number; age_seconds: number }[]>(
     `insert into api_throttle (subject, window_started_at, used)
        values ($1, now(), 1)
      on conflict (subject) do update
        set used = case
-             when api_throttle.window_started_at < now() - interval '${API_WINDOW_SECONDS} seconds' then 1
+             when api_throttle.window_started_at < now() - interval '${windowSeconds} seconds' then 1
              else api_throttle.used + 1
            end,
            window_started_at = case
-             when api_throttle.window_started_at < now() - interval '${API_WINDOW_SECONDS} seconds' then now()
+             when api_throttle.window_started_at < now() - interval '${windowSeconds} seconds' then now()
              else api_throttle.window_started_at
            end
      returning used,
                greatest(0, extract(epoch from (now() - window_started_at))::int) as age_seconds`,
-    [`acct:${accountId}`],
+    [subject],
   );
 
   const row = rows[0];
   const used = Number(row?.used ?? 1);
   const age = Number(row?.age_seconds ?? 0);
-  const retryAfterSeconds = Math.max(1, API_WINDOW_SECONDS - age);
-  if (used <= API_WINDOW_REQUESTS) return { used, retryAfterSeconds: 0 };
+  const retryAfterSeconds = Math.max(1, windowSeconds - age);
+  if (used <= limit) return { used, retryAfterSeconds: 0 };
 
   throw new ApiError(
     429,
     'rate_limited',
-    'طلبات كثيرة في وقت قصير. انتظر لحظات ثم أعد المحاولة.',
+    `طلبات كثيرة من هذا ${what} في وقت قصير. انتظر لحظات ثم أعد المحاولة.`,
     { retryAfter: retryAfterSeconds },
   );
 }

@@ -1,7 +1,12 @@
 name: DB Backup
 on:
   schedule:
+    # 01:30 UTC, said out loud rather than left to the default. The hour is unchanged:
+    # the backup has always run here and moving it is not this change's business.
+    # Every schedule in this repository declares its timezone so none depends on an
+    # implicit default; test/workflow-timezones.test.ts holds that.
     - cron: '30 1 * * *'
+      timezone: 'UTC'
   workflow_dispatch:
 permissions: {}
 concurrency: { group: db-backup, cancel-in-progress: false }

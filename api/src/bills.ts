@@ -32,6 +32,12 @@ export interface NewBill {
   custodyFee: number;
   note: string | null;
   feeSettings?: FeeSettings;
+  /**
+   * The client's key for this create, when it sent one. Two calls that carry the
+   * same key are the same request, and the database keeps one row for them
+   * (sql/024). Null for a caller that does not use one, such as the Python side.
+   */
+  idempotencyKey?: string | null;
 }
 
 /** Allocate a global, non-reused number through the database sequence. */
@@ -46,9 +52,10 @@ export async function insertBill(tx: Sql, bill: NewBill): Promise<string> {
     `insert into tbill_purchases
        (id, account_id, created_on, face_value, yield_rate, tenor_days, tax_rate,
         purchase_price, gross_return, tax_amount, issue_date, maturity_date,
-        purchase_fee, redemption_fee, custody_fee, fees_confirmed, note, version, updated_at, applied_fee_settings)
+        purchase_fee, redemption_fee, custody_fee, fees_confirmed, note, version, updated_at,
+        applied_fee_settings, idempotency_key)
      values ($1::int, $2::uuid, $3::date, $4, $5, $6, $7, $8, $9, $10, $11::date, $12::date,
-             $13, $14, $15, false, $16, 1, now(), $17::jsonb)
+             $13, $14, $15, false, $16, 1, now(), $17::jsonb, $18)
      returning id::text as id`,
     [
       id,
@@ -68,6 +75,7 @@ export async function insertBill(tx: Sql, bill: NewBill): Promise<string> {
       bill.custodyFee,
       bill.note,
       bill.feeSettings === undefined ? null : JSON.stringify(bill.feeSettings),
+      bill.idempotencyKey ?? null,
     ],
   );
 

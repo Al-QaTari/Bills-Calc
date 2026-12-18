@@ -5,6 +5,23 @@ import { utf8 } from './http';
 export const SESSION_TTL_DAYS = 7;
 export const SESSION_TTL_SECONDS = SESSION_TTL_DAYS * 24 * 60 * 60;
 
+/**
+ * The device id the app sends, in one canonical form.
+ *
+ * The app generates it once per install and keeps it. Trimmed, capped at 64
+ * characters and limited to a safe alphabet, because it ends up in a header the
+ * customer's device controls and in the database. Anything absent or unusable
+ * becomes null, which the device list reads as "this row predates the header" and
+ * falls back to the user-agent string.
+ */
+export function deviceIdFrom(request: Request): string | null {
+  const raw = (request.headers.get('x-device-id') ?? '').trim();
+  if (raw === '') return null;
+  const cleaned = raw.replace(/[^A-Za-z0-9._:-]/g, '');
+  if (cleaned.length === 0) return null;
+  return cleaned.slice(0, 64);
+}
+
 export interface SessionClaims {
   /** account id */
   sub: string;
@@ -101,7 +118,16 @@ export async function verifySession(
   } catch {
     throw new ApiError(401, 'session_invalid', 'الجلسة غير صالحة.');
   }
-  if (typeof claims.sub !== 'string' || typeof claims.sid !== 'string' || typeof claims.sv !== 'number') {
+  // An empty sid used to pass: the token was accepted and every later query ran with
+  // an empty session id, which matches no row and reports success. A session id has
+  // to be there, and has to look like the uuid the sessions table stores.
+  if (
+    typeof claims.sub !== 'string' ||
+    claims.sub.trim() === '' ||
+    typeof claims.sid !== 'string' ||
+    claims.sid.trim() === '' ||
+    typeof claims.sv !== 'number'
+  ) {
     throw new ApiError(401, 'session_invalid', 'الجلسة غير صالحة.');
   }
   if (typeof claims.exp !== 'number' || claims.exp <= nowSeconds) {
@@ -114,6 +140,8 @@ export async function verifySession(
 export interface SessionRecord {
   id: string;
   userAgent: string | null;
+  /** The device the app says it is (034); null on a row from an app without it. */
+  deviceId?: string | null;
   /** ISO 8601 */
   createdAt: string;
   /** ISO 8601, or null while the session is still good */
@@ -156,7 +184,12 @@ export function summarizeSessions(
     })
     .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 
-  const devices = new Set(valid.map((row) => (row.userAgent ?? '').trim() || 'unknown'));
+  // A device is the id the app generates (034) when the row carries one, and the
+  // browser string when it does not. Two phones of the same model used to count as
+  // one device here for the same reason they were one row in the list.
+  const devices = new Set(
+    valid.map((row) => (row.deviceId ?? '').trim() || (row.userAgent ?? '').trim() || 'unknown'),
+  );
 
   // The previous login is the newest valid sign-in that is not this request's own.
   // Without a current session id, the newest row is assumed to be this one.

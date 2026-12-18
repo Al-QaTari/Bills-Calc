@@ -10,6 +10,8 @@
 import os
 import re
 
+from tests import support
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
@@ -147,6 +149,7 @@ def test_panel_alert_manager_shares_the_database_dedupe(tmp_path):
     import secret_admin_panel as sap
 
     engine = create_engine(f"sqlite:///{tmp_path / 'alerts.db'}")
+    support.ensure_sent_alerts(engine)
     alert = {
         "tenor": 91,
         "latest_date": "01/12/2026",

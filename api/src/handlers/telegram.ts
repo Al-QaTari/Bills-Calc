@@ -5,6 +5,7 @@ import type { RequestContext } from '../request-context';
 import { postgresAccounts } from '../accounts';
 import { withAccount } from '../db';
 import { sendAccountAlert, sendTelegramMessage } from '../telegram';
+import { hashLinkCode, requireCodeSecret } from '../codes';
 import { requireAdmin, requireSession } from './auth';
 
 /**
@@ -86,17 +87,19 @@ export async function postTelegramLink(request: Request, env: Env, ctx: RequestC
     );
   }
 
-  // Eight characters from the crypto source: short enough to type if the link
-  // does not open, long enough that guessing one is not a plan.
+  // Ten characters from the crypto source: short enough to type if the link does
+  // not open, and about 48 bits, so guessing one is not a plan. What is stored is
+  // the hash, never the code itself (sql/025).
   const bytes = crypto.getRandomValues(new Uint8Array(6));
   const code = Array.from(bytes, (b) => b.toString(36).padStart(2, '0')).join('').slice(0, 10);
+  const hash = await hashLinkCode(code, requireCodeSecret(env));
 
   await withAccount(ctx.db(), session.account.id, async (tx) => {
     // One live code per account: a second request retires the first.
     await tx`update telegram_link_codes set used_at = now()
               where account_id = ${session.account.id}::uuid and used_at is null`;
-    await tx`insert into telegram_link_codes (code, account_id)
-             values (${code}, ${session.account.id}::uuid)`;
+    await tx`insert into telegram_link_codes (code_hash, account_id)
+             values (${hash}, ${session.account.id}::uuid)`;
   });
 
   return json({
@@ -115,14 +118,37 @@ export async function postTelegramLink(request: Request, env: Env, ctx: RequestC
  * learns nothing. `/start <code>` links the chat to the account that asked for
  * that code, once, inside the fifteen minutes the code lives.
  */
+/**
+ * A secret compared without telling the caller how much of it was right.
+ *
+ * `!==` stops at the first different byte, which leaks the length of the shared
+ * prefix to anyone who can time the answer. Every byte is compared here.
+ */
+function sameSecret(given: string, expected: string): boolean {
+  if (given.length !== expected.length) return false;
+  let diff = 0;
+  for (let index = 0; index < given.length; index += 1) {
+    diff |= given.charCodeAt(index) ^ expected.charCodeAt(index);
+  }
+  return diff === 0;
+}
+
 export async function postTelegramWebhook(
   request: Request,
   env: Env,
   secret: string,
   ctx: RequestContext,
 ): Promise<Response> {
+  // Telegram's own mechanism first: with `secret_token` set on the webhook, every
+  // update carries it in this header, so the secret stops travelling in the URL
+  // and in every log that records one. The path secret stays as the fallback for
+  // the webhook that is registered today, so this deploy breaks nothing.
   const expected = (env.TELEGRAM_WEBHOOK_SECRET ?? '').trim();
-  if (expected === '' || secret !== expected) {
+  const fromHeader = (request.headers.get('x-telegram-bot-api-secret-token') ?? '').trim();
+  // Either one is enough: the header once he re-registers, the path for the
+  // webhook that is registered today. Both are compared the same way.
+  const matched = sameSecret(fromHeader, expected) || sameSecret(secret, expected);
+  if (expected === '' || !matched) {
     throw new ApiError(404, 'not_found', 'غير موجود.');
   }
 
@@ -137,9 +163,12 @@ export async function postTelegramWebhook(
   if (!match) return json({ ok: true });
   const code = match[1] ?? '';
 
+  // The code is only ever stored as a hash, so what the person typed is hashed
+  // here with the same secret and the same shape (sql/025).
+  const hash = await hashLinkCode(code, requireCodeSecret(env));
   const found = await ctx.db().unsafe<{ id: string | null }[]>(
     `select app_account_id_by_telegram_code($1)::text as id`,
-    [code],
+    [hash],
   );
   const accountId = found[0]?.id ?? null;
   if (accountId === null) return json({ ok: true });
@@ -147,7 +176,7 @@ export async function postTelegramWebhook(
   await withAccount(ctx.db(), accountId, async (tx) => {
     await tx`update accounts set telegram_chat_id = ${String(chatId)}
               where id = ${accountId}::uuid`;
-    await tx`update telegram_link_codes set used_at = now() where code = ${code}`;
+    await tx`update telegram_link_codes set used_at = now() where code_hash = ${hash}`;
   });
 
   return json({ ok: true });

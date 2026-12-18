@@ -24,6 +24,78 @@ describe('next auction date', () => {
     expect(cairoToday(new Date('2026-12-11T22:30:00Z'))).toBe('2026-12-12');
     expect(cairoToday(new Date('2026-12-11T09:00:00Z'))).toBe('2026-12-11');
   });
+
+  it('moves past a session that is already recorded, whatever the hour', () => {
+    // The reported defect. Thursday 17 Dec, the 17th already fetched and stored:
+    // the card read 17/12 all afternoon because the rule only ever asked what day
+    // it was. Recording is the trigger, so it reads Sunday 20 the moment the row
+    // exists - no waiting for midnight.
+    expect(nextAuctionDate('2026-12-17', '2026-12-17')).toBe('2026-12-20');
+    // The same on the other auction weekday: Sunday 13 recorded on Sunday 13.
+    expect(nextAuctionDate('2026-12-13', '2026-12-13')).toBe('2026-12-17');
+  });
+
+  it('stays on today when today is an auction day and nothing is recorded for it', () => {
+    expect(nextAuctionDate('2026-12-17', null)).toBe('2026-12-17');
+    // An older recorded session does not push today's card forward either.
+    expect(nextAuctionDate('2026-12-17', '2026-12-13')).toBe('2026-12-17');
+    expect(nextAuctionDate('2026-12-13')).toBe('2026-12-13');
+  });
+
+  it('moves to Sunday from a Friday or a Saturday', () => {
+    expect(nextAuctionDate('2026-12-18')).toBe('2026-12-20');
+    expect(nextAuctionDate('2026-12-19')).toBe('2026-12-20');
+  });
+
+  it('advances on the day after a recorded session', () => {
+    // Recorded Thursday 17, today Friday 18: still the following session.
+    expect(nextAuctionDate('2026-12-18', '2026-12-17')).toBe('2026-12-20');
+    // Recorded Sunday 13, today Monday 14: Thursday 17.
+    expect(nextAuctionDate('2026-12-14', '2026-12-13')).toBe('2026-12-17');
+  });
+
+  it('crosses a month and a year boundary', () => {
+    // Thursday 24 Dec recorded -> Sunday 27 Dec.
+    expect(nextAuctionDate('2026-12-24', '2026-12-24')).toBe('2026-12-27');
+    // Thursday 31 Dec recorded -> Sunday 3 Jan 2027.
+    expect(nextAuctionDate('2026-12-31', '2026-12-31')).toBe('2027-01-03');
+    // Friday 1 Jan 2027, nothing recorded -> Sunday 3 Jan.
+    expect(nextAuctionDate('2027-01-01')).toBe('2027-01-03');
+  });
+
+  it('uses the Cairo calendar, not UTC, at the day boundary', () => {
+    // 21:30 UTC on Thursday 17 Dec is 23:30 in Cairo: still the 17th, and with the
+    // 17th recorded the card reads Sunday 20 that same evening.
+    const lateEvening = new Date('2026-12-17T21:30:00Z');
+    expect(cairoToday(lateEvening)).toBe('2026-12-17');
+    expect(nextAuctionDate(cairoToday(lateEvening), '2026-12-17')).toBe('2026-12-20');
+    // 22:30 UTC on the 17th is already 00:30 on Friday 18 in Cairo: Sunday 20, and
+    // nothing recorded for the 18th keeps it there rather than sliding to Thursday.
+    const afterMidnight = new Date('2026-12-17T22:30:00Z');
+    expect(cairoToday(afterMidnight)).toBe('2026-12-18');
+    expect(nextAuctionDate(cairoToday(afterMidnight))).toBe('2026-12-20');
+  });
+});
+
+describe('the next-auction card and what is recorded', () => {
+  it('advances as soon as the session is in the table', () => {
+    // The two rows he was looking at, on the day he was looking at them.
+    const view = buildMarket(
+      [
+        { tenor: 182, sessionDate: '17/12/2026', yield: 25.909 },
+        { tenor: 364, sessionDate: '17/12/2026', yield: 26.543 },
+      ],
+      '2026-12-17',
+    );
+    expect(view.market.nextAuction).toEqual({ date: '2026-12-20', lastRecordedDate: '2026-12-17' });
+  });
+
+  it('does not read an empty table as a recorded session', () => {
+    // `lastRecordedDate` keeps its old fallback for the payload, but an empty table
+    // must not push the card to the following session: nothing was fetched.
+    const view = buildMarket([], '2026-12-17');
+    expect(view.market.nextAuction).toEqual({ date: '2026-12-17', lastRecordedDate: '2026-12-17' });
+  });
 });
 
 // The database stores session_date as DD/MM/YYYY, so that is what these use.

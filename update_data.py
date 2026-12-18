@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional
 import requests
 from sqlalchemy import text
 
+import db_access
 from constants import alerts_enabled
 from scrape_guards import PartialScrapeError
 from timeutil import cairo_now
@@ -147,18 +148,25 @@ class AlertManager:
         self.cache: Dict[str, Any] = self._load_cache()
 
     def _init_db_table(self):
+        """فحص جدول التنبيهات. الإنشاء ملك الترحيلات، والتطبيق مابينشئش جداول.
+
+        الجدول ناقص يعني كل تنبيه ممكن يتبعت مرتين، وده عيب حقيقي في الفلوس
+        والثقة، فبنقف برسالة واضحة بدل ما نكمل بالملف المحلي في صمت.
+        """
         if self.engine is None:
             return
         try:
-            with self.engine.begin() as conn:
-                conn.execute(
-                    text(
-                        "CREATE TABLE IF NOT EXISTS sent_alerts "
-                        "(alert_hash VARCHAR(64) PRIMARY KEY, sent_at VARCHAR(40))"
-                    )
-                )
-        except Exception as e:
-            logger.warning(f"تعذر تجهيز جدول التنبيهات في القاعدة ({e})")
+            db_access.require_schema(
+                self.engine,
+                "sent_alerts",
+                ("alert_hash", "sent_at"),
+                migration="scripts/sql/python_side_tables.sql",
+            )
+        except db_access.SchemaMissing as e:
+            raise RuntimeError(f"{e} تنبيهات تيليجرام محتاجة الجدول ده.") from e
+        except Exception as e:  # noqa: BLE001
+            # قاعدة مش متاحة مش نفس الجدول الناقص: بنكمّل بالملف المحلي زي الأول.
+            logger.warning(f"تعذر قراءة جدول التنبيهات من القاعدة ({type(e).__name__})")
             self.engine = None
 
     def _db_has(self, alert_hash: str) -> bool:
@@ -551,19 +559,25 @@ class FailureTracker:
         self._init_db_table()
 
     def _init_db_table(self):
+        """فحص جدول حالة التحديث. الإنشاء ملك الترحيلات، مش وقت التشغيل.
+
+        الجدول ده عنده بديل موثّق (JSON ثم الذاكرة)، فلو ناقص بنكمّل بالبديل مع
+        تحذير بيقول ينفّذ أنهي ملف، بدل ما نوقف السحب كله.
+        """
         if self.engine is None:
             return
         try:
-            with self.engine.begin() as conn:
-                conn.execute(
-                    text(
-                        "CREATE TABLE IF NOT EXISTS update_state "
-                        "(state_key VARCHAR(64) PRIMARY KEY, "
-                        "state_value VARCHAR(255), updated_at VARCHAR(40))"
-                    )
-                )
-        except Exception as e:
-            logger.warning(f"تعذر تجهيز جدول حالة التحديث في القاعدة ({e})")
+            db_access.require_schema(
+                self.engine,
+                "update_state",
+                ("state_key", "state_value"),
+                migration="scripts/sql/python_side_tables.sql",
+            )
+        except db_access.SchemaMissing as e:
+            logger.warning(f"{e} عداد الفشل هيتحفظ في الملف المحلي بس.")
+            self.engine = None
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"تعذر قراءة جدول حالة التحديث ({type(e).__name__})")
             self.engine = None
 
     def _db_get(self) -> Optional[int]:

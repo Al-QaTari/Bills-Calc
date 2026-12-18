@@ -30,10 +30,13 @@ const PGlite = module_?.PGlite ?? null;
 const live = PGlite ? describe : describe.skip;
 if (!PGlite) console.log('pglite not installed: skipping the public feed checks');
 
-/** The same shape postgres.js exposes, over PGlite. */
-function shim(db: PGliteLike): { unsafe: (text: string) => Promise<unknown[]> } {
+/**
+ * The same shape postgres.js exposes, over PGlite - parameters included, because
+ * the route now counts its caller in the throttle table before it reads a row.
+ */
+function shim(db: PGliteLike): { unsafe: (text: string, values?: unknown[]) => Promise<unknown[]> } {
   return {
-    unsafe: async (text: string) => (await db.query(text)).rows,
+    unsafe: async (text: string, values: unknown[] = []) => (await db.query(text, values)).rows,
   };
 }
 

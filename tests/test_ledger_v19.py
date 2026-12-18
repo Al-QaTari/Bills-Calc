@@ -5,9 +5,9 @@ import sys
 from datetime import date, timedelta
 
 import pytest
-from sqlalchemy import create_engine
 
 import ledger
+from tests import support
 from tests.test_ledger import _row
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
@@ -117,7 +117,7 @@ def test_due_alerts_day_before_and_due_day_once_per_bill():
 def test_alert_script_dry_run_does_not_send(capsys):
     import ledger_maturity_alert as m
 
-    store = ledger.LedgerStore(engine=create_engine("sqlite://"))
+    store = ledger.LedgerStore(engine=support.ledger_engine())
     row = _bill(date(2026, 9, 2), 91)
     store.add(row)
     rows = store.list_all()
@@ -154,7 +154,7 @@ def test_send_without_telegram_secrets_returns_false(monkeypatch):
 
 def test_features_together_on_one_store():
     """حفظ، كروت، خط زمني، تنبيه، CSV، تقرير نصف سنوي، حذف: على نفس الدفتر من غير تعارض."""
-    store = ledger.LedgerStore(engine=create_engine("sqlite://"))
+    store = ledger.LedgerStore(engine=support.ledger_engine())
     for issue, days in [(date(2026, 9, 2), 91), (date(2026, 10, 27), 364)]:
         store.add(_bill(issue, days))
     rows = store.list_all()
@@ -188,7 +188,7 @@ def test_four_runs_a_day_no_duplicates_full_lifecycle():
     """4 تشغيلات في اليوم على مدى أيام: تنبيه بيوم + تنبيه يوم الاستحقاق، ولا تكرار."""
     import ledger_maturity_alert as m
 
-    store = ledger.LedgerStore(engine=create_engine("sqlite://"))
+    store = ledger.LedgerStore(engine=support.ledger_engine())
     store.add(_bill(date(2026, 9, 2), 91))  # 12-02
     sent = []
     day = date(2026, 11, 27)
@@ -206,7 +206,7 @@ def test_four_runs_a_day_no_duplicates_full_lifecycle():
 
 
 def test_missed_day_sends_late_alert_once_and_skips_stage_one():
-    store = ledger.LedgerStore(engine=create_engine("sqlite://"))
+    store = ledger.LedgerStore(engine=support.ledger_engine())
     store.add(_bill(date(2026, 9, 2), 91))
     rows = store.list_all()
     a = ledger.due_alerts(rows, date(2026, 12, 4))  # GitHub وقع 3 أيام

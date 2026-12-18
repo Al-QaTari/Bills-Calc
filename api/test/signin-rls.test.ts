@@ -6,6 +6,7 @@ import isolationSql from '../sql/004_isolation_policies.sql?raw';
 import lookupSql from '../sql/016_auth_lookup.sql?raw';
 import apiThrottleSql from '../sql/019_api_throttle.sql?raw';
 import prefsSql from '../sql/022_notification_prefs.sql?raw';
+import deviceIdentitySql from '../sql/034_device_identity.sql?raw';
 import { postgresAccounts } from '../src/accounts';
 import type { Sql } from '../src/db';
 
@@ -88,6 +89,7 @@ async function seeded(): Promise<PGliteLike> {
   await db.exec(prefsSql);
   await db.exec(consentSql);
   await db.exec(deviceSql);
+  await db.exec(deviceIdentitySql);
   await db.exec(`
     create role bills_api;
     grant usage on schema public to bills_api;

@@ -22,6 +22,31 @@ export const CODE_TTL_MIN_HOURS = 1;
 export const CODE_TTL_MAX_HOURS = 365 * 24;
 export const CODE_MAX_ATTEMPTS = 5;
 
+/**
+ * How long a code grants, in days. His choice, made when he issues it: a month, a
+ * quarter or a year. Nothing else is accepted, and nothing is assumed - a code
+ * that carries no grant cannot be claimed, because guessing a length here would
+ * hand out time he did not grant.
+ */
+export const GRANT_DAYS_CHOICES = [30, 90, 365] as const;
+export type GrantDays = (typeof GRANT_DAYS_CHOICES)[number];
+
+/** The grant on the code he is issuing, refused in Arabic before the database. */
+export function assertGrantDays(value: unknown): GrantDays {
+  if (value === undefined || value === null) {
+    throw new ApiError(
+      400,
+      'grant_days_required',
+      'اختر مدة التجديد: 30 أو 90 أو 365 يومًا. الكود من غير مدة مش بيتصدر.',
+    );
+  }
+  const days = typeof value === 'number' ? value : typeof value === 'string' && /^\d+$/.test(value.trim()) ? Number(value.trim()) : NaN;
+  if (!(GRANT_DAYS_CHOICES as readonly number[]).includes(days)) {
+    throw new ApiError(400, 'grant_days_invalid', 'مدة التجديد لازم تكون 30 أو 90 أو 365 يومًا.');
+  }
+  return days as GrantDays;
+}
+
 export function generateCode(): string {
   // أ١٠: rejection sampling. `x % 900000` is biased towards the low end because
   // 2^32 is not a multiple of 900000, so a code could be predicted slightly
@@ -65,6 +90,8 @@ export interface CodeRow {
   usedAt: string | null;
   revokedAt: string | null;
   attempts: number;
+  /** How long claiming this code grants. Null on a row issued before 030. */
+  grantDays: number | null;
 }
 
 export function codeState(row: CodeRow, now: Date): 'active' | 'used' | 'revoked' | 'expired' | 'burned' {
@@ -120,6 +147,44 @@ export async function claimCode(
 }
 
 /**
+ * The stored form of a Telegram link code.
+ *
+ * HMAC-SHA256 under the same secret the access codes use, but keyed on the code
+ * alone: the webhook has to hash what the person typed *before* it knows whose
+ * code it is, so there is no account to salt with. That is why this is not
+ * `hashCode` above, which mixes the account id in.
+ */
+export async function hashLinkCode(code: string, secret: string): Promise<string> {
+  const key = await crypto.subtle.importKey(
+    'raw',
+    utf8(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign'],
+  );
+  const signature = await crypto.subtle.sign('HMAC', key, utf8(code.trim()));
+  return [...new Uint8Array(signature)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * Count a wrong guess and return what the counter holds now.
+ *
+ * The increment cannot live in the transaction the refusal rolls back, so it runs
+ * on its own connection - but it still has to run inside the account's own scope:
+ * `access_codes` is under row-level security (004), and the same statement on the
+ * bare connection updated zero rows and said nothing, so five wrong guesses never
+ * burned anything. The caller reads the number this returns and refuses to answer
+ * normally when it is zero, so a counter that did not land can never pass quietly.
+ */
+export async function bumpCodeAttempts(tx: Sql, codeId: string): Promise<number> {
+  const rows = await tx.unsafe<{ attempts: number }[]>(
+    `update access_codes set attempts = attempts + 1 where id = $1::uuid returning attempts`,
+    [codeId],
+  );
+  return Number(rows[0]?.attempts ?? 0);
+}
+
+/**
  * The lifetime, in hours, that the admin asked for.
  *
  * Hours is the unit everywhere: the screen offers 1 day, 1 week, 1 month,
@@ -162,6 +227,7 @@ export async function insertCode(
   accountId: string,
   codeHash: string,
   ttlHours: number,
+  grantDays: number,
 ): Promise<{ id: string; issuedAt: string; expiresAt: string }> {
   await tx.unsafe(
     `update access_codes set revoked_at = now()
@@ -169,12 +235,12 @@ export async function insertCode(
     [accountId],
   );
   const rows = await tx.unsafe<{ id: string; issued_at: string; expires_at: string }[]>(
-    `insert into access_codes (account_id, code_hash, expires_at)
-     values ($1::uuid, $2, now() + ($3 || ' hours')::interval)
+    `insert into access_codes (account_id, code_hash, expires_at, grant_days)
+     values ($1::uuid, $2, now() + ($3 || ' hours')::interval, $4::int)
      returning id::text as id,
                ${ISO_TIMESTAMP_SQL('issued_at')} as issued_at,
                ${ISO_TIMESTAMP_SQL('expires_at')} as expires_at`,
-    [accountId, codeHash, String(ttlHours)],
+    [accountId, codeHash, String(ttlHours), grantDays],
   );
   const row = rows[0];
   if (!row) throw new ApiError(500, 'code_issue_failed', 'تعذّر إصدار الكود.');
