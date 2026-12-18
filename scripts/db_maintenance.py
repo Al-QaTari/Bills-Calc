@@ -15,8 +15,14 @@ import csv
 import os
 import sys
 from datetime import datetime, timedelta
+from pathlib import Path
 
 from sqlalchemy import create_engine, text
+
+# الملف بيتشغّل من جذر الريبو (python scripts/db_maintenance.py)، فجذر الريبو مش
+# على sys.path: بنضيفه عشان نستخدم نفس تحويل الرابط اللي التطبيق بيستخدم.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from db_access import psycopg2_url  # noqa: E402
 
 LEDGER = "tbill_purchases"
 
@@ -27,11 +33,7 @@ def make_engine(uri: str = ""):
         sys.exit("FAIL POSTGRES_URI is not set")
     if "-pooler" in uri.split("@")[-1].split("/")[0]:
         sys.exit("FAIL use the DIRECT url (no -pooler)")
-    for prefix in ("postgres://", "postgresql://"):
-        if uri.startswith(prefix):
-            uri = "postgresql+psycopg2://" + uri[len(prefix) :]
-            break
-    return create_engine(uri, connect_args={"connect_timeout": 10})
+    return create_engine(psycopg2_url(uri), connect_args={"connect_timeout": 10})
 
 
 def ledger_fingerprint(conn):

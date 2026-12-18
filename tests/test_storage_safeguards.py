@@ -12,6 +12,7 @@ import pytest
 from sqlalchemy import create_engine, text
 
 import constants as C
+import db_access
 from tests import support
 from tests.pg_local import local_pg_uri
 
@@ -487,7 +488,7 @@ def test_two_writers_of_the_same_new_session_both_succeed(tmp_path, monkeypatch)
     pgserver = pytest.importorskip("pgserver")
     srv = pgserver.get_server(tmp_path / "pg", cleanup_mode="stop")
     monkeypatch.setenv("POSTGRES_URI", srv.get_uri())
-    support.ensure_cbe_table(create_engine(srv.get_uri()))
+    support.ensure_cbe_table(create_engine(db_access.psycopg2_url(srv.get_uri())))
     import postgres_manager as pm
 
     pm.dispose_shared_engines()
@@ -625,7 +626,7 @@ def test_backup_state_file_describes_the_dump_even_if_the_ledger_changes(tmp_pat
         .render_as_string(hide_password=False)
         .replace("postgresql+psycopg2://", "postgresql://")
     )
-    e = create_engine(scratch_uri)
+    e = create_engine(db_access.psycopg2_url(scratch_uri))
     try:
         with e.begin() as c:
             c.execute(
@@ -787,7 +788,7 @@ def test_backup_restores_and_compares_every_table_including_accounts(tmp_path):
     )
     (version / "pg_dump").chmod(0o755)
     srv = pgserver.get_server(tmp_path / "pg", cleanup_mode="delete")
-    engine = create_engine(srv.get_uri("postgres"))
+    engine = create_engine(db_access.psycopg2_url(srv.get_uri("postgres")))
     try:
         with engine.begin() as c:
             c.execute(

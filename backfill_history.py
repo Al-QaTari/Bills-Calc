@@ -37,6 +37,7 @@ from datetime import date, datetime, timedelta
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import constants as C
+import db_access
 from gaps import (
     DATE_FORMAT,
     ISSUE_DATE_COLUMN,
@@ -586,7 +587,7 @@ def make_engine(target: str):
     uri = os.environ.get("POSTGRES_URI")
     if not uri:
         raise RuntimeError("POSTGRES_URI غير موجود: مفيش بديل محلي صامت.")
-    uri = uri.replace("postgres://", "postgresql+psycopg2://", 1)
+    uri = db_access.psycopg2_url(uri)
     engine = create_engine(
         uri, pool_pre_ping=True, connect_args={"connect_timeout": 10}
     )

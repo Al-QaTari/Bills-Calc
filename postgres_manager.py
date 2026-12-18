@@ -87,9 +87,7 @@ class PostgresDBManager(HistoricalDataStore):
         if not self.conn_uri:
             raise ValueError("متغير البيئة POSTGRES_URI غير موجود.")
 
-        sqlalchemy_uri = self.conn_uri.replace(
-            "postgres://", "postgresql+psycopg2://", 1
-        )
+        sqlalchemy_uri = db_access.psycopg2_url(self.conn_uri)
         self.engine = _get_shared_engine(sqlalchemy_uri)
         self._init_db()
 

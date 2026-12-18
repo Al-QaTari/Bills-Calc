@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 from sqlalchemy import create_engine, text
 
+import db_access
 import site_auth
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -45,7 +46,7 @@ def _local_postgres_uri():
     uri = os.environ.get("POSTGRES_URI")
     if not uri:
         return None
-    uri = uri.replace("postgres://", "postgresql://", 1)
+    uri = db_access.psycopg2_url(uri)
     try:
         from sqlalchemy.engine import make_url
 
