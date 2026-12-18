@@ -25,6 +25,7 @@ mkdir -p "$SOCK"; chmod 700 "$W" "$SOCK"
 "$PG_SERVER_BIN/initdb" -D "$DATA" -U backup_verify --auth=trust --encoding=UTF8 --locale=C >"$W/initdb.log" 2>&1 || { echo "FAIL could not initialize the private PostgreSQL verifier"; exit 1; }
 "$PG_SERVER_BIN/pg_ctl" -D "$DATA" -l "$W/postgres.log" -w -o "-k $SOCK -c listen_addresses='' -c fsync=off -c full_page_writes=off" start >/dev/null 2>&1 || { echo "FAIL private PostgreSQL verifier did not start"; exit 1; }
 psql -X -q -v ON_ERROR_STOP=1 -h "$SOCK" -U backup_verify -d postgres -c 'CREATE ROLE bills_api NOLOGIN' >/dev/null
+psql -X -q -v ON_ERROR_STOP=1 -h "$SOCK" -U backup_verify -d postgres -c 'CREATE ROLE bills_py NOLOGIN' >/dev/null
 psql -X -q -v ON_ERROR_STOP=1 -h "$SOCK" -U backup_verify -d postgres -c "CREATE DATABASE $VERIFY_DB" >/dev/null
 local_psql() { psql -X -q -v ON_ERROR_STOP=1 -h "$SOCK" -U backup_verify -d "$VERIFY_DB" "$@"; }
 git clone -q --depth 1 "$BACKUP_REPO_URL" "$W/r" 2>/dev/null || { echo "FAIL cannot clone the backup repo (token or URL)"; exit 1; }
@@ -81,6 +82,7 @@ verify_archive() {
  toc=$(pg_restore -l "$W/check.dump" 2>/dev/null) || return 1; grep -q tbill_purchases <<<"$toc" || return 1
  psql -X -q -v ON_ERROR_STOP=1 -h "$SOCK" -U backup_verify -d postgres -c "DROP DATABASE $VERIFY_DB" >/dev/null
  psql -X -q -v ON_ERROR_STOP=1 -h "$SOCK" -U backup_verify -d postgres -c 'CREATE ROLE bills_api NOLOGIN' >/dev/null 2>&1 || true
+ psql -X -q -v ON_ERROR_STOP=1 -h "$SOCK" -U backup_verify -d postgres -c 'CREATE ROLE bills_py NOLOGIN' >/dev/null 2>&1 || true
  psql -X -q -v ON_ERROR_STOP=1 -h "$SOCK" -U backup_verify -d postgres -c "CREATE DATABASE $VERIFY_DB" >/dev/null
  pg_restore --no-owner --no-acl --exit-on-error -h "$SOCK" -U backup_verify -d "$VERIFY_DB" "$W/check.dump" >"$W/restore.log" 2>&1 || { echo "INFO retained archive restore failed; replacing it"; return 1; }
  table_manifest restored "$W/restored.tsv" || return 1
@@ -100,8 +102,9 @@ rm -f "$W/check.dump"; gpg --batch -q -d --pinentry-mode loopback --passphrase-f
 TOC=$(pg_restore -l "$W/check.dump") || { echo "FAIL backup unreadable"; exit 1; }; grep -q tbill_purchases <<<"$TOC" || { echo "FAIL backup has no tbill_purchases table"; exit 1; }
 psql -X -q -v ON_ERROR_STOP=1 -h "$SOCK" -U backup_verify -d postgres -c "DROP DATABASE $VERIFY_DB" >/dev/null
 psql -X -q -v ON_ERROR_STOP=1 -h "$SOCK" -U backup_verify -d postgres -c 'CREATE ROLE bills_api NOLOGIN' >/dev/null 2>&1 || true
+psql -X -q -v ON_ERROR_STOP=1 -h "$SOCK" -U backup_verify -d postgres -c 'CREATE ROLE bills_py NOLOGIN' >/dev/null 2>&1 || true
 psql -X -q -v ON_ERROR_STOP=1 -h "$SOCK" -U backup_verify -d postgres -c "CREATE DATABASE $VERIFY_DB" >/dev/null
-pg_restore --no-owner --no-acl --exit-on-error -h "$SOCK" -U backup_verify -d "$VERIFY_DB" "$W/check.dump" >"$W/restore.log" 2>&1 || { echo "FAIL fresh backup could not be restored"; exit 1; }
+pg_restore --no-owner --no-acl --exit-on-error -h "$SOCK" -U backup_verify -d "$VERIFY_DB" "$W/check.dump" >"$W/restore.log" 2>&1 || { echo "FAIL fresh backup could not be restored"; sed -n '1,10p' "$W/restore.log" | sed 's/^/  /'; exit 1; }
 table_manifest restored "$W/restored.tsv"
 if ! cmp -s "$W/source.tsv" "$W/restored.tsv"; then echo "FAIL restored backup does not match source row-for-row; nothing pushed"; diff -u "$W/source.tsv" "$W/restored.tsv" | head -40 || true; exit 1; fi
 [ "$(stat -c %s "$F")" -lt 99614720 ] || { echo "FAIL backup is over 95 MB, GitHub blocks files over 100 MB. Shrink the DB first (scripts/db_maintenance.py)"; exit 1; }
