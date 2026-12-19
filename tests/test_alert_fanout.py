@@ -11,7 +11,6 @@
 كل الإرسال هنا وهمي: توكن ومحادثات وهمية، ومفيش شبكة ولا قاعدة حقيقية.
 """
 
-import hashlib
 from datetime import date
 
 import pytest
