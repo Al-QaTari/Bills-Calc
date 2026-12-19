@@ -265,9 +265,22 @@ export async function postLogout(request: Request, env: Env, ctx: RequestContext
   const session = await requireSession(request, env, ctx, { allowWhenGateClosed: true });
   // A Request that reached a Worker with a body carries no Content-Length, so
   // the body is read through the shared reader; an empty body is no options.
-  const body = await readJsonOptional<{ allDevices?: boolean }>(request);
+  const body = await readJsonOptional<{ allDevices?: boolean; keepCurrent?: boolean }>(request);
   if (body.allDevices === true) {
     const sessionVersion = await session.store.bumpSessionVersion(session.account.id);
+    // «الخروج من كل الأجهزة» ends everything, this device included: the bump has
+    // already revoked every live row, so this path stops here and clears the
+    // cookie. It used to revive this device's row and hand back a token the
+    // sign-out screen then threw away, which left a live session nobody held - the
+    // second row that showed up on one phone. `keepCurrent` defaults to true so the
+    // older callers keep the behaviour they were written against.
+    if (body.keepCurrent === false) {
+      return withClearedSessionCookie(
+        json({ ok: true, sessionVersion }),
+        request,
+        cookieMode(env),
+      );
+    }
     // Bumping the version voids every token, including the one on this device.
     // He asked to keep the session he is on, so this call hands back a fresh token
     // at the new version - but on the session row this device already had, not on

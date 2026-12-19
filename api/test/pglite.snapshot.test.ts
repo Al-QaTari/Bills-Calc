@@ -172,9 +172,9 @@ async function seeded() {
   const db = await migrated();
   await db.query(`update app_settings set value = '1' where key = 'multi_account_enabled'`);
   await db.query(
-    `insert into accounts (id, google_sub, email, name, state, is_admin, paid_until)
-     values ($1::uuid, 'sub-admin', 'a@example.com', 'محمد', 'active', true, $3::date),
-            ($2::uuid, 'sub-client', 'c@example.com', 'عميل', 'pendingApproval', false, $4::date)`,
+    `insert into accounts (id, google_sub, email, name, state, is_admin, paid_until, last_login_at)
+     values ($1::uuid, 'sub-admin', 'a@example.com', 'محمد', 'active', true, $3::date, '2026-12-11T09:00:00Z'),
+            ($2::uuid, 'sub-client', 'c@example.com', 'عميل', 'pendingApproval', false, $4::date, null)`,
     // Cairo days, not the database's current_date: at 00:30 Cairo the UTC date
     // is still yesterday, and the count-down then reads one day short.
     [ADMIN, CLIENT, cairoDayPlus(21), cairoDayPlus(4)],
@@ -241,7 +241,7 @@ function account(overrides: Partial<Account> = {}): Account {
   return {
     id: ADMIN, googleSub: 'sub-admin', email: 'a@example.com', name: 'محمد', state: 'active',
     paidUntil: cairoDayPlus(21), isAdmin: true, sessionVersion: 1, telegramChatId: null,
-    notifyMarket: true, notifyMaturity: true, ...overrides,
+    notifyMarket: true, notifyMaturity: true, lastLoginAt: '2026-12-11T09:00:00Z', ...overrides,
   };
 }
 
@@ -299,9 +299,34 @@ live('the snapshot, against a real Postgres', () => {
     expect(body.notifications.devicesCount).toBe(1);
     expect(body.notifications.sessionsCount).toBe(8);
     expect(body.notifications.sessionLifetimeDays).toBe(7);
-    // The previous sign-in, two hours ago, not the one that just arrived.
-    expect(body.notifications.lastLoginAt).toBeTruthy();
+    // The account's own last sign-in, not another session's: eight rows exist
+    // here, and the old rule would have answered with the second-newest of them.
+    expect(body.notifications.lastLoginAt).toBe('2026-12-11T09:00:00Z');
     expect(body.notifications.lastLogin).toMatch(/\d/);
+    await db.close();
+  });
+
+  it('takes «آخر دخول» from the account row, and it moves when the account is stamped', async () => {
+    const db = await seeded();
+    const sql = shim(db);
+    const current = await db.query<{ id: string }>(
+      `select id::text as id from sessions where account_id = $1::uuid order by created_at desc limit 1`,
+      [ADMIN],
+    );
+    const read = async () => {
+      // Read the row again each time, the way requireSession does: the stamp
+      // lives on the account, not on the snapshot's input.
+      const row = (await postgresAccounts(sql).getById(ADMIN))!;
+      const body = (await assemble(sql, row, { currentSessionId: current.rows[0]!.id })) as {
+        notifications: Record<string, unknown>;
+      };
+      return body.notifications.lastLoginAt;
+    };
+    expect(await read()).toBe('2026-12-11T09:00:00Z');
+    // A new sign-in stamps the account row. The session rows are untouched here,
+    // which is the point: the value follows the account, not the session list.
+    await db.query(`update accounts set last_login_at = '2026-12-19T14:05:00Z' where id = $1::uuid`, [ADMIN]);
+    expect(await read()).toBe('2026-12-19T14:05:00Z');
     await db.close();
   });
 

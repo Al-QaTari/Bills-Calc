@@ -54,7 +54,7 @@ Errors:
 | GET | `/v1/feed` | anyone | the public market feed: cacheable (`public, max-age=300`) and limited to 60 requests a minute per address, answered `429 rate_limited` beyond that |
 | POST | `/v1/auth/google` | anyone | exchange Google ID token for a session |
 | POST | `/v1/auth/code` | pending account | claim the one-day code, activate |
-| POST | `/v1/auth/logout` | any session | `{"allDevices": true}` bumps sessionVersion |
+| POST | `/v1/auth/logout` | any session | `{"allDevices": true}` bumps sessionVersion and keeps this device signed in; `{"allDevices": true, "keepCurrent": false}` ends every session, this one included, and returns no token |
 | GET | `/v1/me` | any session | account + permissions, no snapshot |
 | GET | `/v1/account/devices` | any session | one row per device: `deviceId`, `sessions` (a count), `current`, `userAgent`, `lastSeenAt`; live sessions of the last 7 days only |
 | DELETE | `/v1/account/devices/{deviceId}` | any session | ends every session of that device; the path is the device key the list showed, never a session id; `404 device_not_found` for a device that is not the caller's |
@@ -439,7 +439,7 @@ from `state`, not from the HTTP status: sign-in itself only fails for a blocked 
 
 `GET /me` → `{"account": {...same...}, "permissions": {"canWriteLedger": true}}`
 
-`POST /auth/logout` → `{"ok": true}`; body `{"allDevices": true}` also returns `{"sessionVersion": N}` and kills every other session.
+`POST /auth/logout` → `{"ok": true}`; body `{"allDevices": true}` also returns `{"sessionVersion": N}` and kills every other session, reviving this device's own row and handing back a fresh token. Body `{"allDevices": true, "keepCurrent": false}` is «sign out everywhere»: every row is revoked, this device's included, nothing is revived, no token comes back and the session cookie is cleared.
 
 ## The snapshot
 

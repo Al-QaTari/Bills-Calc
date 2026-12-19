@@ -51,28 +51,23 @@ describe('how many devices, from a list of sign-ins', () => {
     const revokedAt = '2026-12-11T11:30:00Z';
     const rows = [signIn('s1', 1, 'a', revokedAt), signIn('s2', 2, 'b', revokedAt), signIn('s3', 3, 'c', revokedAt)];
     const summary = summarizeSessions(rows, { now: NOW, currentSessionId: 's1' });
-    expect(summary).toEqual({ devicesCount: 0, sessionsCount: 0, lastLoginAt: null });
-  });
-
-  it('reports the previous login, not this one', () => {
-    const rows = [signIn('current', 1), signIn('older', 30)];
-    expect(summarizeSessions(rows, { now: NOW, currentSessionId: 'current' }).lastLoginAt).toBe(
-      rows[1]!.createdAt,
-    );
-    // Without a current session id the newest row is assumed to be this one.
-    expect(summarizeSessions(rows, { now: NOW }).lastLoginAt).toBe(rows[1]!.createdAt);
-  });
-
-  it('does not let a voided row become the previous login', () => {
-    const rows = [signIn('current', 1), signIn('voided', 2, 'x', '2026-12-11T11:00:00Z'), signIn('older', 40)];
-    expect(summarizeSessions(rows, { now: NOW, currentSessionId: 'current' }).lastLoginAt).toBe(
-      rows[2]!.createdAt,
-    );
+    expect(summary).toEqual({ devicesCount: 0, sessionsCount: 0 });
   });
 
   it('does not care what order the rows arrive in', () => {
     const rows = [signIn('s3', 3), signIn('s1', 1), signIn('s2', 2)];
-    expect(summarizeSessions(rows, { now: NOW, currentSessionId: 's1' }).lastLoginAt).toBe(rows[2]!.createdAt);
+    const summary = summarizeSessions(rows, { now: NOW, currentSessionId: 's1' });
+    expect(summary.devicesCount).toBe(1);
+    expect(summary.sessionsCount).toBe(3);
+  });
+
+  it('says nothing about a last login: that is the account row, not a session', () => {
+    // The previous-login rule that used to live here excluded the customer's own
+    // newest sign-in, so «آخر دخول» never moved when he signed in again. The
+    // snapshot reads accounts.last_login_at instead; this summary counts only.
+    const summary = summarizeSessions([signIn('s1', 1), signIn('s2', 30)], { now: NOW, currentSessionId: 's1' });
+    expect(summary).toEqual({ devicesCount: 1, sessionsCount: 2 });
+    expect(Object.keys(summary)).not.toContain('lastLoginAt');
   });
 
   it('treats a missing user agent as one unknown device, not one per sign-in', () => {
@@ -84,7 +79,6 @@ describe('how many devices, from a list of sign-ins', () => {
     expect(summarizeSessions([], { now: NOW })).toEqual({
       devicesCount: 0,
       sessionsCount: 0,
-      lastLoginAt: null,
     });
   });
 });
