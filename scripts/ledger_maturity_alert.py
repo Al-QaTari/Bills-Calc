@@ -172,7 +172,9 @@ def fan_out(today, people, enabled, store_for, sender_for, release=None) -> dict
             )
         except Exception as e:  # noqa: BLE001  (من غير تفاصيل اتصال في اللوج)
             # حساب واحد فشل: الباقي بيكمّل، واللي فشل مش بيتعلم "اتبعت" فيتعاد بكره.
-            print(f"ledger unavailable for one account: {_reason(e)}. nothing sent for it.")
+            print(
+                f"ledger unavailable for one account: {_reason(e)}. nothing sent for it."
+            )
             failed += 1
             continue
         finally:
@@ -182,7 +184,12 @@ def fan_out(today, people, enabled, store_for, sender_for, release=None) -> dict
             failed += 1
         else:
             due += n
-    return {"due": due, "failed": failed, "checked": checked, "switched_off": switched_off}
+    return {
+        "due": due,
+        "failed": failed,
+        "checked": checked,
+        "switched_off": switched_off,
+    }
 
 
 def main() -> int:

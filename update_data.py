@@ -1109,7 +1109,11 @@ def _check_and_send_telegram_alerts_blocking(db_adapter):
         # المستلمون: كل حساب عنده محادثة ومفعّل تنبيهات العائد، باستعلام واحد.
         # لو مفيش ولا واحد (أو جدول accounts مش موجود) بترجع المحادثة القديمة،
         # فسلوك صاحب البرنامج مايتغيرش.
-        people = [p for p in alert_fanout.recipients(getattr(db_adapter, "engine", None)) if p.notify_market]
+        people = [
+            p
+            for p in alert_fanout.recipients(getattr(db_adapter, "engine", None))
+            if p.notify_market
+        ]
         if not people:
             logger.info("ℹ️ مفيش حساب مفعّل عنده محادثة تيليجرام: مفيش إرسال.")
             ALERT_SUMMARY = "مفيش مستلم لتنبيهات العائد"
@@ -1127,7 +1131,9 @@ def _check_and_send_telegram_alerts_blocking(db_adapter):
                     manager.mark_sent(alert, person)
                     success_count += 1
                 else:
-                    logger.warning("تعذر إرسال تنبيه عائد لحساب واحد: هيتعاد في التشغيل الجاي")
+                    logger.warning(
+                        "تعذر إرسال تنبيه عائد لحساب واحد: هيتعاد في التشغيل الجاي"
+                    )
         logger.info(f"🚀 تم إرسال {success_count} رسالة تنبيه بنجاح.")
         ALERT_SUMMARY = f"اتبعت {success_count} من {len(alerts) * len(people)} رسالة"
     except Exception as e:
