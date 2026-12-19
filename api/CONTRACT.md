@@ -372,8 +372,9 @@ Built: `/health`, `/auth/google`, `/auth/code`, `/me`, `/auth/logout`, `/account
 (with the `notifications` and `admin` blocks), `/ledger/preview`, `/ledger/bills` (create),
 `PATCH`/`DELETE`/`confirm` on a bill, the admin actions (approve, reject, reissue code, suspend,
 resume, subscription, remind), the Telegram link, webhook and test send, the CSV export, and
-`GET /admin/audit`. The two actions that could create or activate a second account are refused
-server-side while `MULTI_ACCOUNT_ENABLED` is `"0"`.
+`GET /admin/audit`, `GET /admin/gate`, `POST /admin/gate`. Every action that could create or
+activate a second account is refused server-side while the customer surface is closed, and so is
+every request from a customer whose surface is closed (see "The customer surface switch" below).
 
 There is no `/v1/admin/snapshot`: the admin block is part of `GET /v1/snapshot`, and
 `POST /v1/admin/refresh` is the same body re-read from the database.
@@ -640,9 +641,45 @@ active. An account whose grace month has ended (`readOnly`) may claim; an active
 subscription date to its linked chat: `409 telegram_not_linked` when that account has no chat, and
 `503` when the Worker has no bot token. Nothing is sent in either case.
 
-**While `MULTI_ACCOUNT_ENABLED` is `"0"`, `approve` and `code` return `403 multi_account_disabled` on
-purpose.** The admin screen must render that as "الحسابات الإضافية متوقفة في هذا الإصدار" rather than
-as an error. Every other admin action works today, against his single account.
+**While the customer surface is closed, `approve`, `code`, `resume` and a subscription change for
+another account return `403 multi_account_disabled` on purpose.** The app renders that as
+"الحسابات الإضافية متوقفة في هذا الإصدار" rather than as an error. Every other admin action works
+with the surface closed, against his own account.
+
+## The customer surface switch
+
+One row decides whether customers can use the product: `app_settings.multi_account_enabled`
+(sql/039). It ships `'0'`, and only a row that says `'1'` opens anything.
+
+- `GET /v1/admin/gate` → `200 {"open", "source", "updatedAt", "updatedBy", "brake", "customers",
+  "activeCustomers", "pendingRequests", "effect"}`. `source` is `row`, `missing`, `unreadable` or
+  `brake`, so the panel can say *why* it is closed instead of only that it is.
+- `POST /v1/admin/gate` body `{"open": true}` or `{"open": false}` → the same shape. Admin only, one
+  audit row (`gate_opened` / `gate_closed`), and the admin's cached snapshot is dropped so the panel
+  redraws at once. `409 gate_brake_closed` when `MULTI_ACCOUNT_ENABLED` is `"0"` in the deployment:
+  the brake wins, and the route says so instead of writing a row that would never take effect.
+
+What "closed" means, exactly:
+
+- a sign-in from any identity but the admin is refused with `403 multi_account_disabled`, and no
+  account row is created for a stranger;
+- a customer holding a valid session is refused on their **next request** with the same code. Their
+  rows are untouched: closing the switch is not a deletion and not a suspension;
+- sign-out is exempt, so a locked-out customer can always end the session they hold;
+- the admin's own account is never gated.
+
+Turning it back on needs nothing but the other call: the session the customer still holds works
+again, unless its seven days ran out while the surface was shut. Nothing is redeployed either way.
+
+The same switch can be moved by hand in the Neon SQL editor:
+
+```sql
+update app_settings set value = '1', updated_at = now() where key = 'multi_account_enabled';
+```
+
+`MULTI_ACCOUNT_ENABLED` in `wrangler.jsonc` is the brake, not the switch: it ships `"1"`, and setting
+it to `"0"` forces the gate shut whatever the row says (that one needs a deploy, and it is the stop
+for a database that has gone wrong).
 
 ---
 

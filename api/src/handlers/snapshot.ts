@@ -10,6 +10,7 @@ import type { Account } from '../accounts';
 import { requireReadable, requireWritable, requireAdmin, requireSession } from './auth';
 import { rightsFingerprint } from '../accounts';
 import { cacheDelete, cacheGet, cacheSet, snapshotKey } from '../redis';
+import { readGate, readGateInTransaction } from '../gate';
 
 /**
  * The one call the app makes to fill every screen.
@@ -429,6 +430,10 @@ export async function getSnapshot(request: Request, env: Env, ctx: RequestContex
   // The key carries the rights the body was built under, so a copy from before a
   // grace month ended (or before a renewal) can never answer after it.
   const cacheKey = snapshotKey(account.id, rightsFingerprint(account));
+  // The customer surface switch, which only the admin block reports. Read here
+  // rather than inside the transaction below: a failed statement would abort the
+  // whole snapshot, and a switch that cannot be read must never cost a screen.
+  const gateOpen = account.isAdmin ? (await readGate(ctx.db(), env)).open : false;
   const cached = await cacheGet(env, cacheKey);
   if (cached !== null) {
     try {
@@ -454,7 +459,7 @@ export async function getSnapshot(request: Request, env: Env, ctx: RequestContex
           where id = $1::uuid and last_seen_at < now() - interval '1 hour'`,
         [session.claims.sid],
       );
-      return assemble(tx, account, { currentSessionId: session.claims.sid, multiAccountEnabled: env.MULTI_ACCOUNT_ENABLED === '1' });
+      return assemble(tx, account, { currentSessionId: session.claims.sid, multiAccountEnabled: gateOpen });
     },
     { retry: true },
   );
@@ -489,7 +494,10 @@ export async function postRefresh(request: Request, env: Env, ctx: RequestContex
           where id = $1::uuid and last_seen_at < now() - interval '1 hour'`,
         [session.claims.sid],
       );
-      return assemble(tx, account, { currentSessionId: session.claims.sid, multiAccountEnabled: env.MULTI_ACCOUNT_ENABLED === '1' });
+      return assemble(tx, account, {
+        currentSessionId: session.claims.sid,
+        multiAccountEnabled: account.isAdmin ? (await readGateInTransaction(tx, env)).open : false,
+      });
     },
     { retry: true },
   );
@@ -507,7 +515,11 @@ export async function snapshotAfter(
   // Every mutation comes through here, so this is the one place the cache has to
   // be told that this account's snapshot is no longer what the server would say.
   if (env) await cacheDelete(env, snapshotKey(account.id, rightsFingerprint(account)));
-  return assemble(tx, account, { currentSessionId, multiAccountEnabled: env?.MULTI_ACCOUNT_ENABLED === '1' });
+  // Only the admin block carries this flag, so a customer's mutation pays nothing
+  // for it. In-transaction on purpose: the caller already holds the connection.
+  const multiAccountEnabled =
+    env !== undefined && account.isAdmin ? (await readGateInTransaction(tx, env)).open : false;
+  return assemble(tx, account, { currentSessionId, multiAccountEnabled });
 }
 
 /** How long one snapshot may be reused. Short on purpose: writes clear it anyway. */

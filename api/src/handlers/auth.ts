@@ -7,6 +7,7 @@ import { accountSummary, isReadOnly, mayCreateAccount, postgresAccounts } from '
 import type { Account, AccountStore } from '../accounts';
 import { verifyGoogleIdToken } from '../google';
 import { accountSubject, checkThrottle, clearThrottle, ipSubject, recordFailure } from '../throttle';
+import { readGate } from '../gate';
 import { enforceApiLimit } from '../api-throttle';
 import { deviceIdFrom, sessionKeys, signSession, verifySession } from '../session';
 import { cookieMode, readSessionCookie, withClearedSessionCookie, withSessionCookie } from '../session-cookie';
@@ -32,7 +33,12 @@ export interface Session {
  * real session. The Android APK, the scheduled workflows and every service caller keep
  * using the header; the web build uses the cookie; neither can affect the other.
  */
-export async function requireSession(request: Request, env: Env, ctx: RequestContext): Promise<Session> {
+export async function requireSession(
+  request: Request,
+  env: Env,
+  ctx: RequestContext,
+  options: { allowWhenGateClosed?: boolean } = {},
+): Promise<Session> {
   const header = request.headers.get('authorization') ?? '';
   let token: string;
   if (header.trim() !== '') {
@@ -57,6 +63,21 @@ export async function requireSession(request: Request, env: Env, ctx: RequestCon
   // device) must stop working at once, not at its expiry seven days later.
   if (claims.sid && !(await store.isSessionLive(account.id, claims.sid))) {
     throw new ApiError(401, 'session_revoked', 'تم إنهاء هذه الجلسة، سجّل الدخول من جديد.');
+  }
+  // The gate, after the session is proved real and before anything is read: a
+  // customer whose surface was switched off is refused on the next request, not
+  // at the end of their seven days. His own account is never gated, and sign-out
+  // is exempt (postLogout asks for it), so a locked-out customer can still end
+  // the session they hold.
+  if (!account.isAdmin && !options.allowWhenGateClosed) {
+    const gate = await readGate(ctx.db(), env);
+    if (!gate.open) {
+      throw new ApiError(
+        403,
+        'multi_account_disabled',
+        'تعدد الحسابات متوقف حاليًا في هذا الإصدار.',
+      );
+    }
   }
   // أ٠٤ on the rest of the API: one counter per account, checked after the
   // session is proved real (a revoked token does not spend anyone's window) and
@@ -189,10 +210,26 @@ export async function postGoogle(request: Request, env: Env, ctx: RequestContext
     throw new ApiError(400, 'consent_required', 'وافق على إشعار الخصوصية قبل تسجيل الدخول.');
   }
   if (!account) {
-    const decision = mayCreateAccount(env, identity);
+    // The gate is read here, not earlier: the admin's own sign-in must never
+    // depend on it, and a sign-in that is refused costs no query beyond this one.
+    const gate = await readGate(ctx.db(), env);
+    const decision = mayCreateAccount(env, identity, gate.open);
     if (!decision.allowed) throw provisioningError(env, identity);
     account = await store.createFromGoogle(identity, { isAdmin: decision.isAdmin });
-  } else if (!account.consentAt) {
+  } else if (!account.isAdmin) {
+    // An account that already exists is still refused while the surface is off.
+    // Signing in and being refused on the very next call would be the same lock
+    // with a worse sentence.
+    const gate = await readGate(ctx.db(), env);
+    if (!gate.open) {
+      throw new ApiError(
+        403,
+        'multi_account_disabled',
+        'تعدد الحسابات متوقف حاليًا في هذا الإصدار.',
+      );
+    }
+  }
+  if (account && !account.consentAt) {
     account.consentAt = await store.recordConsent(account.id);
   }
 
@@ -223,7 +260,9 @@ export async function getMe(request: Request, env: Env, ctx: RequestContext): Pr
 }
 
 export async function postLogout(request: Request, env: Env, ctx: RequestContext): Promise<Response> {
-  const session = await requireSession(request, env, ctx);
+  // Sign-out is never gated: a customer locked out by the switch must still be
+  // able to end the session they are holding.
+  const session = await requireSession(request, env, ctx, { allowWhenGateClosed: true });
   // A Request that reached a Worker with a body carries no Content-Length, so
   // the body is read through the shared reader; an empty body is no options.
   const body = await readJsonOptional<{ allDevices?: boolean }>(request);

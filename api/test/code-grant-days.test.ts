@@ -35,6 +35,7 @@ async function seeded(options: {
   grantDays: number | null;
 }): Promise<{ db: PGliteLike; ctx: RequestContext; token: string; codeId: string }> {
   const db = await migrated();
+  await db.query(`update app_settings set value = '1' where key = 'multi_account_enabled'`);
   await db.query(
     `insert into accounts (id, google_sub, email, name, state, paid_until, is_admin, session_version)
      values ($1::uuid, 'sub-8', 'c@example.com', 'عميل', $2, $3::date, false, 1)`,

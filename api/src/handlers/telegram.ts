@@ -174,6 +174,11 @@ export async function postTelegramWebhook(
   if (accountId === null) return json({ ok: true });
 
   await withAccount(ctx.db(), accountId, async (tx) => {
+    // 040: the guard on `accounts` refuses a telegram_chat_id change from anyone
+    // but the admin unless the transaction says it is linking. That is what this
+    // flag is: the code above was proved to belong to this account, and the chat
+    // id it came from is the only column that may move.
+    await tx`select set_config('app.telegram_link', 'on', true)`;
     await tx`update accounts set telegram_chat_id = ${String(chatId)}
               where id = ${accountId}::uuid`;
     await tx`update telegram_link_codes set used_at = now() where code_hash = ${hash}`;

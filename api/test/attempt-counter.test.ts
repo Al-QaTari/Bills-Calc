@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import accountsSql from '../sql/001_accounts.sql?raw';
+import appSettingsSql from '../sql/039_multi_account_switch.sql?raw';
 import consentSql from '../sql/008_consent.sql?raw';
 import sessionsSql from '../sql/003_sessions_devices.sql?raw';
 import throttleSql from '../sql/006_auth_throttle.sql?raw';
@@ -71,6 +72,8 @@ live('a wrong code is counted even though the claim is rolled back', () => {
     await db.exec(codeGrantDaysSql);
     await db.exec(sessionsSql);
     await db.exec(throttleSql);
+  await db.exec(appSettingsSql);
+  await db.query(`update app_settings set value = '1' where key = 'multi_account_enabled'`);
     await db.query(
       `insert into accounts (id, google_sub, email, name, state, is_admin, session_version)
        values ($1::uuid, 'sub-3', 'c@example.com', 'مستخدم', 'pendingApproval', false, 1)`,

@@ -257,29 +257,30 @@ export async function warnExpiringSubscriptions(sql: Sql, today: string): Promis
 }
 
 /**
- * THE GUARD. Phase 1: exactly one account, his.
+ * THE GUARD. Is this identity allowed to have an account at all?
  *
- * With MULTI_ACCOUNT_ENABLED unset (or "0"), the only identity that can ever get
- * an account is ADMIN_GOOGLE_SUB. Everyone else is refused here, server-side,
- * no matter what the client sends. This is what stops a second account existing
- * before the Python side filters by account_id.
+ * Two callers: the sign-in path, which asks before creating a row, and nothing
+ * else. The admin is always allowed - he is the one identity that exists with
+ * the customer surface closed. Anyone else needs the gate open (src/gate.ts),
+ * which is one row in app_settings and ships closed.
+ *
+ * This function stays pure on purpose: the gate is read once by the caller and
+ * passed in, so there is one answer per request rather than two that could
+ * disagree inside the same handler.
  */
-export function mayCreateAccount(env: Env, identity: GoogleIdentity): { allowed: boolean; isAdmin: boolean } {
+export function mayCreateAccount(
+  env: Env,
+  identity: GoogleIdentity,
+  gateOpen: boolean,
+): { allowed: boolean; isAdmin: boolean } {
   const adminSub = (env.ADMIN_GOOGLE_SUB ?? '').trim();
   if (adminSub && identity.sub === adminSub) return { allowed: true, isAdmin: true };
-  if (env.MULTI_ACCOUNT_ENABLED === '1') return { allowed: true, isAdmin: false };
+  // A deployment with no admin configured serves nobody. An open gate on a
+  // deployment nobody can administer would create customers with no one to
+  // approve, renew or suspend them, and the old guard refused it too.
+  if (adminSub === '') return { allowed: false, isAdmin: false };
+  if (gateOpen) return { allowed: true, isAdmin: false };
   return { allowed: false, isAdmin: false };
-}
-
-/** Used by every admin action that could create or activate a second account. */
-export function assertMultiAccountEnabled(env: Env): void {
-  if (env.MULTI_ACCOUNT_ENABLED !== '1') {
-    throw new ApiError(
-      403,
-      'multi_account_disabled',
-      'تعدد الحسابات متوقف حاليًا في هذا الإصدار.',
-    );
-  }
 }
 
 /**

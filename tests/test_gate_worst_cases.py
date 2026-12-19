@@ -61,13 +61,16 @@ def alert_env(tmp_path, monkeypatch):
 
     monkeypatch.setattr(update_data, "AlertManager", manager_factory)
     monkeypatch.setenv("ALERTS_ENABLED", "true")
+    # محادثة واحدة قديمة: نفس شكل النشر اللي الاختبارات دي بتوصفه، والمستلم
+    # بيرجع من TELEGRAM_CHAT_ID لما مفيش جدول accounts.
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "-100999")
     monkeypatch.setenv("ALERTS_THRESHOLD", "0.01")
     sent = []
 
     def make_sender(results):
         queue = list(results)
 
-        def sender(payload):
+        def sender(payload, person=None):
             sent.append(payload)
             return queue.pop(0) if queue else False
 

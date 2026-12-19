@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import accountsSql from '../sql/001_accounts.sql?raw';
+import appSettingsSql from '../sql/039_multi_account_switch.sql?raw';
 import consentSql from '../sql/008_consent.sql?raw';
 import sessionsSql from '../sql/003_sessions_devices.sql?raw';
 import apiThrottleSql from '../sql/019_api_throttle.sql?raw';
@@ -77,6 +78,8 @@ live('reading and setting the two switches', () => {
     await db.exec(sessionsSql);
     await db.exec(apiThrottleSql);
     await db.exec(prefsSql);
+  await db.exec(appSettingsSql);
+  await db.query(`update app_settings set value = '1' where key = 'multi_account_enabled'`);
     await db.query(
       `insert into accounts (id, google_sub, email, name, state, is_admin, session_version, telegram_chat_id)
        values ($1::uuid, 'sub-user', 'u@example.com', 'مستخدم', 'active', false, 1, '555')`,
@@ -143,6 +146,8 @@ live('the send path obeys the switch', () => {
     await db.exec(sessionsSql);
     await db.exec(apiThrottleSql);
     await db.exec(prefsSql);
+  await db.exec(appSettingsSql);
+  await db.query(`update app_settings set value = '1' where key = 'multi_account_enabled'`);
     await db.query(
       `insert into accounts (id, google_sub, email, name, state, is_admin, session_version,
                              telegram_chat_id, notify_market, notify_maturity)

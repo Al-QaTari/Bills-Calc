@@ -25,8 +25,10 @@ This folder deploys itself: a push to `main` that touches `api/**` runs
 | `DELETE /v1/ledger/bills/{id}` | done: version-checked |
 | `POST /v1/auth/code` | done: claims the one-day code, five wrong guesses burn it |
 | `GET /v1/snapshot` (admin block) | done for him: pending requests, the live code, customers as totals only |
-| `POST /v1/admin/requests/{id}/approve` | built, refused while `MULTI_ACCOUNT_ENABLED` is `"0"` |
+| `POST /v1/admin/requests/{id}/approve` | built, refused while the customer surface is closed |
 | `POST /v1/admin/accounts/{id}/code` | built, same refusal |
+| `GET /v1/admin/gate` | done: the switch, why it is where it is, and who it would lock out |
+| `POST /v1/admin/gate` | done: open or close it in one call, audited, no deploy |
 | `POST /v1/admin/accounts/{id}/suspend|resume` | done |
 | `PATCH /v1/admin/accounts/{id}/subscription` | done |
 | `POST /v1/admin/accounts/{id}/remind` | done: sends the subscription date to that account's linked chat |
@@ -164,17 +166,29 @@ The snapshot's `ETag` is computed over the account id as well as the body, so a 
 confirm a copy issued to the same account. `src/cache.ts` holds the policy and `test/cache.test.ts`
 pins it.
 
-## The single-account guard
+## The customer surface switch
 
-`MULTI_ACCOUNT_ENABLED` ships as `"0"`. With that value `mayCreateAccount()` refuses every
-identity except `ADMIN_GOOGLE_SUB`, and `assertMultiAccountEnabled()` refuses every admin action
-that could create or activate a second account. A stranger with a perfectly valid Google token
-gets 403 and no row is created. It flips to `"1"` only when the Python side filters by
-`account_id` and the maturity alerts send per account.
+One row decides whether customers can use the product: `app_settings.multi_account_enabled`
+(`sql/039`). It ships `'0'`, and the whole API treats anything but a row that says `'1'` as closed -
+a missing row, a missing table (a Worker ahead of its migration), a failed read.
+
+- `src/gate.ts` is the only reader. `mayCreateAccount()` refuses every identity but
+  `ADMIN_GOOGLE_SUB` while the gate is closed, and `requireSession()` refuses a customer's existing
+  session on their next request. `assertGateOpen()` guards every admin action that could create or
+  activate a second account: approve, code, resume, and a subscription change for another account.
+- `GET /v1/admin/gate` and `POST /v1/admin/gate {"open": true|false}` move and report it. The flip is
+  audited, needs no deploy in either direction, and never touches a customer's rows.
+- `MULTI_ACCOUNT_ENABLED` in `wrangler.jsonc` is the **brake**, not the switch, and ships `"1"`. Set
+  it to `"0"` to force the gate shut whatever the row says; that is the emergency stop that needs a
+  deploy.
+
+Opening the gate is the last step, not the first: the maturity and market alerts still fan out to a
+single `TELEGRAM_CHAT_ID` on the Python side, so a customer would get no Telegram alert of either
+kind until that is built. See `sql/README.md` for the migration order.
 
 ## Deploy checklist (this path: two repo secrets, then push)
 
-0. Apply the pending SQL migrations in numeric order in the Neon SQL editor **before** deploying the Worker. `sql/008_consent.sql` must be in place before the consent-aware Worker serves requests; deploy that Worker before allowing sign-in from the updated app.
+0. Apply the pending SQL migrations in numeric order in the Neon SQL editor **before** deploying the Worker. `039_multi_account_switch.sql` and `040_telegram_link_customer.sql` are the two this patch adds: 039 creates the switch (closed) and 040 lets a customer's own webhook link its Telegram chat. 039's grants are guarded on the `bills_api` role; if that role was created after the file ran, run 039 once more. `sql/008_consent.sql` must be in place before the consent-aware Worker serves requests; deploy that Worker before allowing sign-in from the updated app.
    Then `GET /v1/admin/db` must show `"sessionsRevokedAt": true`.
 
 1. He creates a Cloudflare account at dash.cloudflare.com: email and password, no card, then

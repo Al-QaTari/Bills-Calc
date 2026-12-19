@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import accountsSql from '../sql/001_accounts.sql?raw';
+import appSettingsSql from '../sql/039_multi_account_switch.sql?raw';
 import sessionsSql from '../sql/003_sessions_devices.sql?raw';
 import consentSql from '../sql/008_consent.sql?raw';
 import apiThrottleSql from '../sql/019_api_throttle.sql?raw';
@@ -162,6 +163,8 @@ live('the route, and the nightly sweep', () => {
     await db.exec('create table if not exists tbill_purchases (id bigint primary key)');
     await db.exec(feeSql);
     await db.exec(lastRunSql);
+    await db.exec(appSettingsSql);
+    await db.query(`update app_settings set value = '1' where key = 'multi_account_enabled'`);
     await db.query(
       `insert into accounts (id, google_sub, email, name, state, is_admin, paid_until, session_version)
        values ($1::uuid, 'sub-admin', 'a@example.com', 'مدير', 'active', true, null, 1)`,

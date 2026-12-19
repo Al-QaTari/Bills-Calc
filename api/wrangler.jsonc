@@ -9,8 +9,12 @@
     "TELEGRAM_BOT_USERNAME": "BillOo2025_bot",
     // Public by nature: the OAuth client id is not a secret.
     "GOOGLE_CLIENT_ID": "1034011574818-98b9narcqb9htntsvberu8elbc6emajn.apps.googleusercontent.com",
-    // Phase 1 hard guard. "0" means: no new account can be created, ever.
-    "MULTI_ACCOUNT_ENABLED": "0",
+    // The brake, not the switch. The switch is one row in app_settings
+    // (sql/039, key `multi_account_enabled`) and it ships closed; this variable
+    // ships "1" so that the row is what decides. Set it to "0" to force the
+    // customer surface shut whatever the row says: that is the emergency stop,
+    // and unlike the row it needs a deploy.
+    "MULTI_ACCOUNT_ENABLED": "1",
     // The session cookie's shape depends on this and on nothing else: production
     // means `__Host-session`, Secure, and no cookie at all over a plain-http request.
     // "development" is the only other value and only relaxes the cookie for a local

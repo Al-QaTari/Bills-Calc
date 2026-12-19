@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional
 import requests
 from sqlalchemy import text
 
+import alert_fanout
 import db_access
 from constants import alerts_enabled
 from scrape_guards import PartialScrapeError
@@ -245,13 +246,23 @@ class AlertManager:
                 continue
         self.cache["alerts"] = cleaned_alerts
 
-    def is_duplicate(self, alert: Dict[str, Any]) -> bool:
+    def _key(self, alert: Dict[str, Any], recipient=None) -> str:
+        """مفتاح "اتبعت" للحساب ده.
+
+        صاحب البرنامج بياخد المفتاح القديم بالحرف (فصفوفه في sent_alerts مايتغيروش)،
+        وأي حساب تاني بياخد المفتاح + معرّفه: تنبيه سوق واحد بيتسجل لكل حساب لوحده،
+        وإلا أول حساب بياخده بيمنع الباقي.
+        """
+        base = self._generate_hash(alert)
+        return base if recipient is None else alert_fanout.dedupe_key(base, recipient)
+
+    def is_duplicate(self, alert: Dict[str, Any], recipient=None) -> bool:
         self._cleanup_old_entries()
-        h = self._generate_hash(alert)
+        h = self._key(alert, recipient)
         return h in self.cache.get("alerts", {}) or self._db_has(h)
 
-    def mark_sent(self, alert: Dict[str, Any]):
-        alert_hash = self._generate_hash(alert)
+    def mark_sent(self, alert: Dict[str, Any], recipient=None):
+        alert_hash = self._key(alert, recipient)
         self.cache.setdefault("alerts", {})[alert_hash] = {
             "timestamp": datetime.now().isoformat()
         }
@@ -320,13 +331,20 @@ def _market_alerts_on() -> bool:
     return True if row is None else bool(row[0])
 
 
-def _send_telegram_alert_sync(alert: Dict[str, Any]) -> bool:
+def _send_telegram_alert_sync(alert: Dict[str, Any], recipient=None) -> bool:
     # القرار قبل أي شغل: مفيش رسالة ومفيش علامة "اتبعت" لو التنبيه مقفول.
-    if not _market_alerts_on():
-        logger.info("تنبيهات العائد مقفولة من إعدادات الحساب: مفيش إرسال")
+    if recipient is not None and not recipient.notify_market:
+        logger.info("تنبيهات العائد مقفولة عند حساب: مفيش إرسال")
         return False
     token = os.environ.get("TELEGRAM_BOT_TOKEN")
-    chat_id = os.environ.get("TELEGRAM_CHAT_ID")
+    if recipient is None:
+        # المسار القديم: محادثة واحدة وتفضيل صاحب البرنامج من القاعدة.
+        if not _market_alerts_on():
+            logger.info("تنبيهات العائد مقفولة من إعدادات الحساب: مفيش إرسال")
+            return False
+        chat_id = os.environ.get("TELEGRAM_CHAT_ID")
+    else:
+        chat_id = recipient.chat_id
     if not token or not chat_id:
         logger.error(
             "إعدادات تليجرام (TELEGRAM_BOT_TOKEN أو TELEGRAM_CHAT_ID) غير موجودة."
@@ -1088,20 +1106,30 @@ def _check_and_send_telegram_alerts_blocking(db_adapter):
             logger.info("👍 لا توجد تغييرات كبيرة في العائد تستدعي إرسال تنبيه.")
             return
 
-        new_alerts = [a for a in alerts if not manager.is_duplicate(a)]
-        if not new_alerts:
-            logger.info("ℹ️ التغييرات المكتشفة تم إرسالها من قبل.")
-            ALERT_SUMMARY = f"أُرسل سابقًا ({len(alerts)} تغيير)، لا يوجد تنبيه جديد"
+        # المستلمون: كل حساب عنده محادثة ومفعّل تنبيهات العائد، باستعلام واحد.
+        # لو مفيش ولا واحد (أو جدول accounts مش موجود) بترجع المحادثة القديمة،
+        # فسلوك صاحب البرنامج مايتغيرش.
+        people = [p for p in alert_fanout.recipients(getattr(db_adapter, "engine", None)) if p.notify_market]
+        if not people:
+            logger.info("ℹ️ مفيش حساب مفعّل عنده محادثة تيليجرام: مفيش إرسال.")
+            ALERT_SUMMARY = "مفيش مستلم لتنبيهات العائد"
             return
 
-        logger.info(f"🔔 يوجد {len(new_alerts)} تنبيه جديد سيتم إرساله...")
+        logger.info(f"🔔 يوجد {len(alerts)} تغيير، {len(people)} مستلم...")
         success_count = 0
-        for alert in new_alerts:
-            if _send_telegram_alert_sync(alert):
-                manager.mark_sent(alert)
-                success_count += 1
-        logger.info(f"🚀 تم إرسال {success_count} تنبيه جديد بنجاح.")
-        ALERT_SUMMARY = f"اتبعت {success_count} من {len(new_alerts)} تنبيه جديد"
+        for alert in alerts:
+            for person in people:
+                # التكرار بيتحسب لكل حساب: اللي وصله مايوصلهوش تاني، واللي فشل
+                # إرساله مايتعلمش "اتبعت" فيتعاد في التشغيل الجاي.
+                if manager.is_duplicate(alert, person):
+                    continue
+                if _send_telegram_alert_sync(alert, person):
+                    manager.mark_sent(alert, person)
+                    success_count += 1
+                else:
+                    logger.warning("تعذر إرسال تنبيه عائد لحساب واحد: هيتعاد في التشغيل الجاي")
+        logger.info(f"🚀 تم إرسال {success_count} رسالة تنبيه بنجاح.")
+        ALERT_SUMMARY = f"اتبعت {success_count} من {len(alerts) * len(people)} رسالة"
     except Exception as e:
         logger.error(f"❌ فشل إرسال تنبيهات التليجرام تلقائيًا: {e}", exc_info=True)
         ALERT_SUMMARY = "فشل فحص التنبيهات (التفاصيل في اللوج)"

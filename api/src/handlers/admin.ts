@@ -3,7 +3,9 @@ import { ApiError } from '../errors';
 import { json, readJson, readJsonOptional } from '../http';
 import type { Env } from '../env';
 import type { RequestContext } from '../request-context';
-import { assertMultiAccountEnabled, postgresAccounts } from '../accounts';
+import { postgresAccounts, rightsFingerprint } from '../accounts';
+import { assertGateOpen, brakeClosed, readGate, readGateInTransaction, writeGate } from '../gate';
+import { cacheDelete, snapshotKey } from '../redis';
 import { sendAccountAlert } from '../telegram';
 import {
   CODE_TTL_HOURS,
@@ -18,8 +20,8 @@ import { requireAdmin, requireSession } from './auth';
 
 /**
  * Admin actions. He is the only admin, and every action that could create or
- * activate a second account goes through assertMultiAccountEnabled, which is
- * refused until MULTI_ACCOUNT_ENABLED is "1".
+ * activate a second account goes through assertGateOpen, which reads the one
+ * switch in app_settings (sql/039) and ships closed.
  */
 
 /**
@@ -39,6 +41,11 @@ function uuidParam(value: string): string {
 
 async function audit(tx: Sql, actor: string, action: string, target: string): Promise<void> {
   await tx`insert into admin_audit (actor_id, action, target_id) values (${actor}::uuid, ${action}, ${target}::uuid)`;
+}
+
+/** An action about the deployment rather than about one account: no target row. */
+async function auditGlobal(tx: Sql, actor: string, action: string): Promise<void> {
+  await tx`insert into admin_audit (actor_id, action) values (${actor}::uuid, ${action})`;
 }
 
 async function issueCode(
@@ -94,7 +101,7 @@ function codeIssuedBody(
 export async function postApprove(request: Request, env: Env, id: string, ctx: RequestContext): Promise<Response> {
   const session = await requireSession(request, env, ctx);
   requireAdmin(session);
-  assertMultiAccountEnabled(env);
+  await assertGateOpen(ctx.db(), env);
   const accountId = uuidParam(id);
 
   const state = await withAccount(ctx.db(), session.account.id, async (tx) => {
@@ -150,7 +157,7 @@ export async function postReject(request: Request, env: Env, id: string, ctx: Re
 export async function postIssueCode(request: Request, env: Env, id: string, ctx: RequestContext): Promise<Response> {
   const session = await requireSession(request, env, ctx);
   requireAdmin(session);
-  assertMultiAccountEnabled(env);
+  await assertGateOpen(ctx.db(), env);
   const accountId = uuidParam(id);
 
   let body: { ttlHours?: unknown; grantDays?: unknown } = {};
@@ -204,6 +211,9 @@ export async function postResume(request: Request, env: Env, id: string, ctx: Re
   const session = await requireSession(request, env, ctx);
   requireAdmin(session);
   const accountId = uuidParam(id);
+  // Resuming puts a customer back to work, so it is an activation path like
+  // approving and issuing a code: refused while the customer surface is closed.
+  if (accountId !== session.account.id) await assertGateOpen(ctx.db(), env);
 
   const rows = await withAccount(ctx.db(), session.account.id, async (tx) => {
     const updated = await tx.unsafe<{ id: string }[]>(
@@ -228,7 +238,7 @@ export async function patchSubscription(request: Request, env: Env, id: string, 
   // Re-dating an account is an activation path, so it goes through the same guard
   // as every other one. His own row is not a second account: without that
   // exemption the guard would lock him out of his own subscription date.
-  if (accountId !== session.account.id) assertMultiAccountEnabled(env);
+  if (accountId !== session.account.id) await assertGateOpen(ctx.db(), env);
   const body = await readJson<{ paidUntil?: string | null }>(request);
 
   let paidUntil: string | null = null;
@@ -425,5 +435,88 @@ export async function getDbDiagnostics(request: Request, env: Env, ctx: RequestC
     accounts: row.accounts,
     sessionsRevokedAt: Number(row.sessions_revoked_at) > 0,
     isolationEnforced: row.role === 'bills_api' && row.rls_enabled === true,
+  });
+}
+
+/**
+ * GET /v1/admin/gate: the customer surface switch, what moved it, and who it
+ * would lock out. Admin only.
+ *
+ * `open` is the truth the API will act on next, not what a row happens to say:
+ * a brake in the deployment, a missing row and an unreadable table all answer
+ * `open: false` with the reason in `source`.
+ */
+export async function getGate(request: Request, env: Env, ctx: RequestContext): Promise<Response> {
+  const session = await requireSession(request, env, ctx);
+  requireAdmin(session);
+  const gate = await readGate(ctx.db(), env);
+
+  const rows = await withAccount(
+    ctx.db(),
+    session.account.id,
+    (tx) =>
+      tx.unsafe<{ customers: number; active: number; pending: number }[]>(
+        `select (count(*) filter (where not is_admin))::int as customers,
+                (count(*) filter (where not is_admin and state = 'active'))::int as active,
+                (count(*) filter (where not is_admin and state = 'pendingApproval'))::int as pending
+           from accounts`,
+      ),
+    { retry: true },
+  );
+  const counts = rows[0] ?? { customers: 0, active: 0, pending: 0 };
+
+  return json({
+    open: gate.open,
+    source: gate.source,
+    updatedAt: gate.updatedAt,
+    updatedBy: gate.updatedBy,
+    brake: brakeClosed(env),
+    customers: Number(counts.customers),
+    activeCustomers: Number(counts.active),
+    pendingRequests: Number(counts.pending),
+    effect: gate.open
+      ? 'الحسابات الإضافية مفتوحة: كل حساب موافق عليه وله جلسة صالحة يقدر يشتغل.'
+      : 'الحسابات الإضافية مقفولة: مفيش حساب غير حسابك يقدر يدخل أو يكمّل.',
+  });
+}
+
+/**
+ * POST /v1/admin/gate: open or close the customer surface. `{"open": true}` or
+ * `{"open": false}`, nothing else.
+ *
+ * This is the switch, in one call, and it is reversible in the other one: the
+ * database row moves, every request after it reads the new value, and no deploy
+ * is involved either way. Closing it locks customers out on their next request
+ * and touches none of their data; opening it lets them back in with the session
+ * they already hold, unless its seven days ran out while the surface was shut.
+ *
+ * The audit row says who moved it and when, because "the customers stopped
+ * working" is a question that must have an answer.
+ */
+export async function postGate(request: Request, env: Env, ctx: RequestContext): Promise<Response> {
+  const session = await requireSession(request, env, ctx);
+  requireAdmin(session);
+  const body = await readJson<{ open?: unknown }>(request);
+  if (typeof body.open !== 'boolean') {
+    throw new ApiError(400, 'invalid_input', 'حدّد الحالة المطلوبة: open: true أو open: false.');
+  }
+  const open: boolean = body.open;
+
+  const next = await withAccount(ctx.db(), session.account.id, async (tx) => {
+    await writeGate(tx, env, open, session.account.id);
+    await auditGlobal(tx, session.account.id, open ? 'gate_opened' : 'gate_closed');
+    return readGateInTransaction(tx, env);
+  });
+
+  // The admin's snapshot carries the flag the panel draws from, so a copy cached
+  // before the flip would keep showing the old state for its twenty seconds.
+  await cacheDelete(env, snapshotKey(session.account.id, rightsFingerprint(session.account)));
+
+  return json({
+    open: next.open,
+    source: next.source,
+    updatedAt: next.updatedAt,
+    updatedBy: next.updatedBy,
+    brake: brakeClosed(env),
   });
 }

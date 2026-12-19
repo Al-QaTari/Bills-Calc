@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import accountsSql from '../sql/001_accounts.sql?raw';
+import appSettingsSql from '../sql/039_multi_account_switch.sql?raw';
 import consentSql from '../sql/008_consent.sql?raw';
 import sessionsSql from '../sql/003_sessions_devices.sql?raw';
 import apiThrottleSql from '../sql/019_api_throttle.sql?raw';
@@ -120,6 +121,8 @@ live('a copy from before the cutoff is not served after it', () => {
     await db.exec(sessionsSql);
     await db.exec(apiThrottleSql);
     await db.exec(prefsSql);
+  await db.exec(appSettingsSql);
+  await db.query(`update app_settings set value = '1' where key = 'multi_account_enabled'`);
     await db.query(
       `insert into accounts (id, google_sub, email, name, state, is_admin, paid_until, session_version)
        values ($1::uuid, 'sub-user', 'u@example.com', 'مستخدم', 'active', false, $2::date, 1)`,

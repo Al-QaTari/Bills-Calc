@@ -32,6 +32,7 @@ const env = { SESSION_SECRET: SECRET } as unknown as Env;
 
 async function seeded(): Promise<{ db: PGliteLike; ctx: RequestContext; token: string }> {
   const db = await migrated();
+  await db.query(`update app_settings set value = '1' where key = 'multi_account_enabled'`);
   await db.query(
     `insert into accounts (id, google_sub, email, name, state, is_admin, session_version) values
       ($1::uuid, 'sub-5', 'c@example.com', 'عميل', 'active', false, 1),

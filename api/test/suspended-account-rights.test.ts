@@ -23,6 +23,7 @@ const env = { SESSION_SECRET: SECRET, GOOGLE_CLIENT_ID: 'client' } as unknown as
 
 async function seeded(state: string): Promise<{ db: PGliteLike; ctx: RequestContext; token: string }> {
   const db = await migrated();
+  await db.query(`update app_settings set value = '1' where key = 'multi_account_enabled'`);
   await db.query(
     `insert into accounts (id, google_sub, email, name, state, is_admin, session_version)
      values ($1::uuid, 'sub-9', 'c@example.com', 'عميل', $2, false, 1)`,

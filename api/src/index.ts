@@ -15,6 +15,8 @@ import { getMe, postClaimCode, postGoogle, postLogout } from './handlers/auth';
 import {
   getAuditLog,
   getDbDiagnostics,
+  getGate,
+  postGate,
   patchSubscription,
   postApprove,
   postIssueCode,
@@ -140,6 +142,8 @@ export const routes: Route[] = [
   { method: 'POST', pattern: /^\/v1\/telegram\/webhook\/([^/]+)$/, handler: (r, env, p, ctx) => postTelegramWebhook(r, env, p.id ?? '', ctx) },
   { method: 'POST', pattern: /^\/v1\/account\/telegram\/test$/, handler: (r, env, _p, ctx) => postTelegramSelfTest(r, env, ctx) },
   { method: 'GET', pattern: /^\/v1\/admin\/db$/, handler: (r, env, _p, ctx) => getDbDiagnostics(r, env, ctx) },
+  { method: 'GET', pattern: /^\/v1\/admin\/gate$/, handler: (r, env, _p, ctx) => getGate(r, env, ctx) },
+  { method: 'POST', pattern: /^\/v1\/admin\/gate$/, handler: (r, env, _p, ctx) => postGate(r, env, ctx) },
   { method: 'GET', pattern: /^\/v1\/admin\/audit$/, handler: (r, env, _p, ctx) => getAuditLog(r, env, ctx) },
   {
     method: 'POST',
