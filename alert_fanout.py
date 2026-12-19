@@ -63,7 +63,13 @@ def env_recipient() -> Optional[Recipient]:
     if not chat_id:
         return None
     # مفيش حساب معروف، فالمفتاح هو القديم بالحرف (البند 1 و5).
-    return Recipient(account_id=None, chat_id=chat_id, notify_market=True, notify_maturity=True, is_admin=True)
+    return Recipient(
+        account_id=None,
+        chat_id=chat_id,
+        notify_market=True,
+        notify_maturity=True,
+        is_admin=True,
+    )
 
 
 def recipients(engine) -> List[Recipient]:

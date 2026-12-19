@@ -49,7 +49,9 @@ def _accounts_engine(*rows):
     return engine
 
 
-def _row(account_id, chat="-100", state="active", admin=False, market=True, maturity=True):
+def _row(
+    account_id, chat="-100", state="active", admin=False, market=True, maturity=True
+):
     return {
         "id": account_id,
         "state": state,
@@ -79,9 +81,11 @@ def test_accounts_that_cannot_receive_are_left_out(monkeypatch):
     monkeypatch.delenv("TELEGRAM_CHAT_ID", raising=False)
     engine = _accounts_engine(
         _row(ADMIN, chat="-100", admin=True),
-        _row(CUSTOMER, chat=None),                      # مفيش محادثة
-        _row(SECOND, chat=""),                          # محادثة فاضية
-        _row("44444444-4444-4444-4444-444444444444", chat="-400", state="pendingApproval"),
+        _row(CUSTOMER, chat=None),  # مفيش محادثة
+        _row(SECOND, chat=""),  # محادثة فاضية
+        _row(
+            "44444444-4444-4444-4444-444444444444", chat="-400", state="pendingApproval"
+        ),
         _row("55555555-5555-5555-5555-555555555555", chat="-500", state="suspended"),
         _row("66666666-6666-6666-6666-666666666666", chat="-600", state="blocked"),
     )
@@ -106,7 +110,9 @@ def test_no_accounts_table_falls_back_to_the_old_single_chat(monkeypatch):
     monkeypatch.setenv("TELEGRAM_CHAT_ID", "-999")
     engine = create_engine("sqlite://")  # مفيش جدول accounts
     people = alert_fanout.recipients(engine)
-    assert [(p.chat_id, p.is_admin, p.account_id) for p in people] == [("-999", True, None)]
+    assert [(p.chat_id, p.is_admin, p.account_id) for p in people] == [
+        ("-999", True, None)
+    ]
 
 
 def test_no_table_and_no_old_chat_means_nobody(monkeypatch):
@@ -129,7 +135,12 @@ def test_the_admins_key_is_the_old_key_and_a_customers_is_its_own():
     assert alert_fanout.dedupe_key("abc", admin) == "abc"
     assert alert_fanout.dedupe_key("abc", customer) == f"abc:{CUSTOMER}"
     # حساب من غير معرّف (المسار القديم) بياخد المفتاح القديم كمان
-    assert alert_fanout.dedupe_key("abc", alert_fanout.Recipient(None, "-9", True, True, True)) == "abc"
+    assert (
+        alert_fanout.dedupe_key(
+            "abc", alert_fanout.Recipient(None, "-9", True, True, True)
+        )
+        == "abc"
+    )
 
 
 # ------------------------------------------------------- تنبيهات الاستحقاق
@@ -172,7 +183,9 @@ def _fan_script():
     import importlib.util
     import os
 
-    path = os.path.join(os.path.dirname(__file__), "..", "scripts", "ledger_maturity_alert.py")
+    path = os.path.join(
+        os.path.dirname(__file__), "..", "scripts", "ledger_maturity_alert.py"
+    )
     spec = importlib.util.spec_from_file_location("lma_fan", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -197,7 +210,9 @@ def test_each_account_gets_only_its_own_figures():
         people,
         True,
         store_for=lambda person: stores[person.account_id],
-        sender_for=lambda person: (lambda text: sent.setdefault(person.chat_id, []).append(text) or True),
+        sender_for=lambda person: (
+            lambda text: sent.setdefault(person.chat_id, []).append(text) or True
+        ),
     )
 
     assert counts == {"due": 2, "failed": 0, "checked": 2, "switched_off": 0}
@@ -251,9 +266,9 @@ def test_one_account_failing_does_not_stop_the_others_and_is_retried():
     )
 
     assert counts == {"due": 1, "failed": 1, "checked": 2, "switched_off": 0}
-    assert sent == ["-200"]           # التاني اتبعت له
-    assert good.marked                # واتعلم على دفتره
-    assert ADMIN not in str(sent)     # واللي فشل مفيش له إرسال
+    assert sent == ["-200"]  # التاني اتبعت له
+    assert good.marked  # واتعلم على دفتره
+    assert ADMIN not in str(sent)  # واللي فشل مفيش له إرسال
 
 
 def test_a_failed_send_leaves_no_mark_so_the_next_run_retries():
@@ -315,9 +330,15 @@ def _manager(tmp_path, engine=None):
     return U.AlertManager(cache_file=tmp_path / "cache.json", engine=engine)
 
 
-def test_market_dedupe_is_per_account_and_the_admins_key_is_unchanged(tmp_path, monkeypatch):
+def test_market_dedupe_is_per_account_and_the_admins_key_is_unchanged(
+    tmp_path, monkeypatch
+):
     monkeypatch.delenv("TELEGRAM_CHAT_ID", raising=False)
-    engine = support.ensure_sent_alerts(_accounts_engine(_row(ADMIN, chat="-100", admin=True), _row(CUSTOMER, chat="-200")))
+    engine = support.ensure_sent_alerts(
+        _accounts_engine(
+            _row(ADMIN, chat="-100", admin=True), _row(CUSTOMER, chat="-200")
+        )
+    )
     manager = _manager(tmp_path, engine)
     admin = alert_fanout.Recipient(ADMIN, "-100", True, True, True)
     customer = alert_fanout.Recipient(CUSTOMER, "-200", True, True, False)
@@ -354,14 +375,22 @@ def test_a_market_send_goes_to_that_accounts_chat(tmp_path, monkeypatch):
     monkeypatch.setattr(U.HTTP_SESSION, "post", fake_post)
     customer = alert_fanout.Recipient(CUSTOMER, "-200", True, True, False)
     assert U._send_telegram_alert_sync(ALERT, customer) is True
-    assert posted == [{"chat_id": "-200", "text": U._generate_telegram_message(ALERT), "parse_mode": "HTML"}]
+    assert posted == [
+        {
+            "chat_id": "-200",
+            "text": U._generate_telegram_message(ALERT),
+            "parse_mode": "HTML",
+        }
+    ]
     # رسالة السوق مالهاش أي مبلغ
     assert "جنيه" not in posted[0]["text"] and "EGP" not in posted[0]["text"]
 
 
 def test_a_switched_off_account_is_not_sent_a_market_alert(monkeypatch):
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:DUMMY")
-    monkeypatch.setattr(U.HTTP_SESSION, "post", lambda *a, **k: pytest.fail("ماكانش المفروض يتبعت"))
+    monkeypatch.setattr(
+        U.HTTP_SESSION, "post", lambda *a, **k: pytest.fail("ماكانش المفروض يتبعت")
+    )
     customer = alert_fanout.Recipient(CUSTOMER, "-200", False, True, False)
     assert U._send_telegram_alert_sync(ALERT, customer) is False
 
@@ -391,7 +420,9 @@ class _Adapter:
         return list(self._alerts)
 
 
-def test_the_market_loop_reaches_every_account_once_and_stops_on_the_second_run(tmp_path, monkeypatch):
+def test_the_market_loop_reaches_every_account_once_and_stops_on_the_second_run(
+    tmp_path, monkeypatch
+):
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:DUMMY")
     monkeypatch.setenv("ALERTS_ENABLED", "true")
     engine = support.ensure_sent_alerts(
@@ -401,7 +432,9 @@ def test_the_market_loop_reaches_every_account_once_and_stops_on_the_second_run(
             _row(SECOND, chat="-300", market=False),
         )
     )
-    monkeypatch.setattr(U.AlertManager.__init__, "__defaults__", (tmp_path / "c.json", None))
+    monkeypatch.setattr(
+        U.AlertManager.__init__, "__defaults__", (tmp_path / "c.json", None)
+    )
 
     posted = []
 
@@ -416,20 +449,28 @@ def test_the_market_loop_reaches_every_account_once_and_stops_on_the_second_run(
     adapter = _Adapter(engine, [ALERT])
 
     U._check_and_send_telegram_alerts_blocking(adapter)
-    assert sorted(posted) == ["-100", "-200"]   # -300 قافل تنبيهات السوق
+    assert sorted(posted) == ["-100", "-200"]  # -300 قافل تنبيهات السوق
     assert "2" in U.ALERT_SUMMARY
 
     posted.clear()
     U._check_and_send_telegram_alerts_blocking(adapter)
-    assert posted == []                          # نفس التنبيه مابيتكررش لنفس الحساب
+    assert posted == []  # نفس التنبيه مابيتكررش لنفس الحساب
 
 
-def test_the_market_loop_says_nothing_to_send_when_nobody_is_subscribed(tmp_path, monkeypatch):
+def test_the_market_loop_says_nothing_to_send_when_nobody_is_subscribed(
+    tmp_path, monkeypatch
+):
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:DUMMY")
     monkeypatch.delenv("TELEGRAM_CHAT_ID", raising=False)
-    engine = support.ensure_sent_alerts(_accounts_engine(_row(CUSTOMER, chat="-200", market=False)))
-    monkeypatch.setattr(U.AlertManager.__init__, "__defaults__", (tmp_path / "c.json", None))
-    monkeypatch.setattr(U.HTTP_SESSION, "post", lambda *a, **k: pytest.fail("ماكانش المفروض يتبعت"))
+    engine = support.ensure_sent_alerts(
+        _accounts_engine(_row(CUSTOMER, chat="-200", market=False))
+    )
+    monkeypatch.setattr(
+        U.AlertManager.__init__, "__defaults__", (tmp_path / "c.json", None)
+    )
+    monkeypatch.setattr(
+        U.HTTP_SESSION, "post", lambda *a, **k: pytest.fail("ماكانش المفروض يتبعت")
+    )
 
     U._check_and_send_telegram_alerts_blocking(_Adapter(engine, [ALERT]))
     assert "مفيش" in U.ALERT_SUMMARY
