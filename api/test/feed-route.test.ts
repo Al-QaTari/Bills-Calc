@@ -4,6 +4,10 @@ import apiThrottleSql from '../sql/019_api_throttle.sql?raw';
 import prefsSql from '../sql/022_notification_prefs.sql?raw';
 import { getFeed } from '../src/handlers/feed';
 import type { RequestContext } from '../src/request-context';
+import type { Env } from '../src/env';
+
+/** No proxy secret here: these tests call the Worker directly, as curl does. */
+const env = {} as Env;
 
 /**
  * GET /v1/feed: the public market feed the sign-in screen reads.
@@ -85,7 +89,7 @@ live('the public feed', () => {
   it('reads day-first rows and a junk row without failing', async () => {
     const db = await seeded();
     const ctx = { db: () => shim(db) } as unknown as RequestContext;
-    const response = await getFeed(new Request('https://api.example.invalid/v1/feed'), ctx);
+    const response = await getFeed(new Request('https://api.example.invalid/v1/feed'), env, ctx);
     expect(response.status).toBe(200);
     const body = (await response.json()) as Record<string, unknown>;
     // Every date the answer carries is ISO, whatever the row held.
@@ -109,7 +113,7 @@ live('the public feed', () => {
   it('reports the newest session and the same yields the snapshot reads', async () => {
     const db = await seeded();
     const ctx = { db: () => shim(db) } as unknown as RequestContext;
-    const response = await getFeed(new Request('https://api.example.invalid/v1/feed'), ctx);
+    const response = await getFeed(new Request('https://api.example.invalid/v1/feed'), env, ctx);
     expect(response.status).toBe(200);
     const body = (await response.json()) as Record<string, unknown>;
 
@@ -134,7 +138,7 @@ live('the public feed', () => {
     // only ever produce the 20th.
     const db = await seeded();
     const ctx = { db: () => shim(db) } as unknown as RequestContext;
-    const response = await getFeed(new Request('https://api.example.invalid/v1/feed'), ctx);
+    const response = await getFeed(new Request('https://api.example.invalid/v1/feed'), env, ctx);
     expect(response.status).toBe(200);
     const body = (await response.json()) as Record<string, unknown>;
     expect(body['data_as_of']).toBe('2026-12-13');
@@ -155,7 +159,7 @@ live('the public feed', () => {
   it('carries no account, bill or session data', async () => {
     const db = await seeded();
     const ctx = { db: () => shim(db) } as unknown as RequestContext;
-    const response = await getFeed(new Request('https://api.example.invalid/v1/feed'), ctx);
+    const response = await getFeed(new Request('https://api.example.invalid/v1/feed'), env, ctx);
     const text = await response.text();
     // The seeded account's subject and email must not be reachable from here.
     expect(text).not.toContain('sub-secret');

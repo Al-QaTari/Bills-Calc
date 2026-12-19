@@ -62,7 +62,7 @@ interface Route {
 
 export const routes: Route[] = [
   { method: 'GET', pattern: /^\/v1\/health$/, handler: (_r, env) => Promise.resolve(health(env)) },
-  { method: 'GET', pattern: /^\/v1\/feed$/, handler: (r, env, _p, ctx) => getFeed(r, ctx) },
+  { method: 'GET', pattern: /^\/v1\/feed$/, handler: (r, env, _p, ctx) => getFeed(r, env, ctx) },
   { method: 'POST', pattern: /^\/v1\/auth\/google$/, handler: (r, env, _p, ctx) => postGoogle(r, env, ctx) },
   { method: 'POST', pattern: /^\/v1\/auth\/code$/, handler: (r, env, _p, ctx) => postClaimCode(r, env, ctx) },
   { method: 'GET', pattern: /^\/v1\/me$/, handler: (r, env, _p, ctx) => getMe(r, env, ctx) },
@@ -153,6 +153,31 @@ export const routes: Route[] = [
   },
 ];
 
+/**
+ * Headers every answer carries, whatever its status.
+ *
+ * The Worker answers JSON and files and never a page, so the policy is the
+ * strictest one available: nothing may be loaded or framed from it, and no
+ * base or form target may be adopted. HSTS is what keeps the first request of
+ * a visit from travelling over http before the redirect happens, and nosniff
+ * stops a browser from guessing a type this API did not declare.
+ */
+const CONTENT_SECURITY_POLICY =
+  "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+
+function securityHeaders(response: Response): Response {
+  const headers = new Headers(response.headers);
+  headers.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  headers.set('Content-Security-Policy', CONTENT_SECURITY_POLICY);
+  headers.set('X-Content-Type-Options', 'nosniff');
+  headers.set('Referrer-Policy', 'no-referrer');
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
 function match(method: string, pathname: string): { route: Route; params: Params } | null {
   for (const route of routes) {
     if (route.method !== method) continue;
@@ -242,8 +267,10 @@ export default {
 
     if (request.method.toUpperCase() === 'OPTIONS') {
       close();
-      return applyCachePolicy(
-        new Response(null, { status: 204, headers: corsHeaders(origin, allowed) }),
+      return securityHeaders(
+        applyCachePolicy(
+          new Response(null, { status: 204, headers: corsHeaders(origin, allowed) }),
+        ),
       );
     }
 
@@ -276,6 +303,6 @@ export default {
     // Close the request's connection after the response is on its way, then make
     // sure nothing downstream may store the result.
     close();
-    return applyCachePolicy(withCors(response, origin, allowed));
+    return securityHeaders(applyCachePolicy(withCors(response, origin, allowed)));
   },
 };

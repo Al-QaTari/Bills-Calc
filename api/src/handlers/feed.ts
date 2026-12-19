@@ -3,6 +3,7 @@ import { PUBLIC_CACHE_HEADER } from '../cache';
 import { enforceFeedLimit } from '../api-throttle';
 import { TENORS } from '../market';
 import type { RequestContext } from '../request-context';
+import type { Env } from '../env';
 
 /**
  * GET /v1/feed: the public market feed.
@@ -76,11 +77,11 @@ function addDays(isoDate: string, days: number): string {
   return date.toISOString().slice(0, 10);
 }
 
-export async function getFeed(request: Request, ctx: RequestContext): Promise<Response> {
+export async function getFeed(request: Request, env: Env, ctx: RequestContext): Promise<Response> {
   // This is the only route that reads the database without a session, so it is the
   // only one a stranger can hammer. One counter per address, sixty a minute, and a
   // refusal costs one write and never reaches the query below.
-  await enforceFeedLimit(ctx.db(), request);
+  await enforceFeedLimit(ctx.db(), request, env);
 
   // `auction_date_key` is the same function the snapshot's queries use, and it
   // is what turns both source formats (2026-12-13 and 13/12/2026) into one ISO

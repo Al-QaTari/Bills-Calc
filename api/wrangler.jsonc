@@ -34,4 +34,8 @@
   //   ADMIN_GOOGLE_SUB his Google subject id
   //   TELEGRAM_BOT_TOKEN  BotFather token for the notification bot
 //   TELEGRAM_WEBHOOK_SECRET  the secret in the webhook URL
+  //   PROXY_TOKEN      the same value as API_PROXY_TOKEN on the Pages project.
+  //                    While it is unset, the per-address limits key on
+  //                    cf-connecting-ip, which behind the Pages proxy is the
+  //                    proxy's own address: every visitor shares one bucket.
 }

@@ -102,7 +102,7 @@ live('the code route', () => {
     });
 
     // Six failures spend the window.
-    const subject = accountSubject(request, ACCOUNT);
+    const subject = accountSubject(request, ACCOUNT, env);
     for (let i = 0; i < 6; i += 1) await recordFailure(shim(db), subject);
 
     const response = await postClaimCode(request, env, ctx).catch((error: unknown) => {

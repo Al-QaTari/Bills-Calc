@@ -1,4 +1,5 @@
 import type { Sql } from './db';
+import { clientAddress } from './client-address';
 
 /**
  * The durable half of sign-in rate limiting.
@@ -87,15 +88,15 @@ export async function clearThrottle(sql: Sql, subject: string): Promise<void> {
  * behind the same address, and the same account cannot be attacked from many
  * addresses without each one being counted.
  */
-export function accountSubject(request: Request, accountId: string): string {
-  return `${ipSubject(request)}|acct:${accountId}`;
+export function accountSubject(
+  request: Request,
+  accountId: string,
+  env: { PROXY_TOKEN?: string },
+): string {
+  return `${ipSubject(request, env)}|acct:${accountId}`;
 }
 
-/** The subject for the Google route: the caller's address, as Cloudflare saw it. */
-export function ipSubject(request: Request): string {
-  const ip =
-    request.headers.get('cf-connecting-ip') ??
-    request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ??
-    'unknown';
-  return `ip:${ip}`;
+/** The subject for the Google route: the caller's address (src/client-address.ts). */
+export function ipSubject(request: Request, env: { PROXY_TOKEN?: string }): string {
+  return `ip:${clientAddress(request, env)}`;
 }
