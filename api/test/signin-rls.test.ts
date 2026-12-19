@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import accountsSql from '../sql/001_accounts.sql?raw';
+import appSettingsSql from '../sql/039_multi_account_switch.sql?raw';
 import consentSql from '../sql/008_consent.sql?raw';
 import deviceSql from '../sql/003_sessions_devices.sql?raw';
 import isolationSql from '../sql/004_isolation_policies.sql?raw';
@@ -100,6 +101,8 @@ async function seeded(): Promise<PGliteLike> {
   // The sign-in lookup: the one read that cannot run inside an account scope,
   // because the subject arrives before the account id is known.
   await db.exec(lookupSql);
+  await db.exec(appSettingsSql);
+  await db.query(`update app_settings set value = '1' where key = 'multi_account_enabled'`);
   return db;
 }
 

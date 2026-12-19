@@ -30,6 +30,8 @@ import deviceIdentitySql from '../sql/034_device_identity.sql?raw';
 import subscriptionLogSql from '../sql/036_subscription_log.sql?raw';
 import renewalNoticeSql from '../sql/037_renewal_notice.sql?raw';
 import sessionVersionBumpSql from '../sql/038_session_version_bump.sql?raw';
+import appSettingsSql from '../sql/039_multi_account_switch.sql?raw';
+import telegramLinkCustomerSql from '../sql/040_telegram_link_customer.sql?raw';
 import type { Sql } from '../src/db';
 
 /**
@@ -120,7 +122,7 @@ export async function migrated(): Promise<PGliteLike> {
     authLookupSql, telegramLinkSql, expireSql, apiThrottleSql, auditReadSql,
     trashPurgeSql, prefsSql, readOnlySql, idempotencySql, telegramCodeHashSql, narrowPoliciesSql, narrowSessionCodeSql,
     codeGrantDaysSql, accountsPolicyNarrowSql, deviceIdentitySql, subscriptionLogSql, renewalNoticeSql,
-    sessionVersionBumpSql,
+    sessionVersionBumpSql, appSettingsSql, telegramLinkCustomerSql,
   ]) {
     await db.exec(file);
   }

@@ -5,6 +5,7 @@ import auditReadSql from '../sql/020_admin_audit_read.sql?raw';
 import isolationSql from '../sql/004_isolation_policies.sql?raw';
 import narrowSessionCodeSql from '../sql/027_narrow_session_code_policies.sql?raw';
 import codeGrantDaysSql from '../sql/030_code_grant_days.sql?raw';
+import appSettingsSql from '../sql/039_multi_account_switch.sql?raw';
 import consentSql from '../sql/008_consent.sql?raw';
 import sessionsSql from '../sql/003_sessions_devices.sql?raw';
 import { postLogout, requireSession } from '../src/handlers/auth';
@@ -91,6 +92,10 @@ async function seeded(userState: string) {
   await db.exec(isolationSql);
   await db.exec(narrowSessionCodeSql);
   await db.exec(codeGrantDaysSql);
+  // The customer surface switch: this file drives admin routes that create and
+  // activate a second account, so the gate is open for the length of the test.
+  await db.exec(appSettingsSql);
+  await db.query(`update app_settings set value = '1' where key = 'multi_account_enabled'`);
   await db.query(`insert into accounts (id, google_sub, email, name, state, is_admin, session_version)
     values ($1::uuid, 'sub-admin', 'a@example.com', 'مدير', 'active', true, 1)`, [ADMIN]);
   await db.query(`insert into accounts (id, google_sub, email, name, state, is_admin, session_version)

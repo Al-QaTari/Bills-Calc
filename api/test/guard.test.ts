@@ -1,45 +1,40 @@
 import { describe, expect, it } from 'vitest';
-import { assertMultiAccountEnabled, mayCreateAccount } from '../src/accounts';
+import { mayCreateAccount } from '../src/accounts';
 import { provisioningError } from '../src/handlers/auth';
 import type { Env } from '../src/env';
 
 const base = { ADMIN_GOOGLE_SUB: 'admin-sub' } as Env;
 const identity = (sub: string) => ({ sub, email: `${sub}@example.com`, emailVerified: true, name: sub });
 
+/**
+ * The guard that decides whether an identity may have an account at all.
+ *
+ * Since sql/039 the answer for anyone but him comes from the gate (the one row
+ * in app_settings), which is read once by the caller and passed in here, so this
+ * stays a pure function and the whole gate is proved against a real database in
+ * gate.test.ts.
+ */
 describe('the single-account guard', () => {
-  it('lets his own identity in while multi-account is off', () => {
-    const env = { ...base, MULTI_ACCOUNT_ENABLED: '0' } as Env;
-    expect(mayCreateAccount(env, identity('admin-sub'))).toEqual({ allowed: true, isAdmin: true });
+  it('lets his own identity in with the gate closed', () => {
+    expect(mayCreateAccount(base, identity('admin-sub'), false)).toEqual({ allowed: true, isAdmin: true });
   });
 
-  it('refuses a stranger while multi-account is off', () => {
-    const env = { ...base, MULTI_ACCOUNT_ENABLED: '0' } as Env;
-    expect(mayCreateAccount(env, identity('someone-else'))).toEqual({ allowed: false, isAdmin: false });
-  });
-
-  it('refuses a stranger when the flag is missing entirely', () => {
-    const env = { ADMIN_GOOGLE_SUB: 'admin-sub' } as Env;
-    expect(mayCreateAccount(env, identity('someone-else')).allowed).toBe(false);
+  it('refuses a stranger while the gate is closed', () => {
+    expect(mayCreateAccount(base, identity('someone-else'), false)).toEqual({ allowed: false, isAdmin: false });
   });
 
   it('refuses everyone but him when no admin sub is configured', () => {
-    const env = { MULTI_ACCOUNT_ENABLED: '0' } as Env;
-    expect(mayCreateAccount(env, identity('admin-sub')).allowed).toBe(false);
+    expect(mayCreateAccount({} as Env, identity('admin-sub'), true).allowed).toBe(false);
   });
 
-  it('allows a pending customer only when the flag is on', () => {
-    const env = { ...base, MULTI_ACCOUNT_ENABLED: '1' } as Env;
-    expect(mayCreateAccount(env, identity('someone-else'))).toEqual({ allowed: true, isAdmin: false });
+  it('allows a stranger only when the gate is open', () => {
+    expect(mayCreateAccount(base, identity('someone-else'), true)).toEqual({ allowed: true, isAdmin: false });
   });
 
-  it('blocks admin actions that could activate a second account while the flag is off', () => {
-    expect(() => assertMultiAccountEnabled({ MULTI_ACCOUNT_ENABLED: '0' } as Env)).toThrowError(
-      /تعدد الحسابات/,
-    );
-    expect(() => assertMultiAccountEnabled({ MULTI_ACCOUNT_ENABLED: '1' } as Env)).not.toThrow();
+  it('treats a blank admin sub as unconfigured', () => {
+    expect(mayCreateAccount({ ADMIN_GOOGLE_SUB: '   ' } as Env, identity('admin-sub'), true).allowed).toBe(false);
   });
 });
-
 
 describe('what a stranger is told when refused', () => {
   it('says nothing but "not registered" once the deployment is configured', () => {

@@ -15,6 +15,7 @@ import apiThrottleSql from '../sql/019_api_throttle.sql?raw';
 import prefsSql from '../sql/022_notification_prefs.sql?raw';
 import idempotencySql from '../sql/024_bill_idempotency.sql?raw';
 import codeGrantDaysSql from '../sql/030_code_grant_days.sql?raw';
+import appSettingsSql from '../sql/039_multi_account_switch.sql?raw';
 import deviceIdentitySql from '../sql/034_device_identity.sql?raw';
 import { assemble, etagFor, getSnapshot, loadMarketRows } from '../src/handlers/snapshot';
 import { postBill, postSecondaryPreview } from '../src/handlers/ledger';
@@ -122,6 +123,8 @@ async function migrated(): Promise<PGliteLike> {
   // 024 adds the create key the insert now writes; the table above is the real
   // one without it, which is exactly the state his database was in.
   await db.exec(idempotencySql);
+  // 039: the switch. No bills_api role exists in this schema, which 039 guards for.
+  await db.exec(appSettingsSql);
   return db;
 }
 
@@ -167,6 +170,7 @@ const UA = 'Flutter/3.24 (dart:io)';
 
 async function seeded() {
   const db = await migrated();
+  await db.query(`update app_settings set value = '1' where key = 'multi_account_enabled'`);
   await db.query(
     `insert into accounts (id, google_sub, email, name, state, is_admin, paid_until)
      values ($1::uuid, 'sub-admin', 'a@example.com', 'محمد', 'active', true, $3::date),

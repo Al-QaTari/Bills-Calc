@@ -31,6 +31,7 @@ const ISO_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
 
 async function seeded(): Promise<{ db: PGliteLike; ctx: RequestContext; pending: string; active: string }> {
   const db = await migrated();
+  await db.query(`update app_settings set value = '1' where key = 'multi_account_enabled'`);
   await db.query(
     `insert into accounts (id, google_sub, email, name, state, is_admin, session_version, created_at)
      values ($1::uuid, 'sub-pending', 'p@example.com', 'طالب', 'pendingApproval', false, 1,

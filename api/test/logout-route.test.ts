@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import accountsSql from '../sql/001_accounts.sql?raw';
+import appSettingsSql from '../sql/039_multi_account_switch.sql?raw';
 import consentSql from '../sql/008_consent.sql?raw';
 import sessionsSql from '../sql/003_sessions_devices.sql?raw';
 import apiThrottleSql from '../sql/019_api_throttle.sql?raw';
@@ -62,6 +63,8 @@ live('a sign-out ends the session on the route itself', () => {
   await db.exec(prefsSql);
     await db.exec(consentSql);
     await db.exec(sessionsSql);
+  await db.exec(appSettingsSql);
+  await db.query(`update app_settings set value = '1' where key = 'multi_account_enabled'`);
     await db.query(
       `insert into accounts (id, google_sub, email, name, state, is_admin, session_version)
        values ($1::uuid, 'sub-1', 'a@example.com', 'مستخدم', 'active', false, 1)`,
