@@ -1,5 +1,6 @@
 import { ApiError } from './errors';
 import type { Sql } from './db';
+import { clientAddress } from './client-address';
 
 /**
  * The per-account ceiling on the rest of the API.
@@ -51,12 +52,18 @@ export async function enforceApiLimit(sql: Sql, accountId: string): Promise<ApiL
  * same table as the per-account window (the daily cron prunes both). A refused
  * caller costs one write and never reaches the 4000-row query.
  */
-export async function enforceFeedLimit(sql: Sql, request: Request): Promise<ApiLimitState> {
-  const ip =
-    request.headers.get('cf-connecting-ip') ??
-    request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ??
-    'unknown';
-  return countAndRefuse(sql, `feed:${ip}`, FEED_WINDOW_SECONDS, FEED_WINDOW_REQUESTS, 'عنوان');
+export async function enforceFeedLimit(
+  sql: Sql,
+  request: Request,
+  env: { PROXY_TOKEN?: string },
+): Promise<ApiLimitState> {
+  return countAndRefuse(
+    sql,
+    `feed:${clientAddress(request, env)}`,
+    FEED_WINDOW_SECONDS,
+    FEED_WINDOW_REQUESTS,
+    'عنوان',
+  );
 }
 
 /** The window itself: one row per subject, bumped in one statement. */

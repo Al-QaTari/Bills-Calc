@@ -25,6 +25,13 @@ export interface Env {
   DB?: Hyperdrive;
   SERVICE_VERSION?: string;
   /**
+   * The shared secret the Pages proxy sends as `x-bills-proxy-token` next to the
+   * visitor's address in `x-bills-client-ip` (src/client-address.ts). Unset means
+   * the Worker keeps keying on cf-connecting-ip, which behind the proxy puts every
+   * visitor in one bucket.
+   */
+  PROXY_TOKEN?: string;
+  /**
    * Fine-grained GitHub token, Actions: write on the Bills-Calc repository only.
    * Absent is a normal state: /v1/admin/scrape then refuses with an honest error.
    */

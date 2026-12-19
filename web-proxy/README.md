@@ -28,12 +28,21 @@ The only two things it touches are the headers it must:
   would let one caller spend another caller's budget, or make every customer
   share one bucket behind the proxy.
 
-## The one thing an operator sets
+## The two things an operator sets
 
 `API_ORIGIN` on the Pages project: the Worker's origin, no trailing slash, for
 example `https://bills-calc-api.<account>.workers.dev`. Set it in the Pages
 project's environment variables (Production and Preview separately) or in the
 project's `wrangler.toml` under `[vars]`.
+
+`API_PROXY_TOKEN` on the Pages project, and the same string as the Worker secret
+`PROXY_TOKEN`. Cloudflare sets `cf-connecting-ip` on the Pages subrequest itself,
+so the address the Function writes there is replaced by the proxy's own, and the
+Worker cannot key a per-address limit on it (measured 2026-12-18: six failed
+sign-ins from one visitor locked a second one out). With the token set, the
+Function sends the visitor's address in `x-bills-client-ip` and the token in
+`x-bills-proxy-token`, and `api/src/client-address.ts` believes the address only
+when the token matches. Unset, nothing changes and the old behaviour stays.
 
 There is no default on purpose: a proxy pointing at a guessed host is worse than
 one that refuses to start. With `API_ORIGIN` unset the route answers 502 and logs

@@ -4,6 +4,10 @@ import { apiRequest, migrated, PGlite, pgliteSql, type PGliteLike } from './harn
 import { getFeed } from '../src/handlers/feed';
 import { FEED_WINDOW_REQUESTS } from '../src/api-throttle';
 import type { RequestContext } from '../src/request-context';
+import type { Env } from '../src/env';
+
+/** No proxy secret here: these tests call the Worker directly, as curl does. */
+const env = {} as Env;
 
 /**
  * The public feed: it may be cached, and it may not be hammered.
@@ -58,14 +62,14 @@ live('the feed refuses a flood from one address', () => {
       apiRequest('/v1/feed', { method: 'GET', headers: { 'cf-connecting-ip': '203.0.113.9' } });
 
     for (let call = 1; call <= FEED_WINDOW_REQUESTS; call += 1) {
-      const response = await getFeed(request(), ctx);
+      const response = await getFeed(request(), env, ctx);
       expect(response.status).toBe(200);
     }
-    await expect(getFeed(request(), ctx)).rejects.toMatchObject({ status: 429, code: 'rate_limited' });
+    await expect(getFeed(request(), env, ctx)).rejects.toMatchObject({ status: 429, code: 'rate_limited' });
 
     // Another address is unaffected: the window is per caller, not global.
     const other = apiRequest('/v1/feed', { method: 'GET', headers: { 'cf-connecting-ip': '203.0.113.10' } });
-    expect((await getFeed(other, ctx)).status).toBe(200);
+    expect((await getFeed(other, env, ctx)).status).toBe(200);
     await db.close();
   });
 });

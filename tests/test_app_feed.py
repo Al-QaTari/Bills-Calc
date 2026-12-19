@@ -449,45 +449,40 @@ def _sync_job():
     return doc["jobs"]["sqlite-sync"]
 
 
-def test_the_workflow_builds_the_feed_between_the_sync_and_the_commit():
+def test_the_workflow_no_longer_builds_the_feed():
+    """الملف مش بيتولد في الـworkflow: التطبيق بيقرا /v1/feed، ومفيش قارئ للملف.
+
+    الملف نفسه سايب في المستودع كصورة مجمّدة (نسخة APK قديمة ممكن تجيبه)،
+    فالسكربت بيفضل موجود كأداة يدوية، لكن مفيش خطوة بتبنيه ولا بتكوميته.
+    """
     steps = _sync_job()["steps"]
-    names = [s.get("name") for s in steps]
     ids = {s.get("id"): s for s in steps if s.get("id")}
-    assert set(ids) >= {"sync", "export", "commit"}
-    assert names.index(ids["export"]["name"]) > names.index(ids["sync"]["name"])
-    assert names.index(ids["commit"]["name"]) > names.index(ids["export"]["name"])
-    assert "continue-on-error" not in ids["export"]
-    assert ids["export"]["env"]["POSTGRES_URI"] == "${{ secrets.POSTGRES_URI }}"
-    assert "export_app_feed.py" in ids["export"]["run"]
+    assert "export" not in ids
+    assert not any("export_app_feed.py" in (s.get("run") or "") for s in steps)
 
 
-def test_the_commit_covers_both_files_and_both_changed_flags():
+def test_the_commit_covers_the_sqlite_copy_only():
     steps = _sync_job()["steps"]
     commit = next(s for s in steps if s.get("id") == "commit")
-    pattern = commit["with"]["file_pattern"]
-    assert "data/cbe_historical_data.db" in pattern
-    assert "data/app_feed.json" in pattern
-    condition = commit["if"]
-    assert "steps.sync.outputs.changed" in condition
-    assert "steps.export.outputs.changed" in condition
-    assert "||" in condition
+    assert commit["with"]["file_pattern"] == "data/cbe_historical_data.db"
+    assert commit["if"] == "steps.sync.outputs.changed == 'true'"
 
 
-def test_the_workflow_checks_out_the_files_the_exporter_needs():
+def test_the_workflow_checks_out_the_files_the_sync_needs():
     steps = _sync_job()["steps"]
     sparse = steps[0]["with"]["sparse-checkout"]
     for needed in (
         "constants.py",
-        "scripts/export_app_feed.py",
-        "data/app_feed.json",
         "data/cbe_historical_data.db",
         "scripts/sync_sqlite_copy.py",
     ):
         assert needed in sparse
+    assert "data/app_feed.json" not in sparse
+    assert "scripts/export_app_feed.py" not in sparse
 
 
-def test_the_failure_alert_can_name_the_export_failure():
+def test_the_failure_alert_no_longer_names_an_export_step():
     steps = _sync_job()["steps"]
     step = next(s for s in steps if "--notify-failure" in (s.get("run") or ""))
-    assert step["env"]["EXPORT_OUTCOME"] == "${{ steps.export.outcome }}"
-    assert "ملف بيانات التطبيق" in step["run"]
+    assert "EXPORT_OUTCOME" not in step["env"]
+    assert "ملف بيانات التطبيق" not in step["run"]

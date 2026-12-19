@@ -55,4 +55,8 @@ backups/
 
 # صور الأخطاء اللي بيطلّعها السكرابر (DEBUG)
 debug/
-api-full.patch
+# Patch files: hand-delivered fixes are text he applies in the terminal, and
+# they are not part of the program. One pattern instead of one line per file,
+# which is how api-full.patch ended up here and the next one did not.
+*.patch
+*.diff

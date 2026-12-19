@@ -159,7 +159,7 @@ export async function postGoogle(request: Request, env: Env, ctx: RequestContext
   // Before any crypto and before Google is called: is this caller allowed to
   // try at all? The row lives in the database, so it follows the address across
   // colos and isolates, and it grows with every failure.
-  const subject = ipSubject(request);
+  const subject = ipSubject(request, env);
   const state = await checkThrottle(ctx.db(), subject);
   if (state.blocked) {
     throw new ApiError(
@@ -307,7 +307,7 @@ export async function postClaimCode(request: Request, env: Env, ctx: RequestCont
   }
   // أ٠٤: six attempts per ten minutes, keyed by the address and the account
   // together, checked before the code table is touched.
-  const throttleSubject = accountSubject(request, session.account.id);
+  const throttleSubject = accountSubject(request, session.account.id, env);
   const throttle = await checkThrottle(ctx.db(), throttleSubject);
   if (throttle.blocked) {
     throw new ApiError(429, 'rate_limited', 'محاولات كثيرة على هذا الحساب. حاول بعد قليل.', {

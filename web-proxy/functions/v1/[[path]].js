@@ -9,9 +9,13 @@
  *
  * What it must not do: change anything. The method, the body and the response go
  * through as they are, Set-Cookie included: not rewritten, not re-set, not
- * dropped. The only two things this file touches are the Host header, which
- * cannot be forwarded, and the client IP headers, which must describe the real
- * connection rather than whatever the client sent.
+ * dropped. The only things this file touches are the Host header, which cannot be
+ * forwarded, and the client IP headers, which must describe the real connection
+ * rather than whatever the client sent. It also sets `x-bills-client-ip` and,
+ * when API_PROXY_TOKEN is set on the Pages project, `x-bills-proxy-token`: on a
+ * Pages subrequest Cloudflare replaces `cf-connecting-ip` with the proxy's own
+ * address, so the Worker needs a header of its own to key the per-address limits
+ * on (api/src/client-address.ts).
  *
  * The upstream comes from the API_ORIGIN environment variable on the Pages
  * project. No default: a proxy pointing at a guessed host is worse than a proxy
@@ -42,11 +46,23 @@ export async function onRequest(context) {
   // x-forwarded-for is discarded first, then both headers are set from that one
   // address, so the Worker cannot end up keying every customer on the proxy.
   const clientIp = request.headers.get("cf-connecting-ip");
+  // Both of these are the proxy's to set, so the page's own copies go first.
+  headers.delete("x-bills-client-ip");
+  headers.delete("x-bills-proxy-token");
   headers.delete("x-forwarded-for");
   if (clientIp) {
     headers.set("cf-connecting-ip", clientIp);
     headers.set("x-forwarded-for", clientIp);
+    // Cloudflare overwrites cf-connecting-ip on the subrequest with the proxy's
+    // own address, so the Worker cannot read the visitor's address from it.
+    // Measured 2026-12-18: six failed sign-ins from one visitor locked a second
+    // visitor out, because both were counted under one subject. This header
+    // carries the edge-recorded address, and the token is what makes the Worker
+    // believe it (api/src/client-address.ts).
+    headers.set("x-bills-client-ip", clientIp);
   }
+  const proxyToken = String((env && env.API_PROXY_TOKEN) || "").trim();
+  if (proxyToken) headers.set("x-bills-proxy-token", proxyToken);
 
   const init = {
     method: request.method,

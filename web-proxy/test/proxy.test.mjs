@@ -177,3 +177,31 @@ test("_routes.json sends only /v1 to the Function, so static assets stay static"
   assert.deepEqual(routes.include, ["/v1/*"]);
   assert.deepEqual(routes.exclude, []);
 });
+
+test("the visitor's address travels in x-bills-client-ip, and the page cannot choose it", async () => {
+  upstream.seen.length = 0;
+  await call(
+    "/v1/feed",
+    {
+      method: "GET",
+      headers: {
+        "cf-connecting-ip": "203.0.113.7",
+        "x-bills-client-ip": "10.0.0.9",
+        "x-bills-proxy-token": "not-the-token",
+      },
+    },
+    { API_ORIGIN: upstream.origin, API_PROXY_TOKEN: "s3cret" },
+  );
+  assert.equal(upstream.seen[0].headers["x-bills-client-ip"], "203.0.113.7");
+  assert.equal(upstream.seen[0].headers["x-bills-proxy-token"], "s3cret");
+});
+
+test("without API_PROXY_TOKEN no token header is sent, and the address header alone decides nothing", async () => {
+  upstream.seen.length = 0;
+  await call("/v1/feed", {
+    method: "GET",
+    headers: { "cf-connecting-ip": "203.0.113.7", "x-bills-proxy-token": "forged" },
+  });
+  assert.equal(upstream.seen[0].headers["x-bills-proxy-token"], undefined);
+  assert.equal(upstream.seen[0].headers["x-bills-client-ip"], "203.0.113.7");
+});
