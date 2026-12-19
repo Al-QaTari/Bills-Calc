@@ -153,8 +153,6 @@ export interface SessionSummary {
   devicesCount: number;
   /** Valid session rows, which is a different question: one device can hold several. */
   sessionsCount: number;
-  /** The previous sign-in, not this one. */
-  lastLoginAt: string | null;
 }
 
 /**
@@ -191,15 +189,14 @@ export function summarizeSessions(
     valid.map((row) => (row.deviceId ?? '').trim() || (row.userAgent ?? '').trim() || 'unknown'),
   );
 
-  // The previous login is the newest valid sign-in that is not this request's own.
-  // Without a current session id, the newest row is assumed to be this one.
-  const others = options.currentSessionId
-    ? valid.filter((row) => row.id !== options.currentSessionId)
-    : valid.slice(1);
-
+  // No last-login here on purpose. It used to be «the newest valid sign-in that
+  // is not this request's own», which meant the customer's own newest sign-in was
+  // always excluded: «آخر دخول» never moved when he signed in again, and it could
+  // show another device's login as his. The account row carries the real stamp
+  // (accounts.last_login_at, written on every sign-in), and the snapshot reads it
+  // from there.
   return {
     devicesCount: devices.size,
     sessionsCount: valid.length,
-    lastLoginAt: others[0]?.createdAt ?? null,
   };
 }

@@ -227,7 +227,11 @@ async function notificationsBlock(tx: Sql, account: Account, currentSessionId: s
     createdAt: row.created_at,
   }));
 
-  const lastLoginAt = sessions.lastLoginAt;
+  // The customer's own last sign-in, stamped on the account row at every Google
+  // sign-in (accounts.ts recordSession) and at a code claim. This used to be
+  // summarizeSessions' «previous login», so signing in again never moved it and a
+  // sign-out left the old time on screen.
+  const lastLoginAt = account.lastLoginAt ?? null;
   return {
     telegramStatus: account.telegramChatId ? 'مفعّل' : 'متوقف',
     lastLoginAt,

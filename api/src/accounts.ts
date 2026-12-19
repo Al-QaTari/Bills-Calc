@@ -25,6 +25,14 @@ export interface Account {
    * returns, and null only if an old row has no value.
    */
   createdAt?: string | null;
+  /**
+   * The account's own last sign-in, stamped on every successful Google sign-in
+   * (recordSession) and on a code claim. ISO-8601 in UTC, null on a row that has
+   * never been stamped. This is what «آخر دخول» shows: it is the customer's own
+   * login, not somebody else's session. Optional so a hand-built Account in a
+   * test does not have to carry it; every row read from the database does.
+   */
+  lastLoginAt?: string | null;
   /** Shared yield alerts (a new auction landed). Switchable. */
   notifyMarket: boolean;
   /** Maturity alerts about this account's own bills. Switchable. */
@@ -62,6 +70,7 @@ interface AccountRow {
   telegram_chat_id: string | null;
   consent_at: string | null;
   created_at: string | null;
+  last_login_at: string | null;
   notify_market: boolean;
   notify_maturity: boolean;
 }
@@ -79,6 +88,7 @@ function toAccount(row: AccountRow): Account {
     telegramChatId: row.telegram_chat_id,
     consentAt: row.consent_at ?? null,
     createdAt: row.created_at ?? null,
+    lastLoginAt: row.last_login_at ?? null,
     // A row that predates 022 reads as "on", which is what it was receiving.
     notifyMarket: row.notify_market ?? true,
     notifyMaturity: row.notify_maturity ?? true,
@@ -99,6 +109,7 @@ export function selectAccountById(q: Sql, id: string) {
            is_admin, session_version, telegram_chat_id,
            consent_at::text as consent_at,
            to_char(created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as created_at,
+           to_char(last_login_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as last_login_at,
            notify_market, notify_maturity
     from accounts where id = ${id}::uuid limit 1`;
 }
@@ -140,6 +151,7 @@ export function postgresAccounts(sql: Sql): AccountStore {
                   is_admin, session_version, telegram_chat_id,
                   consent_at::text as consent_at,
                   to_char(created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as created_at,
+                  to_char(last_login_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as last_login_at,
                   notify_market, notify_maturity`);
       const row = rows[0];
       if (!row) throw new ApiError(500, 'account_create_failed', 'تعذّر إنشاء الحساب.');
