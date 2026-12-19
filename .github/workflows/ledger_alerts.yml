@@ -30,16 +30,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      # checkout كامل عن قصد، مش قايمة ملفات مختصرة.
+      #
+      # القايمة اللي كانت هنا كانت بتسمّي 6 ملفات، ولازم تسمّي كمان كل موديول
+      # السكربت بيستورده. f55e293 ضاف `import alert_fanout` لـ
+      # scripts/ledger_maturity_alert.py ونسي يضيف alert_fanout.py للقايمة،
+      # والتشغيلة #83 (19/12) وقعت على الـrunner بـ ModuleNotFoundError
+      # والملف موجود في الريبو. الشجرة كلها 3.6 ميجا، فالـcheckout الكامل
+      # أرخص من قايمة لازم تتحدّث مع كل استيراد جديد.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          sparse-checkout: |
-            ledger.py
-            db_access.py
-            constants.py
-            timeutil.py
-            scripts/ledger_maturity_alert.py
-            scripts/heartbeat.py
-          sparse-checkout-cone-mode: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.11'
