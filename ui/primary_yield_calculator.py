@@ -1,8 +1,8 @@
 # ui/primary_yield_calculator.py
 import logging
+from datetime import date
 
 import streamlit as st
-from datetime import date
 
 import constants as C
 import ledger

@@ -135,7 +135,9 @@ def test_a_save_from_a_stale_screen_is_refused():
 
     # الشاشة القديمة بتحفظ بنسخة ١: بيترفض، والقيمة الجديدة بتفضل.
     with pytest.raises(ledger.VersionConflict):
-        store.update_row(bill_id, {"note": "من الشاشة القديمة", "version": seen["version"]})
+        store.update_row(
+            bill_id, {"note": "من الشاشة القديمة", "version": seen["version"]}
+        )
     assert store.list_all()[0]["note"] == "تعديل حد تاني"
 
     # والنسخة الصح بتعدي وبتزوّد الرقم.

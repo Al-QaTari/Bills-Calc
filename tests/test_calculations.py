@@ -164,8 +164,12 @@ class TestSecondarySale:
         assert results.custody_fee == pytest.approx(2.19, abs=0.01)
         # الصافي بعد الضريبة والعمولتين، واللي بيوصل حسابه.
         assert results.net_profit == pytest.approx(2006.21, abs=0.01)
-        assert results.sale_price - results.tax_amount - results.sale_fee - results.custody_fee == pytest.approx(
-            96086.04, abs=0.01
+        assert (
+            results.sale_price
+            - results.tax_amount
+            - results.sale_fee
+            - results.custody_fee
+            == pytest.approx(96086.04, abs=0.01)
         )
 
         # ونفس القاعدة بصياغته: ضريبة الأجل كامل ناقص ضريبة المشتري.
@@ -196,7 +200,10 @@ class TestSecondarySale:
         assert results.custody_fee == pytest.approx(4.93, abs=0.01)
         assert results.net_profit == pytest.approx(4178.5934, abs=0.01)
         assert results.net_profit == pytest.approx(
-            results.gross_profit - results.tax_amount - results.sale_fee - results.custody_fee
+            results.gross_profit
+            - results.tax_amount
+            - results.sale_fee
+            - results.custody_fee
         )
 
     def test_loss_scenario(self):
@@ -272,7 +279,9 @@ class TestSecondarySale:
         # 100,000 × ٠٫١٪ = ١٠٠، والحد الأدنى في الإعدادات ٢٠٠ فبيغلب.
         assert results.sale_fee == pytest.approx(200.00, abs=0.01)
         # الحفظ بنسبة الإعدادات: ١٠٠٬٠٠٠ × ٠٫١٪ × ٤٠ ÷ ٣٦٥.
-        assert results.custody_fee == pytest.approx(100_000 * 0.001 * 40 / 365, abs=0.01)
+        assert results.custody_fee == pytest.approx(
+            100_000 * 0.001 * 40 / 365, abs=0.01
+        )
 
         capped = analyze_secondary_sale(
             inputs,
@@ -295,7 +304,10 @@ class TestSecondarySale:
         # الصافي = الإجمالي − الضريبة − عمولة البيع − رسوم الحفظ. مفيش رسم
         # استحقاق، ولو اتخصم كان الصافي قلّ بـ١٠٠ جنيه إضافية.
         assert results.net_profit == pytest.approx(
-            results.gross_profit - results.tax_amount - results.sale_fee - results.custody_fee,
+            results.gross_profit
+            - results.tax_amount
+            - results.sale_fee
+            - results.custody_fee,
             abs=0.01,
         )
 
