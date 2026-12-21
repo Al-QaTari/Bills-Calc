@@ -35,6 +35,7 @@ from sqlalchemy import (
     func,
     insert,
     select,
+    text,
     update,
 )
 
@@ -736,16 +737,22 @@ class LedgerStore:
         """أحدث صف سريان في bill_fee_settings لتاريخ معيّن، وإلا الثوابت."""
         try:
             with self.engine.connect() as conn:
-                row = conn.execute(
-                    text(
-                        "select purchase_rate, redemption_rate, custody_annual_rate, "
-                        "purchase_cap, redemption_cap from bill_fee_settings "
-                        "where effective_on <= :d order by effective_on desc limit 1"
-                    ),
-                    {"d": on_date},
-                ).mappings().first()
+                row = (
+                    conn.execute(
+                        text(
+                            "select purchase_rate, redemption_rate, custody_annual_rate, "
+                            "purchase_cap, redemption_cap from bill_fee_settings "
+                            "where effective_on <= :d order by effective_on desc limit 1"
+                        ),
+                        {"d": on_date},
+                    )
+                    .mappings()
+                    .first()
+                )
         except Exception:  # noqa: BLE001 - جدول مش موجود على قاعدة قديمة
-            logger.warning("bill_fee_settings غير مقروء؛ الحساب على الثوابت", exc_info=True)
+            logger.warning(
+                "bill_fee_settings غير مقروء؛ الحساب على الثوابت", exc_info=True
+            )
             return dict(FEE_SETTINGS_FALLBACK)
         if not row:
             return dict(FEE_SETTINGS_FALLBACK)
@@ -763,7 +770,11 @@ class LedgerStore:
         # «version» اللي جاية جوه data هي نسخة القارئ، مش قيمة بتتكتب: بتتحول لشرط
         # على الصف (٢٧)، فلو حد عدّل بعده التعديل بيترفض بدل ما يكتب فوقه.
         raw = dict(data)
-        expected = expected_version if expected_version is not None else raw.pop("version", None)
+        expected = (
+            expected_version
+            if expected_version is not None
+            else raw.pop("version", None)
+        )
         values = {
             k: v
             for k, v in raw.items()
@@ -784,7 +795,9 @@ class LedgerStore:
                 # راكبة على نفس الاستدعاء. دلوقتي بنرفع استثناء.
                 if result.rowcount == 0:
                     still_there = conn.execute(
-                        self._scoped(select(purchases.c.id).where(purchases.c.id == row_id))
+                        self._scoped(
+                            select(purchases.c.id).where(purchases.c.id == row_id)
+                        )
                     ).first()
                     if still_there is not None and expected is not None:
                         raise VersionConflict(
@@ -1021,7 +1034,9 @@ def read_fee_settings(on_date: date, store: Any = None) -> Dict[str, float]:
     try:
         return store.fee_settings_for(on_date)
     except Exception:  # noqa: BLE001 - أي عطل في القراءة يرجّع الاحتياطي
-        logger.warning("تعذّر قراءة bill_fee_settings؛ الحساب على الثوابت", exc_info=True)
+        logger.warning(
+            "تعذّر قراءة bill_fee_settings؛ الحساب على الثوابت", exc_info=True
+        )
         return dict(FEE_SETTINGS_FALLBACK)
 
 
@@ -1345,6 +1360,7 @@ def countdown_text(remaining_ms: int) -> str:
     minutes = abs(remaining_ms) // 60000
     d, rem = divmod(minutes, 1440)
     h, m = divmod(rem, 60)
+
     # «يوم واحد» و«يومان» و«٣ أيام» و«١١ يومًا»: الصيغة القديمة كانت بتقول
     # «متبقٍ 1 يومًا»، وده غلط في العربية.
     def days(n: int) -> str:

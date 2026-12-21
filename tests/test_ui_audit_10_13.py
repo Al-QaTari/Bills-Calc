@@ -35,7 +35,11 @@ def test_13_the_divider_takes_a_third_of_what_it_did():
 
 def test_12_the_hero_sits_in_the_same_column_as_the_cards():
     css = (ROOT / "css" / "styles.css").read_text(encoding="utf-8")
-    windows = [css[i : i + 900] for i in range(len(css)) if css.startswith(".light-hero-card", i)]
+    windows = [
+        css[i : i + 900]
+        for i in range(len(css))
+        if css.startswith(".light-hero-card", i)
+    ]
     assert any(
         "max-width: 980px;" in w and "margin: 0.8rem auto" in w for w in windows
     ), "البطاقة الرئيسية لسه بعرض البلوك كله"

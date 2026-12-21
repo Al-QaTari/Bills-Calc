@@ -8,8 +8,8 @@ Accuracy Verification Tests for Treasury Bills Calculator
 """
 
 import pytest
-import constants as C
 
+import constants as C
 from treasury_core.calculations import analyze_secondary_sale, calculate_primary_yield
 from treasury_core.models import PrimaryYieldInput, SecondarySaleInput
 
