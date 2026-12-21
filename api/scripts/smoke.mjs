@@ -21,10 +21,22 @@ await check('health answers ok without the database', async () => {
 await check('the database answers (readiness, not just liveness)', async () => {
   // Row 19: /v1/health never opens a connection, so it cannot see a bad DB_URL, a
   // suspended project or a missing migration. This one runs a statement.
-  const res = await fetch(`${base}/v1/health/db`);
-  const body = await res.json().catch(() => ({}));
-  must(res.status === 200, `status ${res.status} ${JSON.stringify(body)}`);
-  must(body.database === 'ok', `database ${body.database ?? 'missing'}`);
+  //
+  // A version published a second ago can still be answered by the previous one on
+  // the workers.dev hostname for a few seconds, and a brand-new route reads as 404
+  // while that lasts. So this check waits for the answer instead of calling the
+  // deploy broken on the first second of it: 30 seconds, then it is a real failure.
+  const deadline = Date.now() + 30_000;
+  let last = 'no attempt';
+  for (;;) {
+    const res = await fetch(`${base}/v1/health/db`);
+    const body = await res.json().catch(() => ({}));
+    if (res.status === 200 && body.database === 'ok') return;
+    last = `status ${res.status} ${JSON.stringify(body)}`;
+    if (Date.now() >= deadline) break;
+    await new Promise((resolve) => setTimeout(resolve, 2500));
+  }
+  throw new Error(last);
 });
 await check('snapshot without a token is 401', async () => {
   const res = await fetch(`${base}/v1/snapshot`);
