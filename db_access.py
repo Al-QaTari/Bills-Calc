@@ -32,7 +32,6 @@ READ_ONLY_ENV = "BILLS_READ_ONLY"
 ACCOUNT_SETTING = "app.account_id"
 
 _TRUE = ("1", "true", "yes", "on")
-_FALSE = ("0", "false", "no", "off", "")
 
 
 class SchemaMissing(RuntimeError):
@@ -43,14 +42,6 @@ READ_ONLY_MESSAGE = (
     "الموقع في وضع القراءة فقط: كل الأرقام بتتعرض زي ما هي، وأي حفظ أو تعديل "
     "أو حذف متوقف لحد ما الوضع يتقفل (BILLS_READ_ONLY)."
 )
-
-
-class ReadOnly(RuntimeError):
-    """الكتابة متوقفة: وضع الطوارئ مفتوح، أو القاعدة نفسها بترفض الكتابة."""
-
-
-class AccountMissing(RuntimeError):
-    """مش عارفين الموقع بيخدم أنهي حساب: بنقف بدل ما نرجّع نتيجة فاضية."""
 
 
 # السائق صريح في الرابط قبل create_engine: من SQLAlchemy 2.1 بقى postgresql://
@@ -152,11 +143,6 @@ def apply_account_context(engine, account_id: Optional[str]) -> bool:
 
     _LISTENERS.add(engine)
     return True
-
-
-def account_context(engine) -> Optional[str]:
-    """الحساب المربوط بالمحرك ده دلوقتي (للاختبارات والتشخيص)."""
-    return _CONTEXTS.get(engine)
 
 
 def schema_gaps(engine, table: str, columns: Iterable[str] = ()) -> List[str]:
