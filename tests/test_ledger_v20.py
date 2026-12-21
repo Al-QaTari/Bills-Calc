@@ -231,11 +231,11 @@ def test_countdown_text_formats():
     M = 60000
     assert (
         ledger.countdown_text(4 * 1440 * M + 10 * 60 * M + 12 * M)
-        == "متبقٍ 4 يومًا 10 س 12 د"
+        == "متبقٍ 4 أيام 10 س 12 د"
     )
     assert ledger.countdown_text(90 * M) == "متبقٍ 1 س 30 د"
     assert ledger.countdown_text(5 * M) == "متبقٍ 5 د"
-    assert ledger.countdown_text(-(2 * 1440 + 3 * 60) * M) == "تأخّر 2 يومًا 3 س"
+    assert ledger.countdown_text(-(2 * 1440 + 3 * 60) * M) == "تأخّر يومان 3 س"
     assert ledger.countdown_text(-(30) * M) == "تأخّر 0 س 30 د"
 
 
@@ -255,7 +255,7 @@ def test_countdown_html_uses_given_now_not_cache():
     t = ledger.maturity_epoch_ms(date(2026, 12, 2))
     h1 = ledger.countdown_html(date(2026, 12, 2), t - 3 * 86400000)
     h2 = ledger.countdown_html(date(2026, 12, 2), t - 3 * 86400000 + 61 * 60000)
-    assert "متبقٍ 3 يومًا 0 س 0 د" in h1 and "متبقٍ 2 يومًا 22 س 59 د" in h2
+    assert "متبقٍ 3 أيام 0 س 0 د" in h1 and "متبقٍ يومان 22 س 59 د" in h2
     assert f"data-t='{t}'" in h1
 
 

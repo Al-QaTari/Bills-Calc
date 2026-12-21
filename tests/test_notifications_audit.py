@@ -583,7 +583,7 @@ def test_ledger_imports_in_the_alerts_workflow_environment(tmp_path):
     )
     assert out["today"].startswith("⏰ حان الآن موعد استحقاق الإذن #2 (10/12/2026)")
     assert out["overdue"].startswith("⏰ الإذن #3 استحق منذ 3 أيام (07/12/2026)")
-    assert out["countdown"][1] == "تأخّر 1 يومًا 1 س"
+    assert out["countdown"][1] == "تأخّر يوم واحد 1 س"
     assert out["statuses"] == [
         "يقترب من الاستحقاق",
         "مفتوح",

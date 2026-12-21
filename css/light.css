@@ -85,9 +85,6 @@
 .metric-card.red .metric-title { color: #b91c1c; }
 .metric-card.gold .metric-title { color: #854d0e; }
 .input-label { text-shadow: none; }
-
-/* --- بطاقات الآجال: فاتحة بنص غامق --- */
-.tenor-card-label { color: #0f172a; }
 .tenor-card-value { color: #0f172a; text-shadow: none; }
 .tenor-card--default { background: linear-gradient(135deg,#ffffff 0%,#e2e8f0 100%); }
 .tenor-card--blue { background: linear-gradient(135deg,#ffffff 0%,#a5f3fc 100%); }

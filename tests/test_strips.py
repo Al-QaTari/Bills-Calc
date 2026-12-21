@@ -600,15 +600,21 @@ class TestNumberDateAndUnitText:
     def test_counted_uses_the_arabic_rules_for_every_count(self):
         import utils
 
+        # الصيغة على آخر خانتين (n % 100) مش على الرقم كله: 103 = مئة وثلاثة،
+        # والمعدود بيتبع الجزء الأخير، فـ«103 أيام» هي الصح و«103 يومًا» غلط.
+        # الحدود دي متثبتة هنا عشان القاعدة ما تتزحلقش تاني.
         assert utils.counted(1, "day") == "1 يوم"
         assert utils.counted(2, "day") == "يومين"  # المثنى
         assert utils.counted(3, "day") == "3 أيام"  # 3–10 جمع
         assert utils.counted(10, "day") == "10 أيام"
-        assert utils.counted(11, "day") == "11 يومًا"  # 11+ مفرد منصوب
+        assert utils.counted(11, "day") == "11 يومًا"  # 11–99 مفرد منصوب
         assert utils.counted(91, "day") == "91 يومًا"
-        assert utils.counted(100, "day") == "100 يومًا"  # مئة يوم
-        assert utils.counted(102, "day") == "102 يومًا"
-        assert utils.counted(103, "day") == "103 أيام"
+        assert utils.counted(99, "day") == "99 يومًا"
+        assert utils.counted(100, "day") == "100 يوم"  # الباقي صفر: مفرد
+        assert utils.counted(101, "day") == "101 يوم"  # الباقي واحد: مفرد
+        assert utils.counted(102, "day") == "102 يومين"  # الباقي اتنين: مثنى
+        assert utils.counted(103, "day") == "103 أيام"  # الباقي ٣–١٠: جمع
+        assert utils.counted(111, "day") == "111 يومًا"  # الباقي ١١: مفرد منصوب
 
     def test_counted_covers_every_unit_the_app_prints(self):
         import utils
@@ -650,7 +656,8 @@ class TestNumberDateAndUnitText:
     def test_counted_formats_thousands_and_ignores_the_sign(self):
         import utils
 
-        assert utils.counted(1200, "day") == "1,200 يومًا"
+        # 1,200 = ألف ومئتان: الباقي صفر، فالمعدود مفرد «يوم».
+        assert utils.counted(1200, "day") == "1,200 يوم"
         assert utils.counted(-3, "day") == "3 أيام"  # الإشارة تتقال في النص
 
     def test_dates_are_day_month_year(self):

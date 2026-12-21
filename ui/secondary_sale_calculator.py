@@ -45,9 +45,12 @@ def _value_class(amount) -> str:
         value = float(amount)
     except (TypeError, ValueError):
         return ""
-    if value < 0:
+    # الصفر هو اللي بيتكتب على الشاشة «0.00 جنيه»: أي رقم أصغر من نصف قرش
+    # بيتعرض صفر، فمايتلوّنش أخضر ولا أحمر. من غير الحد ده كان صافي 0.0001
+    # جنيه يطلع كارت ربح أخضر على رقم مكتوب صفر.
+    if value < -0.005:
         return " value-loss"
-    if value > 0:
+    if value > 0.005:
         return " value-profit"
     return ""
 

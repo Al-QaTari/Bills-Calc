@@ -50,9 +50,6 @@
          url("https://fonts.gstatic.com/s/notocoloremoji/v50/Yq6P-KqIXTD0t4D9z1ESnKM3-HpFab4.ttf") format("truetype");
     unicode-range: U+1F000-1FAFF, U+2600-27BF, U+231A-231B, U+23E9-23FA, U+2139, U+2B50, U+2B06, U+2B07, U+2705, U+2728, U+FE0F, U+200D, U+2764;
 }
-.cbe-link-btn, .tenor-card-label {
-    font-family: "Source Sans", "Segoe UI", "Noto Color Emoji", "Apple Color Emoji", "Segoe UI Emoji", sans-serif;
-}
 .section-icon,.divider-icon,.hero-icon,.tenor-card-icon{
     font-family: "Source Sans", "Segoe UI", "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
     font-variant-emoji: emoji;

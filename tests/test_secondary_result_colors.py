@@ -37,10 +37,15 @@ def test_loss_gets_loss_class_and_profit_gets_profit_class():
 
 
 def test_zero_result_gets_no_colour():
-    # يوم واحد متبقي وعائد ثانوي 2,275% بيخلي سعر البيع = سعر الشراء بالظبط -> صفر
-    zero = _body(25000, 25.0, 91, 90, 2275.0, 20)
-    assert "value-loss" not in zero
-    assert "value-profit" not in zero
+    # صفر حقيقي: سعر البيع بيغطي تمن الشراء + عمولة البيع + الحفظ بالظبط.
+    # العائد 2,271.1695% هو اللي بيدي صفر بعد الرسوم؛ 2,275% (الرقم القديم) بقى
+    # بيدي -1.86 لأن الرسوم بقت جزء من الصافي.
+    zero = _body(25000, 25.0, 91, 90, 2271.1695, 20)
+    # الكارت اللي بيتقاس هو كارت الصافي: بيقرأ «0.00 جنيه» فمايتلوّنش. الإجمالي
+    # فوقه مش صفر (سعر البيع بيغطي تمن الشراء + الرسوم)، وده صح ومش موضوع الاختبار.
+    net_card = zero.split("صافي الربح/الخسارة", 1)[1]
+    assert "value-loss" not in net_card
+    assert "value-profit" not in net_card
 
 
 def test_signed_values_are_isolated_ltr_so_the_minus_stays_in_front():

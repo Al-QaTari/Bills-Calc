@@ -374,15 +374,21 @@ class TestArabicPlurals:
         assert ledger._counted_days(3) == "3 أيام"
         assert ledger._counted_days(10) == "10 أيام"
         assert ledger._counted_days(11) == "11 يومًا"
-        # ١٠٣ كانت «١٠٣ أيام» قبل التصحيح.
-        assert ledger._counted_days(103) == "103 يومًا"
+        # ١٠٣ = مئة وثلاثة، والمعدود بيتبع الجزء الأخير: «١٠٣ أيام» هي الصح.
+        assert ledger._counted_days(103) == "103 أيام"
+        assert ledger._counted_days(100) == "100 يوم"
+        assert ledger._counted_days(101) == "101 يوم"
+        assert ledger._counted_days(102) == "102 يومان"
+        assert ledger._counted_days(111) == "111 يومًا"
 
     def test_the_shared_counter_agrees(self):
         # utils imports streamlit, which this box does not have, so the shared
         # counter is checked by reading its rule instead: the same 3-10 / 11+
         # split the ledger now uses.
         source = open("utils.py", encoding="utf-8").read()
-        assert "word = few if 3 <= n <= 10 else many" in source
+        # نفس القاعدة على آخر خانتين، مش على الرقم كله.
+        assert "rest = n % 100" in source
+        assert "elif 3 <= rest <= 10:" in source
 
 
 class TestFeeSettingsOneSource:
