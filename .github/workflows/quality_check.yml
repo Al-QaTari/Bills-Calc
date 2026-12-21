@@ -5,6 +5,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 jobs:
   build-and-test:
@@ -14,14 +15,8 @@ jobs:
     permissions:
       contents: read
 
-    # قاعدة PostgreSQL 17 حقيقية للاختبارات.
-    # قبل كده POSTGRES_URI ما كانش موجود في الـ CI خالص، فكل اختبار محتاج قاعدة
-    # (اختبارات الملء والنسخ الاحتياطي) كان بيتخطى، والـ CI يفضل أخضر وهو مش
-    # شغّلهم ولا مرة. الخدمة دي بتشغّل سيرفر 17 جوه التشغيلة.
     services:
       postgres:
-        # مثبّت بالـ digest: نفس الصورة كل تشغيلة. التحديث مقصود
-        # (bump يدوي) بدل ما الصورة تتغير تحتنا في نص شغل.
         image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
         env:
           POSTGRES_USER: postgres
@@ -36,16 +31,12 @@ jobs:
           --health-retries 20
 
     env:
-      # قاعدة محلية (127.0.0.1) عشان اختبارات الملء تمسح جداول بأمان؛
-      # الاختبارات نفسها بترفض تشتغل على أي قاعدة مش محلية.
       POSTGRES_URI: postgresql://postgres:postgres@127.0.0.1:5432/postgres
 
     steps:
       - name: Check out repository code
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      # pg_dump لازم يكون 17 أو أحدث: السكريبت نفسه بيرفض أي نسخة أقدم،
-      # واختبارات النسخ الاحتياطي بتفشل (مش بتتخطى) لو النسخة قديمة.
       - name: Install PostgreSQL client 17
         run: |
           sudo install -d /usr/share/postgresql-common/pgdg
@@ -73,7 +64,6 @@ jobs:
       - name: Install Playwright Browsers
         run: playwright install chromium --with-deps
 
-      # اختبارات الواجهة (test_ui.py) بتتوقع تطبيق Streamlit شغال على المنفذ 8501
       - name: Start Streamlit app for UI tests
         run: |
           nohup streamlit run app.py --server.headless true --server.port 8501 > streamlit.log 2>&1 &
@@ -89,6 +79,5 @@ jobs:
       - name: Lint with ruff
         run: ruff check .
 
-      # الفحص بس: مفيش تعديل تلقائي ولا كوميت من الـ CI على فرعك
       - name: Check formatting with black
         run: black --check --diff .
