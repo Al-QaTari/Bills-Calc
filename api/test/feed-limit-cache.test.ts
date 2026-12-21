@@ -26,8 +26,12 @@ const live = PGlite ? describe : describe.skip;
 async function feedDb(): Promise<PGliteLike> {
   const db = await migrated();
   await db.query(
-    `insert into cbe_t_bills (tenor, session_date, "yield")
-     values (91, '2026-12-13', 25.13), (91, '2026-12-10', 25.0), (182, '2026-12-13', 24.4)`,
+    // scrape_date is not null in the baseline schema: a quote without the
+    // moment it was scraped has no place in the table.
+    `insert into cbe_t_bills (tenor, session_date, scrape_date, "yield")
+     values (91, '2026-12-13', '2026-12-13T10:00:00Z', 25.13),
+            (91, '2026-12-10', '2026-12-10T10:00:00Z', 25.0),
+            (182, '2026-12-13', '2026-12-13T10:00:00Z', 24.4)`,
   );
   return db;
 }

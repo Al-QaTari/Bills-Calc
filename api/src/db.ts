@@ -67,11 +67,44 @@ export interface TransactionOptions {
   retry?: boolean;
 }
 
+/**
+ * Work that must wait for the COMMIT.
+ *
+ * A snapshot cache entry is a statement about what the database says. Clearing it
+ * before the transaction lands is the wrong order: between the clear and the
+ * commit another request can read the old rows and put them straight back, and
+ * then the commit leaves that stale entry behind for its whole lifetime. Clearing
+ * after the commit cannot lose a race that way, and a rolled-back transaction
+ * clears nothing, because nothing changed.
+ */
+export const AFTER_COMMIT = Symbol('bills.afterCommit');
+export type AfterCommitWork = Array<() => Promise<void> | void>;
+
+/** Queue work for after this transaction commits. A rollback drops it. */
+export function afterCommit(tx: Sql, work: () => Promise<void> | void): void {
+  const holder = tx as unknown as Record<symbol, AfterCommitWork | undefined>;
+  const queue = holder[AFTER_COMMIT];
+  if (queue) queue.push(work);
+  else holder[AFTER_COMMIT] = [work];
+}
+
 async function runTransaction<T>(sql: Sql, accountId: string, fn: (tx: Sql) => Promise<T>): Promise<T> {
+  const pending: AfterCommitWork = [];
   const result = await sql.begin(async (tx) => {
+    const scoped = tx as unknown as Sql;
+    (scoped as unknown as Record<symbol, AfterCommitWork>)[AFTER_COMMIT] = pending;
     await tx`select set_config('app.account_id', ${accountId}, true)`;
-    return fn(tx as unknown as Sql);
+    return fn(scoped);
   });
+  // Committed: only now is it true that the old snapshot is gone.
+  for (const work of pending) {
+    try {
+      await work();
+    } catch {
+      // The cache is an optimisation; a failed clear costs one stale read at
+      // most, and never the write that already landed.
+    }
+  }
   return result as T;
 }
 

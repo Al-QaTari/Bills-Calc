@@ -126,7 +126,15 @@ async def test_hero_offset_survives_a_full_rerun(browser_page):
     await browser_page.goto(STREAMLIT_APP_URL, timeout=30000)
     hero = browser_page.locator(".light-hero-card")
     await expect(hero).to_be_visible(timeout=30000)
-    await browser_page.wait_for_timeout(2000)
+    # شاشة التغطية (bc-boot) بتتقفل لما الصفحة تثبت، وبتحتاج وقت أطول لما يكون في
+    # بيانات في المحفظة. القياس قبل ما تتقفل كان بياخد مكان الكارت وهي التغطية لسه
+    # في مكانها، فالاختبار كان بيقارن 240 بـ 72 ويقول إن الكارت اتحرك - والكارت
+    # مااتحركش، التغطية هي اللي كانت لسه على الشاشة. بنستنى الإشارة بتاعتها.
+    await browser_page.wait_for_function(
+        "() => document.documentElement.classList.contains('bc-booted')",
+        timeout=30000,
+    )
+    await browser_page.wait_for_timeout(1200)
     top_abs = (
         # من غير اسم التاج: Streamlit 1.68 غيّر الحاوية من section لـ main، والمحدد
         # بالتاج بقى null فالبطاقة كانت تتقاس وهي متزحزحة بعد الـrerun

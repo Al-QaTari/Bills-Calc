@@ -102,7 +102,10 @@ def test_no_delete_statement_is_ever_sent():
     event.listen(engine, "before_cursor_execute", _capture)
     try:
         store.delete_row(bill_id)
-        store.update_row(bill_id, {"note": "تعديل"})
+        # ٢٦: الصف المحذوف ناعم مش في الدفتر، فتعديله بقى يرفض بصوت عالي بدل ما
+        # يعدي كأنه نجح. اللي بنقيسه هنا إن المسح نفسه مش بيبعت DELETE.
+        with pytest.raises(ledger.RowNotFound):
+            store.update_row(bill_id, {"note": "تعديل"})
     finally:
         event.remove(engine, "before_cursor_execute", _capture)
     assert not [s for s in statements if s.strip().upper().startswith("DELETE")]
@@ -117,6 +120,34 @@ def test_every_write_bumps_the_version():
     store.update_row(bill_id, {"note": "تاني تعديل"})
     assert store.list_all()[0]["version"] == 3
     assert store.version_stamp() == 3
+
+
+def test_a_save_from_a_stale_screen_is_refused():
+    """٢٧: الصف اللي على الشاشة نسخته قديمة مايكتبش فوق تعديل أحدث."""
+    store, _ = _store()
+    bill_id = _bill(store)
+    seen = store.list_all()[0]
+    assert seen["version"] == 1
+
+    # حد تاني عدّل الصف بعد ما الشاشة قرأته.
+    store.update_row(bill_id, {"note": "تعديل حد تاني"})
+    assert store.list_all()[0]["version"] == 2
+
+    # الشاشة القديمة بتحفظ بنسخة ١: بيترفض، والقيمة الجديدة بتفضل.
+    with pytest.raises(ledger.VersionConflict):
+        store.update_row(bill_id, {"note": "من الشاشة القديمة", "version": seen["version"]})
+    assert store.list_all()[0]["note"] == "تعديل حد تاني"
+
+    # والنسخة الصح بتعدي وبتزوّد الرقم.
+    store.update_row(bill_id, {"note": "من الشاشة الجديدة", "version": 2})
+    assert store.list_all()[0]["note"] == "من الشاشة الجديدة"
+    assert store.list_all()[0]["version"] == 3
+
+
+def test_confirm_field_update_carries_the_version_it_read():
+    row = {"version": 7, "confirmed_fields": "", "actual_tax_debit": None}
+    out = ledger.confirm_field_update(row, "tax", 600.0)
+    assert out["version"] == 7
 
 
 def test_deleting_a_bill_that_is_not_yours_is_loud():

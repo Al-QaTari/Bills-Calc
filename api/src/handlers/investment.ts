@@ -4,6 +4,7 @@ import { json, readJson } from '../http';
 import { calculateFeeSettings, readFeeSettings } from '../fee-settings';
 import { TENORS, cairoToday } from '../market';
 import {
+  FACE_VALUE_MAX,
   feesTotal,
   maturityDate,
   netAfterFees,
@@ -29,7 +30,13 @@ interface Body {
   taxRate?: unknown;
 }
 
-const AMOUNT_MAX = 100_000_000;
+/**
+ * Row 22: the preview advertised 100,000,000 while the money functions refuse a
+ * nominal above FACE_VALUE_MAX (10,000,000, from constants.py). So the card
+ * accepted an amount the calculator below it would not price. One cap, the one
+ * the arithmetic already enforces.
+ */
+export const AMOUNT_MAX = FACE_VALUE_MAX;
 
 export async function postInvestmentPreview(
   request: Request,

@@ -6,6 +6,7 @@ Calculation functions for Treasury Bills yield and secondary sale analysis.
 import decimal
 import functools
 import logging
+from dataclasses import dataclass
 from decimal import Decimal
 
 import constants as C
@@ -124,9 +125,27 @@ def calculate_primary_yield(
         raise ValueError(error_msg) from e
 
 
+@dataclass(frozen=True)
+class SaleFeeSettings:
+    """إعدادات عمولة البيع، زي ما بتيجي من شاشة «إعدادات الرسوم».
+
+    النسبة والحد الأدنى والحد الأقصى ونسبة الحفظ. القيم الافتراضية هي نفس
+    اللي في الجدول لو مفيش إعدادات مقروءة.
+    """
+
+    sale_rate: Decimal = Decimal(str(C.SALE_FEE_RATE))
+    sale_min: Decimal = Decimal(str(C.SALE_FEE_MIN))
+    sale_max: Decimal = Decimal(str(C.SALE_FEE_MAX))
+    custody_annual_rate: Decimal = Decimal(str(C.CUSTODY_ANNUAL_RATE))
+
+
+DEFAULT_SALE_FEE_SETTINGS = SaleFeeSettings()
+
+
 @_high_precision
 def analyze_secondary_sale(
     inputs: SecondarySaleInput,
+    fee_settings: SaleFeeSettings | None = None,
 ) -> SecondarySaleResult:
     """
     Analyze secondary market sale of Treasury Bills.
@@ -185,7 +204,26 @@ def analyze_secondary_sale(
         # Calculate profits and taxes
         gross_profit = sale_price - original_purchase_price
         tax_amount = max(gross_profit * (tax_rate / Decimal("100")), Decimal("0"))
-        net_profit = gross_profit - tax_amount
+
+        # The two fees a sale before maturity carries, from the settings in
+        # force: the sale commission (a rate of face with a floor and a ceiling)
+        # and custody at an annual rate for the days held. No redemption fee:
+        # that is charged when the face value is paid out, and on a sale the
+        # buyer receives it, not the seller.
+        settings = fee_settings or DEFAULT_SALE_FEE_SETTINGS
+        sale_fee = min(
+            max(face_value * settings.sale_rate, settings.sale_min),
+            settings.sale_max,
+        )
+        sale_fee = sale_fee.quantize(Decimal("0.01"), rounding=decimal.ROUND_HALF_UP)
+        custody_fee = (
+            face_value
+            * settings.custody_annual_rate
+            * holding_days
+            / Decimal(str(C.DAYS_IN_YEAR))
+        ).quantize(Decimal("0.01"), rounding=decimal.ROUND_HALF_UP)
+
+        net_profit = gross_profit - tax_amount - sale_fee - custody_fee
 
         # Calculate period yield
         period_yield = (
@@ -199,6 +237,8 @@ def analyze_secondary_sale(
             sale_price=sale_price,
             gross_profit=gross_profit,
             tax_amount=tax_amount,
+            sale_fee=sale_fee,
+            custody_fee=custody_fee,
             net_profit=net_profit,
             period_yield=period_yield,
         )

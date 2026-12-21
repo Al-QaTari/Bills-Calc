@@ -88,3 +88,17 @@ def test_history_frame_is_reread_when_a_new_session_lands(monkeypatch):
     app_module._latest_session_cache["at"] = 0.0  # عدّت الدقيقة
     app_module.load_historical_data()
     assert store.reads == 2
+
+
+def test_postgres_daily_count_converts_to_cairo_once():
+    """٢٤: العمود timestamptz، فتحويل واحد لكايرو هو الصح.
+
+    التحويل القديم كان UTC ثم إعادة تفسير الوقت كأنه كايرو، فنزلة مخزّنة
+    ١٩/١٢ ٢٢:٠٠Z كانت بتتحسب ١٨/١٢ والعدّ يقرأ صفر في يوم فيه تحديث.
+    السطر هنا بيتأكد من الصيغة نفسها؛ تشغيله الفعلي محتاج قاعدة حقيقية.
+    """
+    import pathlib
+
+    source = pathlib.Path("postgres_manager.py").read_text(encoding="utf-8")
+    assert "AT TIME ZONE 'Africa/Cairo') = :today" in source
+    assert "AT TIME ZONE 'UTC' AT TIME ZONE 'Africa/Cairo'" not in source

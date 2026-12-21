@@ -4,7 +4,9 @@ import { json, readJson, readJsonOptional } from '../http';
 import { withAccount } from '../db';
 import { snapshotAfter } from './snapshot';
 import { accountSummary, isReadOnly, mayCreateAccount, postgresAccounts } from '../accounts';
+import { readOnlyModeOn } from '../read-only';
 import type { Account, AccountStore } from '../accounts';
+import { cairoToday } from '../market';
 import { verifyGoogleIdToken } from '../google';
 import { accountSubject, checkThrottle, clearThrottle, ipSubject, recordFailure } from '../throttle';
 import { readGate } from '../gate';
@@ -251,11 +253,29 @@ export async function postGoogle(request: Request, env: Env, ctx: RequestContext
   );
 }
 
+/**
+ * What /v1/me is allowed to promise about writing.
+ *
+ * It used to answer `state === 'active'`, which is not the question the write
+ * guard asks: requireWritable also refuses a lapsed subscription that is inside
+ * nothing but its grace month (023), and index.ts refuses every write while the
+ * read-only brake is on. So the app showed an open form to an account whose
+ * writes were refused with 403 - row 8. The answer now comes from the same two
+ * facts the guard reads, and nothing else.
+ */
+export function canWriteLedger(account: Account, env: Env): boolean {
+  if (account.state === 'blocked' || account.state === 'suspended' || account.state === 'pendingApproval') {
+    return false;
+  }
+  if (isReadOnly(account)) return false;
+  return !readOnlyModeOn(env);
+}
+
 export async function getMe(request: Request, env: Env, ctx: RequestContext): Promise<Response> {
   const session = await requireSession(request, env, ctx);
   return json({
     account: accountSummary(session.account),
-    permissions: { canWriteLedger: session.account.state === 'active' },
+    permissions: { canWriteLedger: canWriteLedger(session.account, env) },
   });
 }
 
@@ -439,10 +459,14 @@ export async function postClaimCode(request: Request, env: Env, ctx: RequestCont
     await tx.unsafe(
       `update accounts
           set state = 'active',
-              paid_until = greatest(coalesce(paid_until, current_date), current_date) + $2::int,
+              -- 031: current_date is the database's date (UTC on Neon), and a
+              -- claim between midnight and 02:00 Cairo landed on the day before,
+              -- so the period ended a day early. The date comes from Cairo, like
+              -- the rest of this path.
+              paid_until = greatest(coalesce(paid_until, $3::date), $3::date) + $2::int,
               last_login_at = now()
         where id = $1::uuid`,
-      [session.account.id, row!.grantDays],
+      [session.account.id, row!.grantDays, cairoToday()],
     );
 
     // 037: the renewal says so, in the app. A notice that is already there for this

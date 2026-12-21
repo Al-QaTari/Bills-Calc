@@ -84,7 +84,15 @@ describe('the ledger as CSV', () => {
       billsCsv([
         bill({ id: 'open' }),
         bill({ id: 'sold', soldOn: '2027-01-20', salePrice: 480_000, saleTax: 900, saleNet: 4_970 }),
-        bill({ id: 'settled', actualCreditDate: '2027-03-11' }),
+        // A settled bill needs the credit date AND the actual tax, both confirmed
+        // from the statement - the rule both surfaces share since row 21. A credit
+        // date alone is still an open bill.
+        bill({
+          id: 'settled',
+          actualCreditDate: '2027-03-11',
+          actualTaxDebit: 5_895.89,
+          confirmedFields: 'credit_date,tax,proceeds',
+        }),
       ]),
     ).slice(1);
 

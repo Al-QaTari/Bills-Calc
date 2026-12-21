@@ -8,6 +8,7 @@ import trashSql from '../sql/014_bill_trash.sql?raw';
 import trashPurgeSql from '../sql/021_purge_expired_trash.sql?raw';
 import lastRunSql from '../sql/015_last_run.sql?raw';
 import feeSettingsSql from '../sql/013_fee_settings.sql?raw';
+import feeSettingsSaleSql from '../sql/046_fee_settings_sale.sql?raw';
 import deletedBillsSql from '../sql/011_deleted_bill_exports.sql?raw';
 import billSequenceSql from '../sql/010_bill_sequence.sql?raw';
 import billIdsSql from '../sql/005_bill_ids.sql?raw';
@@ -117,6 +118,7 @@ async function migrated(): Promise<PGliteLike> {
   await db.exec(billSequenceSql);
   await db.exec(deletedBillsSql);
   await db.exec(feeSettingsSql);
+  await db.exec(feeSettingsSaleSql);
   await db.exec(trashSql);
   await db.exec(trashPurgeSql);
   await db.exec(lastRunSql);
@@ -250,7 +252,7 @@ live('the snapshot, against a real Postgres', () => {
     const db = await seeded();
     try {
       const { readFeeSettings, calculateFeeSettings } = await import('../src/fee-settings');
-      await db.exec(`insert into bill_fee_settings values ('2026-12-10', .00005, .002, .0001, 100, 100)`);
+      await db.exec(`insert into bill_fee_settings values ('2026-12-10', .00005, .002, .0001, 100, 100, .0005, 50, 1000)`);
       const original = await readFeeSettings(shim(db), '2026-12-09');
       const changed = await readFeeSettings(shim(db), '2026-12-10');
       expect(calculateFeeSettings(500000, 91, original).purchase).toBe(12.5);
@@ -458,9 +460,14 @@ live('the snapshot, against a real Postgres', () => {
     });
 
     // And a bill credited at maturity reads as settled, not as a null field.
+    // Settled needs the credit date and the actual tax, both confirmed - the
+    // website's rule, so one row cannot be settled here and open there.
     const creditedId = await insertOne(db, newBill(250000));
     await db.query(
-      `update tbill_purchases set actual_credit_date = current_date - 9, version = 4 where id = $1::int`,
+      `update tbill_purchases
+          set actual_credit_date = current_date - 9, actual_tax_debit = 3000,
+              confirmed_fields = 'credit_date,tax', version = 4
+        where id = $1::int`,
       [Number(creditedId)],
     );
     const settled = (await assemble(sql, account())) as { wallet: { bills: Record<string, unknown>[] } };

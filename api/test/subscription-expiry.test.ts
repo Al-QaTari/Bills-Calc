@@ -8,6 +8,7 @@ import prefsSql from '../sql/022_notification_prefs.sql?raw';
 import expirySql from '../sql/018_expire_lapsed_subscriptions.sql?raw';
 import readOnlySql from '../sql/023_read_only_and_warning.sql?raw';
 import feeSql from '../sql/013_fee_settings.sql?raw';
+import feeSaleSql from '../sql/046_fee_settings_sale.sql?raw';
 import lastRunSql from '../sql/015_last_run.sql?raw';
 import { GRACE_DAYS, accountSummary, accessBlock, effectiveState, expireLapsedSubscriptions, isReadOnly, warnExpiringSubscriptions } from '../src/accounts';
 import type { Account } from '../src/accounts';
@@ -162,6 +163,7 @@ live('the route, and the nightly sweep', () => {
     // 015 references the ledger table; a stub is enough for the preview routes.
     await db.exec('create table if not exists tbill_purchases (id bigint primary key)');
     await db.exec(feeSql);
+    await db.exec(feeSaleSql);
     await db.exec(lastRunSql);
     await db.exec(appSettingsSql);
     await db.query(`update app_settings set value = '1' where key = 'multi_account_enabled'`);

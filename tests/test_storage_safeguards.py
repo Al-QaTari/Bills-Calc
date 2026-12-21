@@ -727,7 +727,7 @@ def test_backup_state_file_describes_the_dump_even_if_the_ledger_changes(tmp_pat
             c.execute(text(f'DROP DATABASE IF EXISTS "{dbname}" WITH (FORCE)'))
 
 
-def _all_table_backup_env(tmp_path, uri, corrupt=False):
+def _all_table_backup_env(tmp_path, uri, corrupt=False, old_psql=False):
     import pgserver
 
     pg_bin = os.path.join(os.path.dirname(pgserver.__file__), "pginstall", "bin")
@@ -746,6 +746,20 @@ def _all_table_backup_env(tmp_path, uri, corrupt=False):
         tool = shutil.which(name, path=f"{pg_bin}:{os.environ['PATH']}")
         assert tool
         body = f'#!/usr/bin/env bash\nexec "{tool}" "$@"\n'
+        if name == "psql" and old_psql:
+            # psql 14 prints nothing at all for a -c holding several statements.
+            # The shim reproduces exactly that, so the backup script has to work
+            # without depending on the client's multi-statement behaviour.
+            body = f"""#!/usr/bin/env bash
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "-c" ]; then
+    if [ "$(printf '%s' "$arg" | tr -cd ';' | wc -c)" -gt 1 ]; then exit 0; fi
+  fi
+  prev="$arg"
+done
+exec "{tool}" "$@"
+"""
         if name == "pg_restore" and corrupt:
             body = f"""#!/usr/bin/env bash
 "{tool}" "$@" || exit $?
@@ -846,6 +860,67 @@ def test_backup_restores_and_compares_every_table_including_accounts(tmp_path):
             ).returncode
             != 0
         )
+    finally:
+        engine.dispose()
+        srv.cleanup_mode = "stop"
+
+
+def test_backup_verifies_every_table_with_a_psql14_client(tmp_path):
+    """The manifest must not depend on psql printing multi-statement -c output.
+
+    On client 14 a `-c "BEGIN ...; SELECT ...; ROLLBACK;"` prints nothing, so the
+    old script produced an empty manifest and "verified" zero tables - a backup
+    that reports success while comparing nothing. The snapshot queries go through
+    stdin now, and this runs the whole backup against a client that behaves like
+    14 to prove it.
+    """
+    import pgserver
+
+    pg_bin = os.path.join(os.path.dirname(pgserver.__file__), "pginstall", "bin")
+    version = tmp_path / "version"
+    version.mkdir()
+    real = shutil.which("pg_dump", path=f"{pg_bin}:{os.environ['PATH']}")
+    (version / "pg_dump").write_text(
+        '#!/usr/bin/env bash\nif [ "${1:-}" = "--version" ]; then echo "pg_dump (PostgreSQL) 18"; exit 0; fi\nexec "'
+        + real
+        + '" "$@"\n'
+    )
+    (version / "pg_dump").chmod(0o755)
+    srv = pgserver.get_server(tmp_path / "pg", cleanup_mode="delete")
+    engine = create_engine(db_access.psycopg2_url(srv.get_uri("postgres")))
+    try:
+        with engine.begin() as c:
+            c.execute(
+                text("create table tbill_purchases(id integer primary key,note text)")
+            )
+            c.execute(text("insert into tbill_purchases values(1,'bill')"))
+            c.execute(text("insert into tbill_purchases values(2,'bill two')"))
+            c.execute(text("create table accounts(id integer primary key,email text)"))
+            c.execute(text("insert into accounts values(1,'owner@example.test')"))
+        bare, env = _all_table_backup_env(
+            tmp_path, srv.get_uri("postgres"), old_psql=True
+        )
+        env["PATH"] = f"{version}:{env['PATH']}"
+        cmd = ["bash", os.path.join(ROOT, "scripts", "db_backup.sh")]
+        first = subprocess.run(cmd, env=env, capture_output=True, text=True)
+        assert first.returncode == 0, first.stdout + first.stderr
+        assert "2 tables" in first.stdout
+        # The fingerprint is real, not an empty string: it carries the row count.
+        state = subprocess.run(
+            ["git", "--git-dir", str(bare), "show", "HEAD:state.txt"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.splitlines()[0]
+        assert state.startswith("2-"), state
+        same = subprocess.run(cmd, env=env, capture_output=True, text=True)
+        assert same.returncode == 0, same.stdout + same.stderr
+        assert "every table matches" in same.stdout
+        with engine.begin() as c:
+            c.execute(text("update tbill_purchases set note='changed' where id=2"))
+        newer = subprocess.run(cmd, env=env, capture_output=True, text=True)
+        assert newer.returncode == 0, newer.stdout + newer.stderr
+        assert "retained archive differs" in newer.stdout
     finally:
         engine.dispose()
         srv.cleanup_mode = "stop"

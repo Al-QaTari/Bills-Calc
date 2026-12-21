@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import accountsSql from '../sql/001_accounts.sql?raw';
 import sessionsSql from '../sql/003_sessions_devices.sql?raw';
 import feeSettingsSql from '../sql/013_fee_settings.sql?raw';
+import feeSettingsSaleSql from '../sql/046_fee_settings_sale.sql?raw';
 import consentSql from '../sql/008_consent.sql?raw';
 import apiThrottleSql from '../sql/019_api_throttle.sql?raw';
 import prefsSql from '../sql/022_notification_prefs.sql?raw';
@@ -77,6 +78,7 @@ async function seeded(): Promise<PGliteLike> {
   `);
   await db.exec(consentSql);
   await db.exec(feeSettingsSql);
+  await db.exec(feeSettingsSaleSql);
   await db.exec(`
     insert into accounts (id, google_sub, email, name, state, is_admin, paid_until)
       values ('${ADMIN}', 'sub-admin', 'a@example.test', 'محمد', 'active', true, current_date + 30);

@@ -7,6 +7,7 @@ import {
   purchaseFee,
   redemptionFee,
   round2,
+  saleFee,
   secondarySale,
 } from '../src/money';
 
@@ -69,7 +70,11 @@ describe('secondary sale, against the Python reference values', () => {
     expect(r.salePrice).toBeCloseTo(93150.2654, 2);
     expect(r.grossProfit).toBeCloseTo(2218.5265, 2);
     expect(r.taxAmount).toBeCloseTo(443.7053, 2);
-    expect(r.netProfit).toBeCloseTo(1774.8212, 2);
+    // The two fees a sale carries: 2.50 of sale commission (0.0025% of 100,000,
+    // NBE's bill line) and 3.29 of custody for the 60 days held.
+    expect(r.saleFee).toBeCloseTo(2.5, 2);
+    expect(r.custodyFee).toBeCloseTo(3.29, 2);
+    expect(r.netProfit).toBeCloseTo(1769.0312, 2);
   });
 
   it('never charges tax on a loss', () => {
@@ -83,7 +88,8 @@ describe('secondary sale, against the Python reference values', () => {
     });
     expect(r.grossProfit).toBeLessThan(0);
     expect(r.taxAmount).toBe(0);
-    expect(r.netProfit).toBeCloseTo(r.grossProfit, 6);
+    // No tax on a loss, but the fees are still charged.
+    expect(r.netProfit).toBeCloseTo(r.grossProfit - r.saleFee - r.custodyFee, 6);
   });
 
   it('refuses a holding period that is not shorter than the tenor', () => {
@@ -97,6 +103,116 @@ describe('secondary sale, against the Python reference values', () => {
         taxRate: 20,
       }),
     ).toThrow();
+  });
+});
+
+// Mohamed's own worked example, from the 12-minute video he recorded on
+// 2026-12-19 (12:37, the secondary-market section). He walks it out loud:
+// 100,000 face, 91-day tenor, 25.24% purchase yield, sold after 40 days at the
+// same 25.24%, tax 20%. His rounded figures are 94,079 at purchase, 96,593 at
+// sale, 2,514 gross, 503 tax, 2,011 net, and 96,090 received. The point of the
+// example is that the tax on the realised gain equals the difference between
+// the tax on the full term and the buyer's tax on the days he takes - which is
+// exactly what this function computes, so the two descriptions agree.
+describe("Mohamed's video example, secondary sale", () => {
+  const r = secondarySale({
+    faceValue: 100_000,
+    originalYield: 25.24,
+    originalTenorDays: 91,
+    holdingDays: 40,
+    secondaryYield: 25.24,
+    taxRate: 20,
+  });
+
+  it('deducts what the video says at purchase', () => {
+    // 1 / (1 + (91/365) x 0.2524) = 0.94080, which he rounded to 0.94079.
+    expect(r.originalPurchasePrice).toBeCloseTo(94_079.83, 2);
+  });
+
+  it('sells for what the video says', () => {
+    // The buyer takes the remaining 51 days: 1 / (1 + (51/365) x 0.2524).
+    expect(r.salePrice).toBeCloseTo(96_593.45, 2);
+  });
+
+  it('leaves the same gross and tax as the video, then takes the fees', () => {
+    expect(r.grossProfit).toBeCloseTo(2_513.63, 2);
+    expect(r.taxAmount).toBeCloseTo(502.73, 2);
+    // The two fees: 2.50 of sale commission (0.0025% of 100,000, the bank's
+    // single buy/sell line for bills) and 2.19 of custody for the 40 days held.
+    expect(r.saleFee).toBeCloseTo(2.5, 2);
+    expect(r.custodyFee).toBeCloseTo(2.19, 2);
+    // His 2,011 was before fees; after tax and the two fees it is 2,006.21, and
+    // 96,086.03 is what lands in the account.
+    expect(r.netProfit).toBeCloseTo(2_006.21, 2);
+    expect(r.salePrice - r.taxAmount - r.saleFee - r.custodyFee).toBeCloseTo(96_086.04, 2);
+  });
+
+  it('is the same rule as the full-term tax minus the buyer tax', () => {
+    // The full term: 100,000 - 94,079.83 = 5,920.17 of yield, taxed at 20%.
+    const fullTermTax = (100_000 - r.originalPurchasePrice) * 0.2;
+    // The buyer's 51 days: 100,000 - 96,593.45 of yield, taxed at 20%.
+    const buyerTax = (100_000 - r.salePrice) * 0.2;
+    expect(fullTermTax - buyerTax).toBeCloseTo(r.taxAmount, 6);
+  });
+});
+
+describe('the secondary sale fees', () => {
+  const base = {
+    faceValue: 100_000,
+    originalYield: 25,
+    originalTenorDays: 364,
+    holdingDays: 90,
+    secondaryYield: 23,
+    taxRate: 20,
+  };
+
+  it('charges 0.0025% of face as the sale commission', () => {
+    // 1,000,000 x 0.000025 = 25, inside the ceiling.
+    expect(saleFee(1_000_000)).toBeCloseTo(25, 2);
+  });
+
+  it('has no floor, so a small bill is charged its own rate', () => {
+    // 50,000 x 0.000025 = 1.25, and there is no minimum to lift it.
+    expect(saleFee(50_000)).toBe(1.25);
+    expect(secondarySale({ ...base, faceValue: 50_000 }).saleFee).toBe(1.25);
+  });
+
+  it('never charges more than 1,000 of sale commission', () => {
+    // 50,000,000 x 0.000025 = 1,250, so the ceiling applies. Checked on the fee
+    // itself: a bill that size is above the face-value limit the calculator
+    // accepts, which is a separate rule and stays where it is.
+    expect(saleFee(50_000_000)).toBe(1000);
+  });
+
+  it('charges custody on the days held, not the whole tenor', () => {
+    const r = secondarySale(base);
+    expect(r.custodyFee).toBeCloseTo((100_000 * 0.0002 * 90) / 365, 2);
+  });
+
+  it('takes the commission, its floor and ceiling, and the custody rate from the settings', () => {
+    // The same sale priced with his own settings row instead of the constants:
+    // 0.1% of 100,000 is 100, and the 200 floor wins; custody at 0.1% a year.
+    const custom = secondarySale(
+      { ...base, faceValue: 100_000, holdingDays: 40 },
+      { saleRate: 0.001, saleMin: 200, saleMax: 500, custodyAnnualRate: 0.001 },
+    );
+    expect(custom.saleFee).toBe(200);
+    expect(custom.custodyFee).toBeCloseTo((100_000 * 0.001 * 40) / 365, 2);
+
+    // 1% of 100,000 is 1,000, and the 500 ceiling wins.
+    const capped = secondarySale(
+      { ...base, faceValue: 100_000, holdingDays: 40 },
+      { saleRate: 0.01, saleMin: 200, saleMax: 500, custodyAnnualRate: 0.001 },
+    );
+    expect(capped.saleFee).toBe(500);
+  });
+
+  it('charges no redemption fee on a sale', () => {
+    const r = secondarySale(base);
+    // Only the sale commission and custody come off: if a redemption fee were
+    // taken too, the net would be 500 lower at this face value.
+    expect(r.feesTotal).toBeCloseTo(r.saleFee + r.custodyFee, 6);
+    expect(r.netProfit).toBeCloseTo(r.grossProfit - r.taxAmount - r.saleFee - r.custodyFee, 6);
   });
 });
 
@@ -129,6 +245,12 @@ describe('dates', () => {
   it('rounds money to piasters', () => {
     expect(round2(470520.5349)).toBe(470520.53);
     expect(round2(0.005)).toBe(0.01);
+    // البند 9: نفس القيم اللي tests/test_ledger.py بيثبتها في بايثون
+    expect(round2(2.675)).toBe(2.68);
+    expect(round2(1.005)).toBe(1.01);
+    expect(round2(-1.005)).toBe(-1.01);
+    expect(round2(0.125)).toBe(0.13);
+    expect(round2(1000.005)).toBe(1000.01);
     expect(round2(-0.005)).toBe(-0.01);
   });
 });

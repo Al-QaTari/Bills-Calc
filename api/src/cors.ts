@@ -8,14 +8,21 @@ export function allowedOrigins(env: { ALLOWED_ORIGINS?: string }): string[] {
     .split(',')
     .map((o) => o.trim())
     .filter(Boolean);
-  return list.length > 0 ? list : ['https://al-qatari.github.io'];
+  // No default (row 55): the old GitHub Pages origin was baked in as a fallback,
+  // so a deployment that forgot ALLOWED_ORIGINS still trusted a host that may no
+  // longer be his. An empty list means no origin is allowed, which is the honest
+  // reading of "nobody configured this" - and wrangler.jsonc sets the real list.
+  return list;
 }
 
 export function corsHeaders(origin: string | null, allowed: string[]): Record<string, string> {
   const headers: Record<string, string> = {
     Vary: 'Origin',
     'Access-Control-Allow-Methods': 'GET,POST,PATCH,DELETE,OPTIONS',
-    'Access-Control-Allow-Headers': 'authorization,content-type,if-none-match',
+    // idempotency-key is sent by the web build on every bill write (api_client's
+    // addBill/updateBill), and a preflight that does not allow it makes the
+    // browser refuse the request before the Worker ever sees it - row 13.
+    'Access-Control-Allow-Headers': 'authorization,content-type,if-none-match,idempotency-key',
     'Access-Control-Expose-Headers': 'etag, content-disposition',
     'Access-Control-Max-Age': '86400',
   };

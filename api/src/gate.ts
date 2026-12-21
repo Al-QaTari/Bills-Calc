@@ -68,9 +68,23 @@ export async function readGate(sql: Sql, env: Env): Promise<GateState> {
   }
 }
 
-/** Refuses with the app's own sentence unless the gate is open. */
+/**
+ * Refuses with the app's own sentence unless the gate is open.
+ *
+ * A gate that could not be READ is not a gate that is closed: the database is
+ * down, and answering 403 «multi_account_disabled» told the customer the feature
+ * was switched off while the truth was an outage (row 45). 503, so the app can
+ * say «حاول بعد لحظات» and retry.
+ */
 export async function assertGateOpen(sql: Sql, env: Env): Promise<GateState> {
   const gate = await readGate(sql, env);
+  if (gate.source === 'unreadable') {
+    throw new ApiError(
+      503,
+      'db_unavailable',
+      'تعذّر الوصول إلى قاعدة البيانات الآن. حاول بعد لحظات.',
+    );
+  }
   if (!gate.open) {
     throw new ApiError(
       403,

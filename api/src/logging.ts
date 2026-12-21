@@ -3,7 +3,7 @@ export type WorkerEvent = 'database_rejected' | 'database_disconnected' | 'uncau
   | 'code_counter_failed' | 'code_attempt_not_counted'
   | 'bill_replayed' | 'telegram_unreachable' | 'telegram_rejected'
   | 'trash_purged' | 'trash_purge_failed'
-  | 'subscriptions_expired' | 'subscription_sweep_failed'
+  | 'subscriptions_expired' | 'subscriptions_expiring_warned' | 'subscription_sweep_failed'
   | 'api_throttle_pruned' | 'api_throttle_prune_failed'
   | 'throttle_pruned' | 'throttle_prune_failed'
   | 'bill_exports_purged' | 'bill_exports_purge_failed';

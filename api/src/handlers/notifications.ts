@@ -11,9 +11,16 @@ export async function postMarkRead(request: Request, env: Env, ctx: RequestConte
   const account = requireReadable(session);
 
   const body = await readJsonOptional<{ ids?: unknown }>(request);
+  // A string that is not a UUID used to reach `any($2::uuid[])` and come back as a
+  // 500 from the cast. The list is validated here, and a malformed id is the
+  // caller's mistake (row 57).
+  const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   const ids = Array.isArray(body.ids)
     ? body.ids.filter((id): id is string => typeof id === 'string')
     : null;
+  if (ids !== null && ids.some((id) => !UUID.test(id))) {
+    throw new ApiError(400, 'invalid_input', 'معرّف إشعار غير صالح.');
+  }
 
   const updated = await withAccount(ctx.db(), account.id, async (tx) => {
     if (ids !== null && ids.length > 0) {

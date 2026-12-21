@@ -52,7 +52,9 @@ def counted(
         return one if not with_number else f"1 {one}"
     if n == 2:
         return two
-    word = few if 3 <= n % 100 <= 10 else many
+    # ٣–١٠ جمع، وما بعدها مفرد منصوب. كان الشرط بيبص على n % 100، فـ١٠٣
+    # كانت بتطلع «١٠٣ أيام» بدل «١٠٣ يومًا».
+    word = few if 3 <= n <= 10 else many
     return f"{n:,} {word}" if with_number else word
 
 

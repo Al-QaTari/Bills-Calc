@@ -82,6 +82,16 @@ LEDGER_TABLE_NAME = "tbill_purchases"
 LEDGER_REDEMPTION_FEE_RATE = 0.001  # 1 في الألف
 LEDGER_REDEMPTION_FEE_CAP = 1000.0
 LEDGER_CUSTODY_ANNUAL_RATE = 0.0002  # 0.02% سنويًا
+
+# عمولة البيع في السوق الثانوي، من جدول العمولات المنشور: ٠٫٠٥٪ من القيمة
+# الاسمية، بحد أدنى ٥٠ جنيهًا وحد أقصى ١٠٠٠ جنيه. مفيش رسم استحقاق على البيع:
+# الرسم ده بيتخصم وقت صرف القيمة الاسمية، واللي بيستلمها في البيع هو المشتري.
+# «بيع/شراء أذون خزانة: ٢٫٥ في المية ألف عند التنفيذ، بحد أقصى ١٠٠٠ جنيه» —
+# سطر واحد في جدول البنك الأهلي للشراء والبيع، ومفيش حد أدنى.
+SALE_FEE_RATE = 0.000025
+SALE_FEE_MIN = 0.0
+SALE_FEE_MAX = 1000.0
+CUSTODY_ANNUAL_RATE = 0.0002
 LEDGER_SESSION_TIMEOUT_SECONDS = 900
 LEDGER_MAX_LOGIN_ATTEMPTS = 5
 LEDGER_GLOBAL_MAX_FAILS = 20  # محاولات غلط من كل الجلسات معًا في 10 دقايق قبل القفل

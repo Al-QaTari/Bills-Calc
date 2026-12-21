@@ -145,9 +145,17 @@ export async function postTelegramWebhook(
   // the webhook that is registered today, so this deploy breaks nothing.
   const expected = (env.TELEGRAM_WEBHOOK_SECRET ?? '').trim();
   const fromHeader = (request.headers.get('x-telegram-bot-api-secret-token') ?? '').trim();
-  // Either one is enough: the header once he re-registers, the path for the
-  // webhook that is registered today. Both are compared the same way.
-  const matched = sameSecret(fromHeader, expected) || sameSecret(secret, expected);
+  // The header is the only place the secret belongs: a secret in the URL ends up
+  // in every access log, every proxy trace and every screenshot of the webhook
+  // registration (row 43).
+  //
+  // The path form stays accepted only while TELEGRAM_ALLOW_PATH_SECRET is "1",
+  // which is the transitional state: re-register the webhook with secret_token
+  // (scripts/register_telegram_webhook.mjs), confirm one update arrives with the
+  // header, then remove that variable. Without it the path is not a credential.
+  const pathAllowed = (env.TELEGRAM_ALLOW_PATH_SECRET ?? '').trim() === '1';
+  const matched =
+    sameSecret(fromHeader, expected) || (pathAllowed && sameSecret(secret, expected));
   if (expected === '' || !matched) {
     throw new ApiError(404, 'not_found', 'غير موجود.');
   }
@@ -174,14 +182,37 @@ export async function postTelegramWebhook(
   if (accountId === null) return json({ ok: true });
 
   await withAccount(ctx.db(), accountId, async (tx) => {
+    // The claim is the first statement and it is a claim: `used_at is null` in
+    // the WHERE means two updates racing on one code cannot both win, so a code
+    // is spent once (row 44). Before this the update matched whatever was there
+    // and a second delivery of the same update linked the chat again.
+    const claimed = await tx.unsafe<{ id: string }[]>(
+      // returning code_hash, not id: 017 created the table with `code` as its
+      // key and 025 added code_hash, so there is no id column to return. What
+      // the claim needs is only "did this update touch a row".
+      `update telegram_link_codes set used_at = now()
+        where code_hash = $1 and used_at is null
+        returning code_hash`,
+      [hash],
+    );
+    if (claimed.length === 0) return;
     // 040: the guard on `accounts` refuses a telegram_chat_id change from anyone
     // but the admin unless the transaction says it is linking. That is what this
     // flag is: the code above was proved to belong to this account, and the chat
     // id it came from is the only column that may move.
     await tx`select set_config('app.telegram_link', 'on', true)`;
+    // One chat belongs to one account: 045 makes the database say so, and this
+    // answers as a conflict instead of stealing the chat from whoever has it.
+    const taken = await tx.unsafe<{ id: string }[]>(
+      `select id::text as id from accounts
+        where telegram_chat_id = $1 and id <> $2::uuid limit 1`,
+      [String(chatId), accountId],
+    );
+    if (taken.length > 0) {
+      throw new ApiError(409, 'chat_already_linked', 'هذه المحادثة مربوطة بحساب آخر.');
+    }
     await tx`update accounts set telegram_chat_id = ${String(chatId)}
               where id = ${accountId}::uuid`;
-    await tx`update telegram_link_codes set used_at = now() where code_hash = ${hash}`;
   });
 
   return json({ ok: true });

@@ -449,12 +449,16 @@ class PostgresDBManager(HistoricalDataStore):
 
     def get_daily_update_count(self) -> int:
         try:
+            # `scrape_date` is a timestamptz, so one `AT TIME ZONE 'Africa/Cairo'`
+            # is the whole conversion. The old expression converted to UTC and then
+            # reinterpreted that wall time as Cairo, which moved a session stored
+            # 19/12 22:00Z to 18/12 and read 0 on a day that had a fetch.
             today_str = cairo_now().strftime("%Y-%m-%d")
             with self._get_connection() as conn:
                 query = text(f"""
                     SELECT COUNT(DISTINCT "{C.DATE_COLUMN_NAME}")
                     FROM "{C.TABLE_NAME}"
-                    WHERE DATE("{C.DATE_COLUMN_NAME}" AT TIME ZONE 'UTC' AT TIME ZONE 'Africa/Cairo') = :today
+                    WHERE DATE("{C.DATE_COLUMN_NAME}" AT TIME ZONE 'Africa/Cairo') = :today
                 """)
                 result = conn.execute(query, {"today": today_str}).fetchone()
                 return result[0] if result else 0

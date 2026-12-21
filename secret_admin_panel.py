@@ -107,12 +107,23 @@ class AlertManager:
             return False
         from sqlalchemy import text
 
-        with self.engine.connect() as conn:
-            row = conn.execute(
-                text("SELECT 1 FROM sent_alerts WHERE alert_hash = :h"),
-                {"h": alert_hash},
-            ).first()
-        return row is not None
+        try:
+            with self.engine.connect() as conn:
+                row = conn.execute(
+                    text("SELECT 1 FROM sent_alerts WHERE alert_hash = :h"),
+                    {"h": alert_hash},
+                ).first()
+            return row is not None
+        except Exception as e:  # noqa: BLE001
+            # قبل كده الاستثناء كان بيطلع من هنا وبيوقّف اللوحة. ونصه مش بيتطبع
+            # لأنه فيه رابط القاعدة وكلمة السر. والنتيجة إن التنبيه ممكن يتعاد،
+            # فلازم تتسجل كخطأ مش تتحول لصمت.
+            logger.error(
+                "تعذر قراءة سجل التنبيهات (%s): مش قادر أتأكد إن التنبيه اتبعت "
+                "قبل كده، فهيتعاد إرساله",
+                type(e).__name__,
+            )
+            return False
 
     def _db_mark(self, alert_hash: str) -> bool:
         """بترجع True لو احنا اللي سجلناه، وFalse لو حد سبقنا (ومنبعتش تاني)."""

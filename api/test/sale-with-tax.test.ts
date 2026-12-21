@@ -76,6 +76,42 @@ async function stored(db: PGliteLike): Promise<{ price: number | null; tax: numb
   return rows.rows[0] ?? { price: null, tax: null, net: null };
 }
 
+live('an edit keeps what the person did not change', () => {
+  it('leaves the stored maturity alone when only the issue date moves', async () => {
+    // ج٠٨: the maturity was recomputed as issue + tenor on every issue-date edit,
+    // and the tenor the app holds is the normalised 364, not the 357 the bill was
+    // entered with - seven days of drift after the first edit.
+    const { db, ctx, token, billId } = await seeded();
+    const before = await db.query<{ m: string }>(
+      `select maturity_date::text as m from tbill_purchases where id = $1::int`,
+      [Number(billId)],
+    );
+    expect(
+      (await patchBill(sell(token, billId, { issueDate: cairoDayPlus(-40), version: 1 }), env, billId, ctx)).status,
+    ).toBe(200);
+    const after = await db.query<{ m: string; i: string }>(
+      `select maturity_date::text as m, issue_date::text as i from tbill_purchases where id = $1::int`,
+      [Number(billId)],
+    );
+    expect(after.rows[0]?.i).toBe(cairoDayPlus(-40));
+    expect(after.rows[0]?.m).toBe(before.rows[0]?.m);
+    await db.close();
+  });
+
+  it('moves the maturity when the person sends a new one', async () => {
+    const { db, ctx, token, billId } = await seeded();
+    expect(
+      (await patchBill(sell(token, billId, { maturityDate: '2027-04-01', version: 1 }), env, billId, ctx)).status,
+    ).toBe(200);
+    const after = await db.query<{ m: string }>(
+      `select maturity_date::text as m from tbill_purchases where id = $1::int`,
+      [Number(billId)],
+    );
+    expect(after.rows[0]?.m).toBe('2027-04-01');
+    await db.close();
+  });
+});
+
 live('a sale with tax is recorded, not refused', () => {
   it('accepts the report\u2019s probe: 480000 price, 900 tax, 479100 net', async () => {
     const { db, ctx, token, billId } = await seeded();
@@ -90,6 +126,23 @@ live('a sale with tax is recorded, not refused', () => {
     expect(after.price).toBe(480000);
     expect(after.tax).toBe(900);
     expect(after.net).toBe(479100);
+    await db.close();
+  });
+
+  it('corrects the price of a recorded sale without being refused', async () => {
+    // ج٠٣: the net is derived, not a second opinion. Changing only the price used
+    // to compare the new price against the old net and refuse the correction.
+    const { db, ctx, token, billId } = await seeded();
+    expect(
+      (await patchBill(sell(token, billId, { salePrice: 480000, saleTax: 900, saleNet: 479100, version: 1 }), env, billId, ctx))
+        .status,
+    ).toBe(200);
+    const response = await patchBill(sell(token, billId, { salePrice: 490000, version: 2 }), env, billId, ctx);
+    expect(response.status).toBe(200);
+    const after = await stored(db);
+    expect(after.price).toBe(490000);
+    expect(after.tax).toBe(900);
+    expect(after.net).toBe(489100);
     await db.close();
   });
 
@@ -111,16 +164,32 @@ live('a sale with tax is recorded, not refused', () => {
     await db.close();
   });
 
-  it('accepts a tax sent on its own, merged with the stored price and net', async () => {
+  it('derives the net when the tax is sent on its own', async () => {
     const { db, ctx, token, billId } = await seeded();
     // First the price and net with no tax, which is a complete sale.
     expect(
       (await patchBill(sell(token, billId, { salePrice: 480000, saleNet: 480000, version: 1 }), env, billId, ctx)).status,
     ).toBe(200);
-    // Then the tax alone, which leaves price - tax != net and must be refused.
+    // Then the tax alone. The net follows the tax - that is what one meaning means -
+    // so this is a correction, not a mismatch.
+    expect((await patchBill(sell(token, billId, { saleTax: 900, version: 2 }), env, billId, ctx)).status).toBe(200);
+    const after = await stored(db);
+    expect(after.price).toBe(480000);
+    expect(after.tax).toBe(900);
+    expect(after.net).toBe(479100);
+    await db.close();
+  });
+
+  it('still refuses a net sent explicitly against the price and tax', async () => {
+    const { db, ctx, token, billId } = await seeded();
+    expect(
+      (await patchBill(sell(token, billId, { salePrice: 480000, saleTax: 900, saleNet: 479100, version: 1 }), env, billId, ctx))
+        .status,
+    ).toBe(200);
     await expect(
-      patchBill(sell(token, billId, { saleTax: 900, version: 2 }), env, billId, ctx),
+      patchBill(sell(token, billId, { saleNet: 400000, version: 2 }), env, billId, ctx),
     ).rejects.toMatchObject({ status: 400, code: 'sale_net_mismatch' });
+    expect((await stored(db)).net).toBe(479100);
     await db.close();
   });
 });

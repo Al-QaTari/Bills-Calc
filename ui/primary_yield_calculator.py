@@ -2,6 +2,7 @@
 import logging
 
 import streamlit as st
+from datetime import date
 
 import constants as C
 import ledger
@@ -322,7 +323,10 @@ def display_primary_results(
         )
 
     if face_value is not None and tenor:
-        fees = ledger.fee_estimates(float(face_value), int(tenor))
+        # الرسوم من إعدادات اليوم زي التطبيق، مش من ثوابت الكود.
+        fees = ledger.fee_estimates(
+            float(face_value), int(tenor), ledger.read_fee_settings(date.today())
+        )
         st.markdown(
             f"<div class='metric-card-container-centered'><div class='metric-card cyan'>"
             f"<span class='metric-title'>صافي الربح بعد الرسوم (تقدير)</span>"

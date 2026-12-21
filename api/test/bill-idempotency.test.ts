@@ -91,6 +91,32 @@ live('a repeated create writes one bill', () => {
     await db.close();
   });
 
+  it('answers a retry with the stored bill even when the body changed', async () => {
+    // ٢٥: the replay branch recomputed from the body that just arrived, so a retry
+    // that changed the face value came back 201 with numbers no stored row held.
+    const { db, ctx, token } = await seeded();
+    const key = { 'idempotency-key': 'create-retry-changed' };
+
+    const first = await postBill(create(token, key), env, ctx);
+    const firstBody = (await first.json()) as { bill: { id: string; faceValue: number; purchasePrice: number } };
+
+    const changed = { ...BODY, faceValue: 900000, yieldRate: 19.5 };
+    const second = await postBill(
+      apiRequest('/v1/ledger/bills', { token, body: changed, headers: key }),
+      env,
+      ctx,
+    );
+    const secondBody = (await second.json()) as { bill: { id: string; faceValue: number; purchasePrice: number } };
+
+    expect(second.status).toBe(201);
+    expect(secondBody.bill.id).toBe(firstBody.bill.id);
+    // The stored bill, not the one the retry described.
+    expect(secondBody.bill.faceValue).toBe(firstBody.bill.faceValue);
+    expect(secondBody.bill.purchasePrice).toBe(firstBody.bill.purchasePrice);
+    expect(await billCount(db)).toBe(1);
+    await db.close();
+  });
+
   it('keeps two bills for two keys, and for a caller that sends none', async () => {
     const { db, ctx, token } = await seeded();
     await postBill(create(token, { 'idempotency-key': 'k-1' }), env, ctx);

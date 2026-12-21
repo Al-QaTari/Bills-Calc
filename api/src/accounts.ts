@@ -332,7 +332,12 @@ export function addDaysIso(iso: string, days: number): string {
  */
 export function effectiveState(account: Account, today: string = cairoToday()): AccountState {
   if (account.state === 'expired') return 'readOnly';
-  if (account.state !== 'active' || account.isAdmin || !account.paidUntil) return account.state;
+  if (account.state !== 'active' || account.isAdmin) return account.state;
+  // A customer with no paid date has been granted nothing, so there is nothing
+  // to lapse: before this it answered `active` forever and an account created
+  // without a date (an old row, a hand edit in the console) never expired
+  // (row 42). Read-only, not blocked: he keeps seeing what is his.
+  if (!account.paidUntil) return 'readOnly';
   return addDaysIso(account.paidUntil, GRACE_DAYS) < today ? 'readOnly' : account.state;
 }
 
