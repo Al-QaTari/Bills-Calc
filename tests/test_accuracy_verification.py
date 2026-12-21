@@ -8,6 +8,7 @@ Accuracy Verification Tests for Treasury Bills Calculator
 """
 
 import pytest
+import constants as C
 
 from treasury_core.calculations import analyze_secondary_sale, calculate_primary_yield
 from treasury_core.models import PrimaryYieldInput, SecondarySaleInput
@@ -85,35 +86,58 @@ class TestPrimaryYieldAccuracy:
 class TestSecondarySaleAccuracy:
     """اختبارات دقة حاسبة البيع الثانوي (قيم مرجعية مستقلة)"""
 
-    # (held, secondary_yield, tax) -> (sale, gross, tax_amount, net, period_yield)
+    # (held, secondary_yield, tax) -> (sale, gross, tax_amount)
     # الأصل: 100000 بعائد 25% لأجل 364 يوم، سعر الشراء 80043.8596
+    #
+    # الصافي مش مكتوب هنا رقمًا: البيع بقى عليه عمولة بيع وحفظ، فالرقم المرجعي
+    # القديم كان بيوصف قاعدة اتغيّرت. الصافي بيتحسب تحت من الإجمالي والضريبة
+    # مطروحًا منهم الرسوم بنسب البنك المكتوبة في constants.py - عشان اللي
+    # بيقرأ الاختبار يقدر يشوف الحساب بنفسه بدل ما يثق في رقم.
     CASES = {
-        (180, 20.0, 20.0): (90841.2145, 10797.3549, 2159.4710, 8637.8839, 10.7914),
-        (180, 50.0, 20.0): (79868.7090, -175.1507, 0.0, -175.1507, -0.2188),
-        (180, 60.0, 20.0): (76777.4506, -3266.4091, 0.0, -3266.4091, -4.0808),
-        (180, 20.0, 0.0): (90841.2145, 10797.3549, 0.0, 10797.3549, 13.4893),
-        (1, 15.0, 20.0): (87018.7150, 6974.8553, 1394.9711, 5579.8843, 6.9710),
-        (363, 25.0, 20.0): (99931.5537, 19887.6941, 3977.5388, 15910.1553, 19.8768),
-        (180, 1.0, 20.0): (99498.4189, 19454.5593, 3890.9119, 15563.6474, 19.4439),
-        (180, 25.0, 20.0): (88807.7859, 8763.9262, 1752.7852, 7011.1410, 8.7591),
+        (180, 20.0, 20.0): (90841.2145, 10797.3549, 2159.4710),
+        (180, 50.0, 20.0): (79868.7090, -175.1507, 0.0),
+        (180, 60.0, 20.0): (76777.4506, -3266.4091, 0.0),
+        (180, 20.0, 0.0): (90841.2145, 10797.3549, 0.0),
+        (1, 15.0, 20.0): (87018.7150, 6974.8553, 1394.9711),
+        (363, 25.0, 20.0): (99931.5537, 19887.6941, 3977.5388),
+        (180, 1.0, 20.0): (99498.4189, 19454.5593, 3890.9119),
+        (180, 25.0, 20.0): (88807.7859, 8763.9262, 1752.7852),
     }
+
+    # نسب البنك كما هي في constants.py، مكتوبة هنا بالاسم عشان الحساب يبان.
+    SALE_RATE = C.SALE_FEE_RATE
+    SALE_MIN = C.SALE_FEE_MIN
+    SALE_MAX = C.SALE_FEE_MAX
+    CUSTODY_ANNUAL = C.CUSTODY_ANNUAL_RATE
+    FACE = 100000.0
+
+    @classmethod
+    def _fees(cls, held):
+        """عمولة البيع + الحفظ لأيام الاحتفاظ، بنفس تقريب الحاسبة (قرش)."""
+        sale = min(max(cls.FACE * cls.SALE_RATE, cls.SALE_MIN), cls.SALE_MAX)
+        custody = cls.FACE * cls.CUSTODY_ANNUAL * held / C.DAYS_IN_YEAR
+        return round(sale, 2) + round(custody, 2)
 
     @pytest.mark.parametrize("case", list(CASES))
     def test_reference_values_to_the_cent(self, case):
         held, sy, tax = case
-        sale, gross, tax_amount, net, _ = self.CASES[case]
+        sale, gross, tax_amount = self.CASES[case]
         r = _secondary(100000.0, 25.0, 364, held, sy, tax)
         assert r.original_purchase_price == pytest.approx(80043.8596, abs=CENT)
         assert r.sale_price == pytest.approx(sale, abs=CENT)
         assert r.gross_profit == pytest.approx(gross, abs=CENT)
         assert r.tax_amount == pytest.approx(tax_amount, abs=CENT)
-        assert r.net_profit == pytest.approx(net, abs=CENT)
+        # الصافي = الإجمالي − الضريبة − (عمولة البيع + الحفظ)
+        expected_net = gross - tax_amount - self._fees(held)
+        assert r.net_profit == pytest.approx(expected_net, abs=CENT)
 
     @pytest.mark.parametrize("case", list(CASES))
     def test_period_yield_is_a_period_return_not_annualised(self, case):
         """عائد الفترة = صافي الربح ÷ سعر الشراء × 100 (من غير تحويل لسنوي)."""
         held, sy, tax = case
-        expected = self.CASES[case][4]
+        _, gross, tax_amount = self.CASES[case]
+        net = gross - tax_amount - self._fees(held)
+        expected = net / 80043.8596 * 100
         r = _secondary(100000.0, 25.0, 364, held, sy, tax)
         assert r.period_yield == pytest.approx(expected, abs=0.0001)
 
@@ -124,17 +148,24 @@ class TestSecondarySaleAccuracy:
         assert r.sale_price == pytest.approx(850320.3262, abs=CENT)
         assert r.gross_profit == pytest.approx(54088.2273, abs=CENT)
         assert r.tax_amount == pytest.approx(10817.6455, abs=CENT)
-        assert r.net_profit == pytest.approx(43270.5819, abs=CENT)
+        # الرسوم على المليون: عمولة بيع 25.00 (0.0025% بسقف 1000) + حفظ
+        # 1,000,000 × 0.02% × 100/365 = 54.79
+        fees = round(1_000_000 * C.SALE_FEE_RATE, 2) + round(
+            1_000_000 * C.CUSTODY_ANNUAL_RATE * 100 / C.DAYS_IN_YEAR, 2
+        )
+        assert r.net_profit == pytest.approx(43270.5819 - fees, abs=CENT)
 
     def test_loss_has_no_tax(self):
         r = _secondary(100000.0, 25.0, 364, 180, 50.0, 20.0)
         assert r.tax_amount == 0
-        assert r.net_profit == r.gross_profit < 0
+        # الخسارة مفيش عليها ضريبة، لكن عمولة البيع والحفظ بتتخصم برضه.
+        assert r.net_profit == pytest.approx(r.gross_profit - self._fees(180), abs=CENT)
+        assert r.net_profit < 0
 
-    def test_zero_tax_rate_means_net_equals_gross(self):
+    def test_zero_tax_rate_means_net_equals_gross_less_the_fees(self):
         r = _secondary(100000.0, 25.0, 364, 180, 20.0, 0.0)
         assert r.tax_amount == 0
-        assert r.net_profit == r.gross_profit
+        assert r.net_profit == pytest.approx(r.gross_profit - self._fees(180), abs=CENT)
 
 
 class TestMathematicalConsistency:

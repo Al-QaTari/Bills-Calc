@@ -167,7 +167,8 @@ def test_secondary_sale_357_exact():
     )
     assert abs(float(res.original_purchase_price) - 796232.10) < 0.01
     assert abs(float(res.sale_price) - 850320.33) < 0.01
-    assert abs(float(res.net_profit) - 43270.58) < 0.01
+    # الصافي = 43,270.58 − عمولة بيع 25.00 − حفظ 54.79 (مليون × 0.02% × 100/365)
+    assert abs(float(res.net_profit) - (43270.58 - 25.00 - 54.79)) < 0.01
     # خسارة: الضريبة صفر
     res2 = analyze_secondary_sale(
         SecondarySaleInput(

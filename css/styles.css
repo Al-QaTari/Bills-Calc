@@ -300,12 +300,6 @@ html, body {
     0%, 100% { transform: scale(1); filter: drop-shadow(0 0 4px rgba(var(--bc-glow-rgb), .35)); }
     50% { transform: scale(1.12); filter: drop-shadow(0 0 12px rgba(var(--bc-glow-rgb), .85)); }
 }
-.tenor-card-label { /* عنوان بطاقة الأجل */
-    font-size: 1.6rem;
-    font-weight: 700;
-    margin-bottom: 0.3rem;
-    letter-spacing: 0.2px;
-}
 .tenor-card-value { /* قيمة بطاقة الأجل */
     font-size: 2.4rem;
     font-weight: 900;
@@ -609,7 +603,6 @@ div[data-testid="stVerticalBlock"] .card,div[data-testid="stHorizontalBlock"] .c
         min-height: 0;
     }
     .tenor-card-icon { font-size: 1.05rem; margin-bottom: 0.05rem; }
-    .tenor-card-label { font-size: 0.9rem; margin-bottom: 0.1rem; }
     .tenor-card-value { font-size: 1.4rem; }
     .auction-title-container { margin: 0.6rem auto 0.25rem auto; }
     .auction-day-heading { font-size: 1.05rem; margin-bottom: 0.35rem; }
