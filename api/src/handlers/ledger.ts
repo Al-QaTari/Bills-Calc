@@ -213,16 +213,29 @@ export async function postSecondaryPreview(request: Request, env: Env, ctx: Requ
   if (!input || !Number.isSafeInteger(input.holdingDays) || !Number.isSafeInteger(input.originalTenorDays)) {
     throw new ApiError(400, 'invalid_input', 'أدخل أجل الإذن وأيام الاحتفاظ بأعداد صحيحة.');
   }
-  const estimate = secondarySale(input);
+  // The sale commission and the custody rate are his settings, not constants:
+  // the same row the primary calculator reads, on the same day.
+  const feeSettings = await readFeeSettings(ctx.db(), cairoToday());
+  const estimate = secondarySale(input, {
+    saleRate: feeSettings.saleRate,
+    saleMin: feeSettings.saleMin,
+    saleMax: feeSettings.saleMax,
+    custodyAnnualRate: feeSettings.custodyAnnualRate,
+  });
   const salePrice = round2(estimate.salePrice);
   const taxAmount = round2(estimate.taxAmount);
+  const saleFee = round2(estimate.saleFee);
+  const custodyFee = round2(estimate.custodyFee);
   const answer = {
     originalPurchasePrice: round2(estimate.originalPurchasePrice),
     salePrice,
     grossProfit: round2(estimate.grossProfit),
     taxAmount,
+    saleFee,
+    custodyFee,
+    feesTotal: round2(saleFee + custodyFee),
     netProfit: round2(estimate.netProfit),
-    saleNet: round2(salePrice - taxAmount),
+    saleNet: round2(salePrice - taxAmount - saleFee - custodyFee),
     periodYield: estimate.periodYieldPercent,
     remainingDays: input.originalTenorDays - input.holdingDays,
   };
@@ -329,8 +342,19 @@ export async function postBill(request: Request, env: Env, ctx: RequestContext):
     await tx.unsafe(`select id from accounts where id = $1::uuid for update`, [account.id]);
 
     if (key !== null) {
-      const existing = await tx.unsafe<{ id: string; applied_fee_settings: FeeSettings | null }[]>(
-        `select id::text as id, applied_fee_settings
+      const existing = await tx.unsafe<{
+        id: string;
+        applied_fee_settings: FeeSettings | null;
+        face_value: number;
+        yield_rate: number;
+        tenor_days: number;
+        tax_rate: number;
+        issue_date: string;
+      }[]>(
+        `select id::text as id, applied_fee_settings,
+                face_value::float8 as face_value, yield_rate::float8 as yield_rate,
+                tenor_days::int as tenor_days, tax_rate::float8 as tax_rate,
+                issue_date::text as issue_date
            from tbill_purchases
           where account_id = $1::uuid and idempotency_key = $2 and deleted_at is null`,
         [account.id, key],
@@ -340,7 +364,20 @@ export async function postBill(request: Request, env: Env, ctx: RequestContext):
         // The same request again: the bill already exists, so nothing is inserted
         // and the answer is the one the first call gave - its id, and the numbers
         // it was stored with (that day's fee settings, not today's).
-        const computed = computeBill(body, row.applied_fee_settings ?? undefined);
+        //
+        // The numbers come from the STORED inputs, not from the body that just
+        // arrived: a retry with a changed field used to return 201 with figures
+        // that belonged to no stored row.
+        const computed = computeBill(
+          {
+            faceValue: row.face_value,
+            yieldRate: row.yield_rate,
+            tenorDays: row.tenor_days,
+            taxRate: row.tax_rate,
+            issueDate: row.issue_date,
+          },
+          row.applied_fee_settings ?? undefined,
+        );
         return { id: row.id, computed, replay: true, snapshot: await snapshotAfter(tx, account, null, env) };
       }
     }
@@ -409,8 +446,47 @@ export function assertSaleAmounts(input: {
   }
 }
 
+/**
+ * ٢٨: the statement's figures, with the same care the sale path gives a price.
+ *
+ * `actualProceeds`, `actualPurchaseDebit`, `actualTaxDebit` and `actualFees` were
+ * written straight from the request: a negative tax or a proceeds larger than
+ * the bill itself went in as the realized profit. A statement figure is money, so
+ * it gets a sign rule and a ceiling: proceeds and what was paid are above zero,
+ * tax and fees may be zero, and none of them can be more than the face value.
+ */
+const STATEMENT_AMOUNTS: Record<string, { positive: boolean; label: string }> = {
+  actual_proceeds: { positive: true, label: 'المبلغ المستلم' },
+  actual_purchase_debit: { positive: true, label: 'المبلغ المخصوم عند الشراء' },
+  actual_tax_debit: { positive: false, label: 'الضريبة' },
+  actual_fees: { positive: false, label: 'الرسوم' },
+};
+
+export function assertStatementAmount(column: string, value: number | null, faceValue: number): void {
+  const rule = STATEMENT_AMOUNTS[column];
+  if (!rule || value === null) return;
+  if (rule.positive ? value <= 0 : value < 0) {
+    throw new ApiError(
+      400,
+      'statement_amount_invalid',
+      `${rule.label} لازم تكون ${rule.positive ? 'أكبر من صفر' : 'صفر أو أكبر'}.`,
+    );
+  }
+  if (value > faceValue) {
+    throw new ApiError(
+      400,
+      'statement_amount_invalid',
+      `${rule.label} أكبر من الاسمية (${faceValue}). راجع كشف الحساب.`,
+    );
+  }
+}
+
 const PATCH_COLUMNS: Record<string, { column: string; kind: 'date' | 'money' | 'text' }> = {
   issueDate: { column: 'issue_date', kind: 'date' },
+  // ج٠٨: the maturity is the bill's own, not the issue date plus a tenor the
+  // app may have normalised (357/336 days is shown as 364). It moves only when
+  // the person moves it.
+  maturityDate: { column: 'maturity_date', kind: 'date' },
   note: { column: 'note', kind: 'text' },
   actualPurchaseDebitDate: { column: 'actual_purchase_debit_date', kind: 'date' },
   actualPurchaseDebit: { column: 'actual_purchase_debit', kind: 'money' },
@@ -466,8 +542,6 @@ export async function patchBill(request: Request, env: Env, id: string, ctx: Req
 
   const sets: string[] = [];
   const params: (string | number | null)[] = [];
-  let recomputeMaturity = false;
-  let tenorDays: number | null = null;
 
   for (const [key, spec] of Object.entries(PATCH_COLUMNS)) {
     if (!(key in body)) continue;
@@ -478,7 +552,6 @@ export async function patchBill(request: Request, env: Env, id: string, ctx: Req
     else value = note(raw);
     params.push(value);
     sets.push(`${spec.column} = $${params.length}`);
-    if (key === 'issueDate') recomputeMaturity = true;
   }
 
   if (sets.length === 0) throw new ApiError(400, 'nothing_to_update', 'لا يوجد ما يُعدّل.');
@@ -494,7 +567,24 @@ export async function patchBill(request: Request, env: Env, id: string, ctx: Req
   // record a taxed sale at all. One check, with the tax, is the whole rule.
   const saleTouched = ['salePrice', 'saleTax', 'saleNet'].some((key) => key in body);
 
+  // The statement columns this request carries, by column name.
+  const statementTouched = Object.entries(PATCH_COLUMNS)
+    .filter(([key, spec]) => key in body && spec.column in STATEMENT_AMOUNTS)
+    .map(([key, spec]) => ({ key, column: spec.column }));
+
   const result = await withAccount(ctx.db(), account.id, async (tx) => {
+    if (statementTouched.length > 0) {
+      const current = await tx.unsafe<{ face_value: number }[]>(
+        `select face_value::float8 as face_value from tbill_purchases
+          where id = $1::int and account_id = $2::uuid`,
+        [billId, account.id],
+      );
+      const face = current[0]?.face_value;
+      if (face === undefined) throw new ApiError(404, 'bill_not_found', 'الإذن غير موجود.');
+      for (const { key, column } of statementTouched) {
+        assertStatementAmount(column, optionalMoney(body[key], key), face);
+      }
+    }
     if (saleTouched) {
       const current = await tx.unsafe<{ sale_price: number | null; sale_tax: number | null; sale_net: number | null }[]>(
         `select sale_price::float8 as sale_price, sale_tax::float8 as sale_tax, sale_net::float8 as sale_net
@@ -508,22 +598,19 @@ export async function patchBill(request: Request, env: Env, id: string, ctx: Req
         tax: 'saleTax' in body ? optionalMoney(body.saleTax, 'saleTax') : row.sale_tax,
         net: 'saleNet' in body ? optionalMoney(body.saleNet, 'saleNet') : row.sale_net,
       };
+      // ج٠٣: `sale_net` is not a free-standing field any more - migration 028 gave
+      // it one meaning, the cash after tax (`price - tax`). A correction that
+      // changes the price or the tax and leaves the net out is therefore a
+      // correction of the net too: the stored net is derived again instead of
+      // being compared against the new price and refused.
+      if (!('saleNet' in body) && merged.price !== null) {
+        const derived = round2(merged.price - (merged.tax ?? 0));
+        merged.net = derived;
+        params.push(derived);
+        sets.push(`sale_net = $${params.length}`);
+      }
       assertSaleAmounts(merged);
     }
-    if (recomputeMaturity) {
-      const current = await tx.unsafe<{ tenor_days: number; issue_date: string }[]>(
-        `select tenor_days, issue_date::text as issue_date from tbill_purchases
-          where id = $1::int and account_id = $2::uuid`,
-        [billId, account.id],
-      );
-      const row = current[0];
-      if (!row) throw new ApiError(404, 'bill_not_found', 'الإذن غير موجود.');
-      tenorDays = row.tenor_days;
-      const issue = body.issueDate as string;
-      params.push(maturityDate(isoDate(issue, 'issueDate'), tenorDays));
-      sets.push(`maturity_date = $${params.length}::date`);
-    }
-
     params.push(billId, account.id, version);
     const updated = await tx.unsafe<{ id: string }[]>(
       `update tbill_purchases
@@ -574,6 +661,16 @@ export async function postConfirm(request: Request, env: Env, id: string, ctx: R
   const params: (string | number | null)[] = [value, field, billId, account.id, version];
 
   const result = await withAccount(ctx.db(), account.id, async (tx) => {
+    if (!isDate) {
+      const current = await tx.unsafe<{ face_value: number }[]>(
+        `select face_value::float8 as face_value from tbill_purchases
+          where id = $1::int and account_id = $2::uuid`,
+        [billId, account.id],
+      );
+      const face = current[0]?.face_value;
+      if (face === undefined) throw new ApiError(404, 'bill_not_found', 'الإذن غير موجود.');
+      assertStatementAmount(column, value as number, face);
+    }
     const updated = await tx.unsafe<{ id: string }[]>(
       `update tbill_purchases
           set ${column} = $1,
@@ -657,8 +754,12 @@ export async function deleteBill(request: Request, env: Env, id: string, ctx: Re
   const billId = parseBillId(id);
 
   const url = new URL(request.url);
-  const version = Number(url.searchParams.get('version'));
-  if (!Number.isInteger(version)) {
+  // Number(null) is 0 and Number.isInteger(0) is true, so a request with no
+  // version at all used to pass this guard and come back as 409 stale_version -
+  // "somebody else changed it" for a request that never named a version (row 58).
+  const rawVersion = url.searchParams.get('version');
+  const version = Number(rawVersion);
+  if (rawVersion === null || rawVersion.trim() === '' || !Number.isInteger(version) || version < 1) {
     throw new ApiError(400, 'version_required', 'النسخة مطلوبة للحذف.');
   }
 

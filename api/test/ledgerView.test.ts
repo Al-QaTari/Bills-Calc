@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { billStatus, entriesPage, expectedNet, netAtMaturityOf, sortedEntries, walletBill, walletView, type BillRow } from '../src/ledgerView';
+import {
+  billStatus,
+  entriesPage,
+  expectedNet,
+  isHeld,
+  netAtMaturityOf,
+  sortedEntries,
+  walletBill,
+  walletView,
+  type BillRow,
+} from '../src/ledgerView';
 
 const TODAY = '2026-12-11';
 
@@ -44,8 +54,11 @@ describe('expected net profit', () => {
   });
 
   it('ignores the redemption fee on a bill sold before maturity', () => {
-    const sold = bill({ soldOn: '2027-01-20', saleNet: 5000, salePrice: 480000 });
-    expect(expectedNet(sold)).toBe(4962.57);
+    // 028: sale_net is the after-tax cash from the sale (480,000 - 2,000), not a
+    // profit. The profit is that cash minus what the bill cost and the fees that
+    // were actually paid: 478,000 - 470,520.53 - 37.43.
+    const sold = bill({ soldOn: '2027-01-20', salePrice: 480000, saleTax: 2000, saleNet: 478000 });
+    expect(expectedNet(sold)).toBe(7442.04);
   });
 
   it('keeps using the stored estimate, the way ledger.py does', () => {
@@ -128,11 +141,34 @@ describe('wallet block', () => {
     expect(empty.entries).toEqual([]);
   });
 
+  it('dates an empty wallet by the feed, never by the clock', () => {
+    const empty = walletView([], TODAY, {}, '2026-12-19');
+    expect(empty.dataUpdatedAt).toBe('2026-12-19');
+    // With no feed date either, it says the oldest possible date rather than
+    // claiming the page changed this second.
+    expect(walletView([], TODAY).dataUpdatedAt).toBe('1970-01-01T00:00:00.000Z');
+    // A bill's own last change still wins.
+    const withBill = walletView([bill()], TODAY, {}, '2026-12-19');
+    expect(withBill.dataUpdatedAt).not.toBe('2026-12-19');
+  });
+
   it('counts a bill whose money already arrived as not held', () => {
-    const settled = bill({ actualCreditDate: '2027-03-11' });
+    // Settled needs the credit date AND the actual tax, both confirmed - the
+    // website's rule. A credit date on its own is a row whose tax was never
+    // entered, and it stays held and counted.
+    const settled = bill({
+      actualCreditDate: '2027-03-11',
+      actualTaxDebit: 4000,
+      confirmedFields: 'credit_date,tax',
+    });
     const w = walletView([settled], TODAY);
     expect(w.summary.nominal).toBe(0);
     expect(w.upcoming).toBeNull();
+
+    const halfDone = bill({ actualCreditDate: '2027-03-11' });
+    const still = walletView([halfDone], TODAY);
+    expect(still.summary.nominal).toBe(500000);
+    expect(isHeld(halfDone)).toBe(true);
   });
 });
 
@@ -140,11 +176,27 @@ describe('the bills array the app edits and sells from', () => {
   it('says open, sold or settled itself, so the app never reads a null', () => {
     expect(billStatus(bill())).toBe('open');
     expect(billStatus(bill({ soldOn: '2027-01-20', saleNet: 5000 }))).toBe('sold');
-    expect(billStatus(bill({ actualCreditDate: '2027-03-11' }))).toBe('settled');
+    expect(
+      billStatus(
+        bill({ actualCreditDate: '2027-03-11', actualTaxDebit: 4000, confirmedFields: 'credit_date,tax' }),
+      ),
+    ).toBe('settled');
+    // A credit date with no confirmed tax is not settled: the website shows it
+    // as an open bill past its date, and so does this.
+    expect(billStatus(bill({ actualCreditDate: '2027-03-11' }))).toBe('open');
     // A bill past its maturity date that has not been credited is still open.
     expect(billStatus(bill({ maturityDate: '2026-01-01' }))).toBe('open');
     // Sold wins over credited: it left the wallet on the sale, not at maturity.
-    expect(billStatus(bill({ soldOn: '2027-01-20', actualCreditDate: '2027-03-11' }))).toBe('sold');
+    expect(
+      billStatus(
+        bill({
+          soldOn: '2027-01-20',
+          actualCreditDate: '2027-03-11',
+          actualTaxDebit: 4000,
+          confirmedFields: 'credit_date,tax',
+        }),
+      ),
+    ).toBe('sold');
   });
 
   it('carries the version, so PATCH and DELETE have something to send', () => {
@@ -153,9 +205,11 @@ describe('the bills array the app edits and sells from', () => {
 
   it('carries the server own expected net, fees included', () => {
     expect(walletBill(bill()).expectedNet).toBe(23046.15);
-    const sold = walletBill(bill({ soldOn: '2027-01-20', saleNet: 5000, salePrice: 480000 }));
-    expect(sold.expectedNet).toBe(4962.57);
-    expect(sold.saleNet).toBe(5000);
+    const sold = walletBill(
+      bill({ soldOn: '2027-01-20', salePrice: 480000, saleTax: 2000, saleNet: 478000 }),
+    );
+    expect(sold.expectedNet).toBe(7442.04);
+    expect(sold.saleNet).toBe(478000);
     expect(sold.status).toBe('sold');
   });
 
@@ -174,7 +228,13 @@ describe('the bills array the app edits and sells from', () => {
 
   it('says whether a bill is still held, next to the status', () => {
     expect(walletBill(bill()).isHeld).toBe(true);
-    expect(walletBill(bill({ actualCreditDate: '2027-03-11' })).isHeld).toBe(false);
+    expect(
+      walletBill(
+        bill({ actualCreditDate: '2027-03-11', actualTaxDebit: 4000, confirmedFields: 'credit_date,tax' }),
+      ).isHeld,
+    ).toBe(false);
+    // A credit date without the confirmed tax is still held, as on the website.
+    expect(walletBill(bill({ actualCreditDate: '2027-03-11' })).isHeld).toBe(true);
     expect(walletBill(bill({ soldOn: '2027-01-20' })).isHeld).toBe(false);
   });
 });

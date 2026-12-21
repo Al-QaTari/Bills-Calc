@@ -49,9 +49,11 @@ export const CSV_HEADERS = [
 function cell(value: string | number | null): string {
   if (value === null) return '';
   if (typeof value === 'number') return Number.isFinite(value) ? String(value) : '';
-  // A note beginning with = + - @ is a formula to Excel and Sheets. The leading
-  // apostrophe makes it text; the sheet he opens must never execute a note.
-  const safe = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
+  // A note beginning with = + - @ is a formula to Excel and Sheets, and so is one
+  // that begins with spaces and then a formula character: the spreadsheet trims
+  // the spaces before it decides. The leading apostrophe makes it text; the sheet
+  // he opens must never execute a note (row 23).
+  const safe = /^[\s]*[=+\-@\t\r]/.test(value) ? `'${value}` : value;
   if (/[",\r\n]/.test(safe)) return `"${safe.replace(/"/g, '""')}"`;
   return safe;
 }

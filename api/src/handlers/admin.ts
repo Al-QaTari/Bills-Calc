@@ -32,6 +32,21 @@ import { requireAdmin, requireSession } from './auth';
  * the same case. Normalising here fixes all of them at once instead of leaving a
  * check that a capital letter walks straight past.
  */
+/**
+ * A calendar date that exists: the shape alone let 2026-02-31 through, and
+ * Postgres then refused the cast and the caller saw a 500 for what is a typo in
+ * a form (row 27).
+ */
+export function isRealDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const [year, month, day] = value.split('-').map(Number);
+  const stamp = Date.UTC(year!, month! - 1, day!);
+  const back = new Date(stamp);
+  return (
+    back.getUTCFullYear() === year && back.getUTCMonth() === month! - 1 && back.getUTCDate() === day
+  );
+}
+
 function uuidParam(value: string): string {
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)) {
     throw new ApiError(404, 'account_not_found', 'الحساب غير موجود.');
@@ -241,9 +256,17 @@ export async function patchSubscription(request: Request, env: Env, id: string, 
   if (accountId !== session.account.id) await assertGateOpen(ctx.db(), env);
   const body = await readJson<{ paidUntil?: string | null }>(request);
 
+  // Clearing a customer's date would leave an active account with nothing to
+  // lapse, which effectiveState now reads as read-only - but the honest answer is
+  // to refuse the edit rather than leave a row that cannot be reasoned about
+  // (row 42). His own row keeps its null: that is how the operator is exempt.
+  if ((body.paidUntil === null || body.paidUntil === undefined) && accountId !== session.account.id) {
+    throw new ApiError(400, 'invalid_input', 'تاريخ الاشتراك مطلوب لحساب عميل.');
+  }
+
   let paidUntil: string | null = null;
   if (body.paidUntil !== null && body.paidUntil !== undefined) {
-    if (typeof body.paidUntil !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(body.paidUntil)) {
+    if (typeof body.paidUntil !== 'string' || !isRealDate(body.paidUntil)) {
       throw new ApiError(400, 'invalid_input', 'تاريخ الاشتراك غير صالح.');
     }
     paidUntil = body.paidUntil;

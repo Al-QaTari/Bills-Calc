@@ -98,15 +98,16 @@ live('linking a chat', () => {
     const body = (await issued.json()) as { code: string; deepLink: string };
     expect(body.deepLink.startsWith('https://t.me/bills_calc_bot?start=')).toBe(true);
 
-    // A stranger's secret reaches nothing.
+    // A stranger's secret reaches nothing. The secret is the header value now
+    // (row 43): the path form is only a transitional fallback.
     const refused = await postTelegramWebhook(
-      new Request('https://x/v1/telegram/webhook/wrong', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ message: { text: `/start ${body.code}`, chat: { id: 42 } } }) }),
+      new Request('https://x/v1/telegram/webhook', { method: 'POST', headers: { 'content-type': 'application/json', 'x-telegram-bot-api-secret-token': 'wrong' }, body: JSON.stringify({ message: { text: `/start ${body.code}`, chat: { id: 42 } } }) }),
       env, 'wrong', ctx,
     ).catch((error: unknown) => error as { status?: number });
     expect((refused as { status?: number }).status).toBe(404);
 
     const hooked = await postTelegramWebhook(
-      new Request('https://x/v1/telegram/webhook/hook', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ message: { text: `/start ${body.code}`, chat: { id: 42 } } }) }),
+      new Request('https://x/v1/telegram/webhook', { method: 'POST', headers: { 'content-type': 'application/json', 'x-telegram-bot-api-secret-token': 'hook' }, body: JSON.stringify({ message: { text: `/start ${body.code}`, chat: { id: 42 } } }) }),
       env, 'hook', ctx,
     );
     expect(hooked.status).toBe(200);
@@ -115,7 +116,7 @@ live('linking a chat', () => {
 
     // The code is spent: a second Start changes nothing.
     await postTelegramWebhook(
-      new Request('https://x/v1/telegram/webhook/hook', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ message: { text: `/start ${body.code}`, chat: { id: 99 } } }) }),
+      new Request('https://x/v1/telegram/webhook', { method: 'POST', headers: { 'content-type': 'application/json', 'x-telegram-bot-api-secret-token': 'hook' }, body: JSON.stringify({ message: { text: `/start ${body.code}`, chat: { id: 99 } } }) }),
       env, 'hook', ctx,
     );
     const again = await db.query<{ telegram_chat_id: string | null }>('select telegram_chat_id from accounts where id = $1', [ACCOUNT]);

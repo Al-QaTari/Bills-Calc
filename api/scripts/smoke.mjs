@@ -18,6 +18,14 @@ await check('health answers ok without the database', async () => {
   const body = await res.json();
   must(body.status === 'ok' && body.service === 'bills-calc-api', 'unexpected body');
 });
+await check('the database answers (readiness, not just liveness)', async () => {
+  // Row 19: /v1/health never opens a connection, so it cannot see a bad DB_URL, a
+  // suspended project or a missing migration. This one runs a statement.
+  const res = await fetch(`${base}/v1/health/db`);
+  const body = await res.json().catch(() => ({}));
+  must(res.status === 200, `status ${res.status} ${JSON.stringify(body)}`);
+  must(body.database === 'ok', `database ${body.database ?? 'missing'}`);
+});
 await check('snapshot without a token is 401', async () => {
   const res = await fetch(`${base}/v1/snapshot`);
   must(res.status === 401, `status ${res.status}`);

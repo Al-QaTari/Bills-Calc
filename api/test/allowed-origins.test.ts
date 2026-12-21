@@ -76,11 +76,14 @@ describe('the deployed origin list', () => {
     expect(origins).toEqual([NEW_SITE, OLD_SITE]);
   });
 
-  it('falls back to one origin when the variable is missing entirely', () => {
-    // Documented behaviour, and the reason the variable must be set on every
-    // deployment: an empty list does not mean "allow everything", it means the
-    // GitHub Pages origin only - so a missing var would refuse the Pages site.
-    expect(allowedOrigins({})).toEqual(['https://al-qatari.github.io']);
-    expect(allowedOrigins({ ALLOWED_ORIGINS: '' })).toEqual(['https://al-qatari.github.io']);
+  it('has no baked-in origin when the variable is missing (row 55)', () => {
+    // The old behaviour fell back to the GitHub Pages origin, so a deployment
+    // that forgot ALLOWED_ORIGINS still trusted a host that may not be his any
+    // more. An empty list now means no origin is allowed - which is why
+    // wrangler.jsonc carries the real list, and why this test pins both halves:
+    // no default, and the Pages origin only when it is configured.
+    expect(allowedOrigins({})).toEqual([]);
+    expect(allowedOrigins({ ALLOWED_ORIGINS: '' })).toEqual([]);
+    expect(allowedOrigins({ ALLOWED_ORIGINS: OLD_SITE })).toEqual([OLD_SITE]);
   });
 });

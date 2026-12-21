@@ -1,7 +1,10 @@
 # Bills-Calc API contract, v1
 
 For the Flutter app (`Al-QaTari/Bills-Calc-App`) and the new Worker API.
-Written 11/12/2026. Status: proposal, nothing built yet.
+Written 11/12/2026. Status: built and deployed. The Worker in this directory
+implements every route below, the PGlite suite runs them against the real
+migrations and row-level security, and the Flutter app talks to it. What this
+document still describes is the contract, not a plan.
 
 The app talks to one Worker, the Worker talks to his existing Neon Postgres.
 The Worker does not scrape, does not send Telegram, does not host the web build.

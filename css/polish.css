@@ -496,8 +496,9 @@ html[data-app-theme="light"] .bc-toast-body p + p { color: #475569; }
 html[data-app-theme="light"] .bc-toast-x { background: rgba(15, 23, 42, 0.08); color: #0f172a; }
 
 /* ===== الشريطان المتحركان (الحالة العامة + محفظتي): CSS بس، ارتفاع ثابت فمفيش قفزة في الصفحة ===== */
-.bc-mq{height:42px;overflow:hidden;border-radius:10px;background:#141c30;border:1px solid #223;position:relative;display:flex;align-items:center;margin:0 0 18px;box-sizing:border-box;direction:rtl}
-.bc-mq::before,.bc-mq::after{content:"";position:absolute;top:0;bottom:0;width:28px;z-index:2;pointer-events:none}
+.bc-mq{height:42px;overflow:hidden;/* ١٠: تلاشي أوسع عند الحافتين، فالعنصر اللي بيخرج */
+/* من الشريط بيتلاشى بدل ما يبان مقطوع في نص الكلمة. */border-radius:10px;background:#141c30;border:1px solid #223;position:relative;display:flex;align-items:center;margin:0 0 18px;box-sizing:border-box;direction:rtl}
+.bc-mq::before,.bc-mq::after{content:"";position:absolute;top:0;bottom:0;width:52px;z-index:2;pointer-events:none}
 .bc-mq::before{right:0;background:linear-gradient(270deg,#141c30,transparent)}
 .bc-mq::after{left:0;background:linear-gradient(90deg,#141c30,transparent)}
 .bc-mq .track{display:flex;width:max-content;animation:bcMarquee 28s linear infinite}

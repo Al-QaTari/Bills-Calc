@@ -1,4 +1,4 @@
-import { withAccount, type Sql } from '../db';
+import { afterCommit, withAccount, type Sql } from '../db';
 import type { Env } from '../env';
 import type { RequestContext } from '../request-context';
 import { AUCTION_ROWS_LIMIT, SERIES_POINTS, TENORS, buildMarket, cairoToday, type AuctionRowInput } from '../market';
@@ -243,7 +243,10 @@ async function notificationsBlock(tx: Sql, account: Account, currentSessionId: s
     sessionsCount: sessions.sessionsCount,
     // How long a session lasts, so the app can say it without hard-coding 7.
     sessionLifetimeDays: SESSION_TTL_DAYS,
-    phoneAlertsEnabled: false,
+    // `phoneAlertsEnabled` used to sit here as a constant `false`. There is no
+    // server-side fact behind it - the phone switches live on the phone - so the
+    // field is gone rather than sent as a value that always lied. The app decodes
+    // a missing key as false, which is what it did with the constant.
     // The two switchable kinds (sql/022), so the screen renders the switches
     // without a second call. Security and account messages are always sent.
     prefs: { market: account.notifyMarket, maturity: account.notifyMaturity },
@@ -384,7 +387,7 @@ export async function assemble(
   const market = buildMarket(marketRows.recent, today);
   const history = buildMarket(marketRows.history, today);
   market.market.totalAuctions = marketRows.total;
-  const wallet = walletView(bills, today);
+  const wallet = walletView(bills, today, {}, market.market.nextAuction.lastRecordedDate ?? null);
 
   return {
     account: accountSummary(account),
@@ -518,7 +521,10 @@ export async function snapshotAfter(
 ): Promise<SnapshotBody> {
   // Every mutation comes through here, so this is the one place the cache has to
   // be told that this account's snapshot is no longer what the server would say.
-  if (env) await cacheDelete(env, snapshotKey(account.id, rightsFingerprint(account)));
+  // AFTER the commit, not before: cleared inside the transaction, a concurrent
+  // read can refill it with the pre-commit rows and the commit then leaves that
+  // entry stale for its whole lifetime (row 10).
+  if (env) afterCommit(tx, () => cacheDelete(env, snapshotKey(account.id, rightsFingerprint(account))));
   // Only the admin block carries this flag, so a customer's mutation pays nothing
   // for it. In-transaction on purpose: the caller already holds the connection.
   const multiAccountEnabled =

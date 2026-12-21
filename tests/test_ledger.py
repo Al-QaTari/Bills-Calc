@@ -105,6 +105,23 @@ def test_annual_report_totals():
     assert d["net"] == pytest.approx(170_000 - 33_864 - 1000)
 
 
+def test_realized_profit_lands_in_the_year_the_money_arrived():
+    """٢٣: أذن استحقاقه ٣١/١٢/٢٠٢٦ ونزلت فلوسه ٢/١/٢٠٢٧ يتقرر في ٢٠٢٧."""
+    done = _row(
+        issue_date=date(2026, 10, 1),
+        maturity_date=date(2026, 12, 31),
+        actual_credit_date=date(2027, 1, 2),
+        actual_tax_debit=33_864.0,
+        actual_purchase_debit=2_830_000.0,
+        actual_fees=1000.0,
+    )
+    r26 = ledger.annual_report([done], 2026)
+    r27 = ledger.annual_report([done], 2027)
+    assert r26.count == 0 and r26.net == 0
+    assert r27.count == 1
+    assert r27.net == pytest.approx(170_000 - 33_864 - 1000)
+
+
 def test_annual_report_spanning_years():
     # اتشترى 2026 واستحق 2027: بيتحسب في 2027 (تاريخ الاستحقاق)
     done = _row(
@@ -142,9 +159,33 @@ def test_all_four_tenors_store_and_timeline(days):
     assert tl[-1]["date"] == tl[1]["date"] + (date(2026, 1, 2) - date(2026, 1, 1))
 
 
+def test_rounding_matches_the_wallet_rule_to_the_piaster():
+    """البند 9: بايثون والواجهة لازم يقرّبوا بنفس القاعدة.
+
+    round() في بايثون بتقرّب للنصف الزوجي على التمثيل الثنائي، فكانت 2.675 تطلع 2.67
+    بينما round2 في money.ts تطلع 2.68 - قرش يفرق بين الحاسبة والخادم.
+    القيم دي هي اللي money.test.ts بيثبتها على الناحية التانية.
+    """
+    assert ledger.round2(2.675) == 2.68
+    assert ledger.round2(1.005) == 1.01
+    assert ledger.round2(0.005) == 0.01
+    assert ledger.round2(-1.005) == -1.01
+    assert ledger.round2(0.125) == 0.13
+    assert ledger.round2(470520.5349) == 470520.53
+    assert ledger.round2(1000.005) == 1000.01
+    # الرسوم التقديرية بتمر من نفس الدالة
+    assert ledger.estimate_redemption_fee(2_675_000) == 1000.0
+    # 2,675,000 x 0.0025% = 66.875 -> 66.88
+    assert ledger.estimate_purchase_fee(2_675_000) == 66.88
+
+
 def test_sold_bill_expected_net_and_realized_with_proceeds():
-    r = _row(sold_on=date(2026, 10, 1), sale_net=150_000.0, custody_fee=100.0)
-    assert ledger.is_sold(r) and ledger.expected_net(r) == 149_900.0
+    # sale_net هو الكاش بعد الضريبة (مثال: اسمية 3,000,000 اتباعت بـ3,024,000
+    # وضريبة 34,000 = 2,990,000)، والربح المتوقع هو الكاش ناقص تمن الشراء
+    # (2,830,000) ناقص الرسوم المعروفة (100) = 159,900. الرقم القديم (149,900)
+    # كان بيتخصم فيه الرسوم بس، فالتمن ماكانش بيتخصم أصلًا.
+    r = _row(sold_on=date(2026, 10, 1), sale_net=2_990_000.0, custody_fee=100.0)
+    assert ledger.is_sold(r) and ledger.expected_net(r) == 159_900.0
     r.update(
         actual_credit_date=date(2026, 10, 1),
         actual_tax_debit=10_000.0,

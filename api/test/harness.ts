@@ -1,37 +1,6 @@
-import accountsSql from '../sql/001_accounts.sql?raw';
-import ledgerMultiAccountSql from '../sql/002_ledger_multi_account.sql?raw';
-import sessionsSql from '../sql/003_sessions_devices.sql?raw';
-import isolationSql from '../sql/004_isolation_policies.sql?raw';
-import billIdsSql from '../sql/005_bill_ids.sql?raw';
-import authThrottleSql from '../sql/006_auth_throttle.sql?raw';
-import consentSql from '../sql/008_consent.sql?raw';
-import marketDatesSql from '../sql/009_market_dates.sql?raw';
-import billSequenceSql from '../sql/010_bill_sequence.sql?raw';
-import deletedBillsSql from '../sql/011_deleted_bill_exports.sql?raw';
-import adminAuditSql from '../sql/012_admin_audit.sql?raw';
-import feeSettingsSql from '../sql/013_fee_settings.sql?raw';
-import billTrashSql from '../sql/014_bill_trash.sql?raw';
-import lastRunSql from '../sql/015_last_run.sql?raw';
-import authLookupSql from '../sql/016_auth_lookup.sql?raw';
-import telegramLinkSql from '../sql/017_telegram_link.sql?raw';
-import telegramCodeHashSql from '../sql/025_telegram_code_hash.sql?raw';
-import narrowPoliciesSql from '../sql/026_narrow_free_policies.sql?raw';
-import narrowSessionCodeSql from '../sql/027_narrow_session_code_policies.sql?raw';
-import expireSql from '../sql/018_expire_lapsed_subscriptions.sql?raw';
-import apiThrottleSql from '../sql/019_api_throttle.sql?raw';
-import auditReadSql from '../sql/020_admin_audit_read.sql?raw';
-import trashPurgeSql from '../sql/021_purge_expired_trash.sql?raw';
-import prefsSql from '../sql/022_notification_prefs.sql?raw';
-import readOnlySql from '../sql/023_read_only_and_warning.sql?raw';
-import idempotencySql from '../sql/024_bill_idempotency.sql?raw';
-import codeGrantDaysSql from '../sql/030_code_grant_days.sql?raw';
-import accountsPolicyNarrowSql from '../sql/033_accounts_policy_narrow.sql?raw';
-import deviceIdentitySql from '../sql/034_device_identity.sql?raw';
-import subscriptionLogSql from '../sql/036_subscription_log.sql?raw';
-import renewalNoticeSql from '../sql/037_renewal_notice.sql?raw';
-import sessionVersionBumpSql from '../sql/038_session_version_bump.sql?raw';
-import appSettingsSql from '../sql/039_multi_account_switch.sql?raw';
-import telegramLinkCustomerSql from '../sql/040_telegram_link_customer.sql?raw';
+import { readdirSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { Sql } from '../src/db';
 
 /**
@@ -44,9 +13,10 @@ import type { Sql } from '../src/db';
  * `bills_api` inside a transaction (`set local role`), exactly like
  * src/db.ts:withAccount and the bare statements around it.
  *
- * `tbill_purchases` is created by hand, column for column, because it predates
- * the API and has no migration in this directory; the rest is the real files in
- * sql/, in order, including 024.
+ * The schema is every file in sql/, in order, read from the directory. Nothing
+ * here is written by hand any more: the hand-written list this replaced had
+ * drifted, and a test that passes on a schema the database does not have is
+ * worse than no test.
  */
 const PGLITE = '@electric-sql/pglite';
 
@@ -66,65 +36,44 @@ const module_ = (await import(/* @vite-ignore */ PGLITE).catch(() => null)) as P
 export const PGlite = module_?.PGlite ?? null;
 if (!PGlite) console.log('pglite not installed: skipping the live-database checks');
 
-/** The real tbill_purchases, as it exists in the Neon database. */
-const TBillPurchases = `
-  create table tbill_purchases (
-    id integer not null primary key,
-    created_on date not null,
-    face_value double precision not null,
-    yield_rate double precision not null,
-    tenor_days integer not null,
-    tax_rate double precision not null,
-    purchase_price double precision not null,
-    gross_return double precision not null,
-    tax_amount double precision not null,
-    issue_date date not null,
-    maturity_date date not null,
-    purchase_fee double precision,
-    redemption_fee double precision,
-    custody_fee double precision,
-    fees_confirmed boolean not null,
-    actual_purchase_debit_date date,
-    actual_purchase_debit double precision,
-    actual_credit_date date,
-    actual_tax_debit double precision,
-    actual_fees double precision,
-    note varchar,
-    sold_on date,
-    sale_price double precision,
-    sale_tax double precision,
-    sale_net double precision,
-    actual_proceeds double precision,
-    alerted_on date,
-    confirmed_fields varchar,
-    alert_stage integer,
-    version integer not null,
-    account_id uuid,
-    updated_at timestamptz not null
-  );
-  create table cbe_t_bills (tenor int, session_date text, "yield" numeric);
-`;
 
-/** Every migration, in the order the repository applies them. */
-export async function migrated(): Promise<PGliteLike> {
+const SQL_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'sql');
+
+/**
+ * Every file in api/sql, in the order the repository applies them.
+ *
+ * Read from the directory, not listed here. The list this replaced was kept by
+ * hand and had drifted: 000, 028, 029, 031, 032, 035 and 041 were never applied,
+ * so every test below ran against a schema the real database does not have - no
+ * `account_id NOT NULL` (029), no `alert_recipients()` (041), no `bills_py` role
+ * (032), no purge functions (031). A suite can be green on a schema that cannot
+ * be deployed. `test/migrations-cold-install.test.ts` asserts this list is the
+ * directory, and asserts the objects the late files create.
+ */
+export const MIGRATION_FILES: string[] = readdirSync(SQL_DIR)
+  .filter((name) => name.endsWith('.sql'))
+  .sort();
+
+/**
+ * Every migration, applied in order, on an empty database.
+ *
+ * `except` leaves files out, for a test of a migration that has to start from the
+ * state before it: 029 cannot be tested on a database where it already ran, because
+ * the column it makes NOT NULL is already NOT NULL.
+ */
+export async function migrated(options: { except?: string[] } = {}): Promise<PGliteLike> {
   if (!PGlite) throw new Error('pglite is not installed');
   const db = new PGlite();
-  await db.exec(accountsSql);
-  await db.exec(TBillPurchases);
-  // The role has to exist before 002, which grants to it by name.
-  await db.exec('create role bills_api; grant usage on schema public to bills_api;');
-  await db.exec(ledgerMultiAccountSql);
-  await db.exec(sessionsSql);
-  await db.exec(isolationSql);
-  for (const file of [
-    billIdsSql, authThrottleSql, consentSql, marketDatesSql, billSequenceSql,
-    deletedBillsSql, adminAuditSql, feeSettingsSql, billTrashSql, lastRunSql,
-    authLookupSql, telegramLinkSql, expireSql, apiThrottleSql, auditReadSql,
-    trashPurgeSql, prefsSql, readOnlySql, idempotencySql, telegramCodeHashSql, narrowPoliciesSql, narrowSessionCodeSql,
-    codeGrantDaysSql, accountsPolicyNarrowSql, deviceIdentitySql, subscriptionLogSql, renewalNoticeSql,
-    sessionVersionBumpSql, appSettingsSql, telegramLinkCustomerSql,
-  ]) {
-    await db.exec(file);
+  const skip = new Set(options.except ?? []);
+  for (const name of MIGRATION_FILES) {
+    if (skip.has(name)) continue;
+    try {
+      await db.exec(readFileSync(join(SQL_DIR, name), 'utf8'));
+    } catch (e) {
+      throw new Error(
+        `migration ${name} failed: ${String((e as Error).message).split('\n')[0]}`,
+      );
+    }
   }
   // The Worker's role, as the console grants it: the tables it may touch, and
   // nothing more. Rows are still governed by the policies in 002 and 004.

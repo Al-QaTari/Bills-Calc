@@ -24,13 +24,39 @@
 
 const BODYLESS = new Set(["GET", "HEAD"]);
 
+/**
+ * Bumped whenever this file changes, and asserted by both repositories: the app
+ * carries a copy of this proxy, and nothing compared the two until now (row 21).
+ * A change that lands in one copy and not the other fails that copy's test.
+ */
+export const PROXY_VERSION = "2";
+
+/**
+ * The Worker's error envelope, not a plain string (row 20).
+ *
+ * The app parses every failure as { error: { code, message } }; a 502 that was
+ * the text "Bad gateway" reached it as an unreadable body, so a proxy that was
+ * simply misconfigured looked like a crash. The code is stable, the message is
+ * the app's to show, and the log keeps the detail.
+ */
+function proxyError(status, code, message) {
+  return new Response(JSON.stringify({ error: { code, message } }), {
+    status,
+    headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
+  });
+}
+
 export async function onRequest(context) {
   const { request, env } = context;
   const upstream = String((env && env.API_ORIGIN) || "").trim().replace(/\/+$/, "");
   if (!upstream) {
     // Fail closed and say why in the log, not in the response body.
     console.error("api proxy: API_ORIGIN is not set on this Pages project");
-    return new Response("Bad gateway", { status: 502 });
+    return proxyError(
+      502,
+      "proxy_not_configured",
+      "خدمة الحساب غير متاحة الآن: إعداد البروكسي ناقص. جرّب بعد قليل.",
+    );
   }
 
   const incoming = new URL(request.url);
@@ -75,7 +101,19 @@ export async function onRequest(context) {
     init.body = await request.arrayBuffer();
   }
 
-  const upstreamResponse = await fetch(target, init);
+  let upstreamResponse;
+  try {
+    upstreamResponse = await fetch(target, init);
+  } catch (error) {
+    // A refused connection or a DNS failure used to escape as an exception, which
+    // Pages turns into a 500 with its own HTML page (row 20).
+    console.error("api proxy: upstream fetch failed:", error && error.name);
+    return proxyError(
+      502,
+      "proxy_upstream_unreachable",
+      "تعذّر الوصول لخدمة الحساب الآن. جرّب بعد قليل.",
+    );
+  }
 
   // Headers are copied as they are, so a Set-Cookie with its attributes arrives
   // exactly as the Worker wrote it. A new Response is built from the upstream

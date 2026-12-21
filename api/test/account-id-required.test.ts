@@ -31,7 +31,7 @@ async function seed(db: Awaited<ReturnType<typeof migrated>>) {
 
 live('029 account_id required', () => {
   it('moves every ownerless bill to the admin account and leaves the rest alone', async () => {
-    const db = await migrated();
+    const db = await migrated({ except: ['029_account_id_required.sql'] });
     await seed(db);
     await db.exec(accountIdSql);
 
@@ -48,7 +48,7 @@ live('029 account_id required', () => {
   });
 
   it('retires the trigger that silently defaulted the owner', async () => {
-    const db = await migrated();
+    const db = await migrated({ except: ['029_account_id_required.sql'] });
     await seed(db);
     await db.exec(accountIdSql);
 
@@ -64,7 +64,7 @@ live('029 account_id required', () => {
   });
 
   it('rejects a bill with no owner instead of giving it to the admin', async () => {
-    const db = await migrated();
+    const db = await migrated({ except: ['029_account_id_required.sql'] });
     await seed(db);
     await db.exec(accountIdSql);
 
@@ -84,7 +84,7 @@ live('029 account_id required', () => {
   });
 
   it('refuses to apply on a database with bills but no admin account, changing nothing', async () => {
-    const db = await migrated();
+    const db = await migrated({ except: ['029_account_id_required.sql'] });
     await db.query(
       `insert into accounts (id, google_sub, email, name, state, is_admin, session_version, created_at)
        values ('${CLIENT}', 'sub-client', 'c@example.com', 'client', 'active', false, 1, now())`,

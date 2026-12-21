@@ -91,5 +91,10 @@ class SecondarySaleResult(BaseModel):
     sale_price: PositiveFloat
     gross_profit: float  # Gross profit can be negative (loss)
     tax_amount: NonNegativeFloat
+    # The two fees a sale before maturity carries: the sale commission and the
+    # custody fee for the days held. No redemption fee - the buyer is paid the
+    # face value at maturity, not the seller.
+    sale_fee: NonNegativeFloat = 0.0
+    custody_fee: NonNegativeFloat = 0.0
     net_profit: float
     period_yield: float

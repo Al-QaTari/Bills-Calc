@@ -101,7 +101,9 @@ html, body {
     display: flex;
     align-items: center;
     justify-content: center;
-    margin: 3rem 0;
+    /* ١٣: كان 3rem فوق وتحت + أيقونة 1.8rem ≈ 90 بكسل ميتة، ست مرات في
+       الصفحة. الفاصل باقي، والمساحة اللي بياخدها بقت ثلثها. */
+    margin: 0.9rem 0;
     animation: fadeInUp 1s ease-out;
 }
 .divider-line { /* الخط في الفاصل */
@@ -110,9 +112,9 @@ html, body {
     background: linear-gradient(to right, transparent, rgba(41, 120, 246, 0.629), transparent);
 }
 .divider-icon { /* الأيقونة في منتصف الفاصل */
-    font-size: 1.8rem;
+    font-size: 1.05rem;
     color: var(--color-accent);
-    margin: 0 1.5rem;
+    margin: 0 1rem;
     animation: rotate 10s linear infinite;
     text-shadow: 0 0 10px rgba(255, 215, 0, 0.5);
 }
@@ -426,8 +428,11 @@ html, body {
     border-radius: 18px;
     box-shadow: 0 4px 24px 0 rgba(0,0,0,0.18);
     padding: 1.05rem 1.2rem 0.85rem 1.2rem;
+    /* ١٢: البطاقة كانت بتاخد عرض البلوك كله (~1090 بكسل) وكل اللي تحتها في
+       عمود 980، فالصفحة كانت بتبان بعرضين. بقت بنفس عمود البطاقات. */
+    max-width: 980px;
     /* المسافة تحت البطاقة زي الأصل (2.5rem): الشريط اللي تحتها ميبقاش لازق فيها */
-    margin: 0.8rem 0 2.5rem 0;
+    margin: 0.8rem auto 2.5rem auto;
     text-align: center;
     border: 1.5px solid #444a57;
     animation: fadeInUp 1.1s cubic-bezier(.23,1.01,.32,1) 0.1s both;

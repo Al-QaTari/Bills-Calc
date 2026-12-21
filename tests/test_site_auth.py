@@ -181,7 +181,10 @@ def test_a_missing_grant_is_loud_and_never_a_silent_memory_session(monkeypatch):
 
     result = site_auth.login("pw-test-only", _RefusingEngine())
     assert result.ok is False
-    assert "صلاحيات" in result.message
+    # البند 46: رسالة مصححة للزائر، والتفصيل التقني مش فيها
+    assert "مسؤول النظام" in result.message
+    assert "site_sessions" not in result.message
+    assert "PermissionError" not in result.message
     assert site_auth.store(None).memory_only is False
 
 

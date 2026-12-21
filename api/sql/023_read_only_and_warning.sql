@@ -79,7 +79,10 @@ begin
       from accounts a
      where a.is_admin = false
        and a.paid_until is not null
-       and a.state in ('active', 'readOnly')
+       -- 029: كان بيكتب «قارب على الانتهاء» لأي حساب paid_until قريب، حتى حساب
+       -- قاعد على القراءة-فقط من شهور. التحذير ده للحساب النشط اللي اشتراكه
+       -- لسه شغال.
+       and a.state = 'active'
        and a.paid_until <= p_today + greatest(p_warn_days, 0)
        and coalesce(a.renewal_notified_on, '0001-01-01'::date) <> a.paid_until
     returning account_id

@@ -289,7 +289,8 @@ live('item 37: a second account links its own Telegram chat', () => {
     expect(linkBody.deepLink).toBe(`https://t.me/BillOo2025_bot?start=${linkBody.code}`);
 
     const hook = await postTelegramWebhook(
-      apiRequest('/v1/telegram/webhook/hook-secret-for-tests', {
+      apiRequest('/v1/telegram/webhook', {
+        headers: { 'x-telegram-bot-api-secret-token': 'hook-secret-for-tests' },
         body: { message: { text: `/start ${linkBody.code}`, chat: { id: 555001 } } },
       }),
       env,
@@ -339,7 +340,8 @@ live('item 37: a second account links its own Telegram chat', () => {
   it('ignores a link code that belongs to nobody', async () => {
     const { db, ctx } = await world();
     const hook = await postTelegramWebhook(
-      apiRequest('/v1/telegram/webhook/hook-secret-for-tests', {
+      apiRequest('/v1/telegram/webhook', {
+        headers: { 'x-telegram-bot-api-secret-token': 'hook-secret-for-tests' },
         body: { message: { text: '/start not-a-real-code', chat: { id: 999 } } },
       }),
       env,
@@ -413,8 +415,19 @@ live('item 38: two customers cannot reach each other', () => {
       ),
     ).rejects.toMatchObject({ status: 404, code: 'bill_not_found' });
     await expect(
-      deleteBill(apiRequest(`/v1/ledger/bills/${idA}`, { method: 'DELETE', token: b.token }), env, idA, ctx),
+      deleteBill(
+        apiRequest(`/v1/ledger/bills/${idA}?version=1`, { method: 'DELETE', token: b.token }),
+        env,
+        idA,
+        ctx,
+      ),
     ).rejects.toMatchObject({ status: 404, code: 'bill_not_found' });
+    // A delete that names no version is a malformed request whoever the bill
+    // belongs to, so it answers 400 before anything is looked up (row 58) - and
+    // that answer says nothing about whether the bill exists.
+    await expect(
+      deleteBill(apiRequest(`/v1/ledger/bills/${idA}`, { method: 'DELETE', token: b.token }), env, idA, ctx),
+    ).rejects.toMatchObject({ status: 400, code: 'version_required' });
 
     // The rows are still there, untouched, under their own owners.
     const owners = await db.query<{ id: string; account_id: string }>(

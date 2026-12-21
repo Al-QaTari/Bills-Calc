@@ -103,7 +103,9 @@ def test_a_customers_bill_cannot_be_changed_or_deleted_through_his_store():
 
     # نفس اللي بيحصل لو رقم إذن اتكتب بالغلط: التعديل مالوش أثر، والمسح بيرفض
     # بصوت عالي بدل ما يعدي كأنه نجح.
-    store.update_row(their_id, {"note": "اتعدل من دفتر تاني"})
+    # ٢٦: التعديل اللي مش بيلاقي صف بقى يرفض بدل ما يرجع نجاح من غير أثر.
+    with pytest.raises(ledger.RowNotFound):
+        store.update_row(their_id, {"note": "اتعدل من دفتر تاني"})
     with pytest.raises(ledger.LedgerUnavailable):
         store.delete_row(their_id)
 

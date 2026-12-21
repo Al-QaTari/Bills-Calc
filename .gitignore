@@ -60,3 +60,6 @@ debug/
 # which is how api-full.patch ended up here and the next one did not.
 *.patch
 *.diff
+
+# تبعيات npm وذاكرة vitest: مش جزء من المستودع
+node_modules/

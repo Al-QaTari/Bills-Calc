@@ -14,10 +14,12 @@
 
 import json
 import logging
+import math
 import os
 import weakref
 from dataclasses import dataclass
 from datetime import date, timedelta
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Dict, List, Optional
 
 from sqlalchemy import (
@@ -50,15 +52,19 @@ logger = logging.getLogger(__name__)
 # و test_ledger_alerts_workflow_env بيتأكد إن النص واحد.
 # ---------------------------------------------------------------------------
 def _counted_days(number: int) -> str:
-    """«3 أيام»، «11 يومًا»، «يومين» — نفس صيغة utils.counted(number, "day")."""
+    """«يوم واحد»، «يومان»، «٣ أيام»، «١١ يومًا» — نفس صيغة utils.counted(number, "day").
+
+    الصيغ: ١ «يوم واحد»، ٢ «يومان»، ٣-١٠ «أيام»، وما بعدها «يومًا». الشرط القديم
+    كان بيبص على n % 100، فـ١٠٣ كانت بتطلع «١٠٣ أيام» بدل «١٠٣ يومًا».
+    """
     n = abs(int(number))
     if n == 0:
         return "0"
     if n == 1:
-        return "1 يوم"
+        return "يوم واحد"
     if n == 2:
-        return "يومين"
-    return f"{n:,} " + ("أيام" if 3 <= n % 100 <= 10 else "يومًا")
+        return "يومان"
+    return f"{n:,} " + ("أيام" if 3 <= n <= 10 else "يومًا")
 
 
 def _format_date(value) -> str:
@@ -82,26 +88,40 @@ class LedgerReadOnly(LedgerUnavailable):
 # ---------------------------------------------------------------------------
 # الحسابات
 # ---------------------------------------------------------------------------
+def round2(value: float) -> float:
+    """التقريب بنفس قاعدة الواجهة (money.ts: round2).
+
+    النصف بعيدًا عن الصفر، والإزاحة بتحصل على الأرقام العشرية من نصها لا من تمثيلها
+    الثنائي. `round()` في بايثون بتقرّب للنصف الزوجي وبتشتغل على التمثيل الثنائي،
+    فـround(2.675, 2) بتطلع 2.67 بينما نفس الرقم في الواجهة بيطلع 2.68: قرش واحد يفرق
+    بين رقم الحاسبة ورقم الخادم والمخزّن.
+    """
+    if not math.isfinite(value):
+        return value
+    shifted = (Decimal(repr(abs(value))) * 100).quantize(
+        Decimal(1), rounding=ROUND_HALF_UP
+    )
+    rounded = int(shifted) / 100
+    return rounded if value >= 0 else -rounded
+
+
 def estimate_redemption_fee(face_value: float) -> float:
     """رسم الاستحقاق التقديري: 1 في الألف بحد أقصى 1000 جنيه."""
-    return round(
-        min(face_value * C.LEDGER_REDEMPTION_FEE_RATE, C.LEDGER_REDEMPTION_FEE_CAP), 2
+    return round2(
+        min(face_value * C.LEDGER_REDEMPTION_FEE_RATE, C.LEDGER_REDEMPTION_FEE_CAP)
     )
 
 
 def estimate_purchase_fee(face_value: float) -> float:
     """رسم الشراء التقديري: 2.5 لكل 100 ألف (0.0025%) بحد أقصى 1000 جنيه (جدول رسوم أمين الحفظ)."""
-    return round(
-        min(face_value * C.LEDGER_PURCHASE_FEE_RATE, C.LEDGER_PURCHASE_FEE_CAP), 2
+    return round2(
+        min(face_value * C.LEDGER_PURCHASE_FEE_RATE, C.LEDGER_PURCHASE_FEE_CAP)
     )
 
 
 def estimate_custody_fee(face_value: float, days: int) -> float:
     """رسم الحفظ التقديري: 0.02% سنويًا موزعة على أيام الاحتفاظ."""
-    return round(
-        face_value * C.LEDGER_CUSTODY_ANNUAL_RATE * days / C.DAYS_IN_YEAR,
-        2,
-    )
+    return round2(face_value * C.LEDGER_CUSTODY_ANNUAL_RATE * days / C.DAYS_IN_YEAR)
 
 
 def maturity_from_issue(issue_date: date, days: int) -> date:
@@ -118,6 +138,19 @@ def known_fees_total(row: Dict[str, Any]) -> float:
 
 
 # القيم اللي بتتأكد من الكشف كل واحدة لوحدها: مفتاح -> (عمود التخزين، الاسم)
+class RowNotFound(RuntimeError):
+    """تعديل صف مش موجود: الاستدعاء كان بيرجع بنجاح من غير ما يلمس حاجة."""
+
+
+class VersionConflict(RuntimeError):
+    """الصف اتعدّل بعد ما القيمة اللي على الشاشة اتقرأت.
+
+    الموقع كان بيعدّل فوق تعديل أحدث في صمت: النسخة بتزيد في القاعدة، والقيمة
+    القديمة اللي على الشاشة بتكتب فوق الجديدة. الـAPI بيرفض ده من الأول
+    (handlers/ledger.ts: شرط على version)، والموقع بقى بيعمل زيه.
+    """
+
+
 CONFIRM_FIELDS = {
     "purchase_debit_date": ("actual_purchase_debit_date", "تاريخ خصم الشراء"),
     "purchase_debit": ("actual_purchase_debit", "المبلغ المخصوم عند الشراء"),
@@ -154,6 +187,10 @@ def confirm_field_update(row: Dict[str, Any], key: str, value: Any) -> Dict[str,
     out = {col: value, "confirmed_fields": ",".join(sorted(cf))}
     if key == "fees":
         out["fees_confirmed"] = True
+    # نسخة الصف اللي على الشاشة: update_row بتحوّلها لشرط، فالتأكيد بيرفض لو
+    # حد عدّل الصف في الوقت اللي بين القراءة والضغط.
+    if row.get("version") is not None:
+        out["version"] = row["version"]
     return out
 
 
@@ -195,8 +232,12 @@ def expected_net(row: Dict[str, Any]) -> float:
     """
     الربح الصافي المتوقع (تقدير).
     للأذن المحتفظ بيه للاستحقاق: العائد الإجمالي - الضريبة - الرسوم المعروفة.
-    للأذن المباع في السوق الثانوي: صافي البيع (بعد الضريبة) - رسم الشراء والحفظ المعروفين
-    (رسم الاستحقاق مش بينطبق).
+    للأذن المباع في السوق الثانوي: صافي البيع (بعد الضريبة) - تمن الشراء - رسم
+    الشراء والحفظ المعروفين (رسم الاستحقاق مش بينطبق).
+
+    تمن الشراء لازم يتخصم: `sale_net` هو الكاش اللي دخل من البيع بعد الضريبة، مش
+    ربح. من غيره الرقم المعروض بيبقى الكاش كله (495,400 في مثال 500,000 اسمية
+    اتباعت بـ500,000) بدل الربح الحقيقي (18,400).
     """
     if is_sold(row) and row.get("sale_net") is not None:
         fees = sum(
@@ -204,7 +245,7 @@ def expected_net(row: Dict[str, Any]) -> float:
             for k in ("purchase_fee", "custody_fee")
             if row.get(k) is not None
         )
-        return float(row["sale_net"]) - fees
+        return float(row["sale_net"]) - float(row.get("purchase_price") or 0) - fees
     return float(row["gross_return"]) - float(row["tax_amount"]) - known_fees_total(row)
 
 
@@ -678,12 +719,41 @@ class LedgerStore:
                 out.append(d)
             return out
 
-    def update_row(self, row_id: int, data: Dict[str, Any]) -> None:
+    def fee_settings_for(self, on_date: date) -> Dict[str, float]:
+        """أحدث صف سريان في bill_fee_settings لتاريخ معيّن، وإلا الثوابت."""
+        try:
+            with self.engine.connect() as conn:
+                row = conn.execute(
+                    text(
+                        "select purchase_rate, redemption_rate, custody_annual_rate, "
+                        "purchase_cap, redemption_cap from bill_fee_settings "
+                        "where effective_on <= :d order by effective_on desc limit 1"
+                    ),
+                    {"d": on_date},
+                ).mappings().first()
+        except Exception:  # noqa: BLE001 - جدول مش موجود على قاعدة قديمة
+            logger.warning("bill_fee_settings غير مقروء؛ الحساب على الثوابت", exc_info=True)
+            return dict(FEE_SETTINGS_FALLBACK)
+        if not row:
+            return dict(FEE_SETTINGS_FALLBACK)
+        return {k: float(row[k]) for k in FEE_SETTINGS_FALLBACK}
+
+    def update_row(
+        self,
+        row_id: int,
+        data: Dict[str, Any],
+        expected_version: Optional[int] = None,
+    ) -> None:
         # version وupdated_at مش من الإدخال: بيتحسبوا هنا. من غير الزيادة دي، عميل
         # عنده نسخة قديمة بيعدّل فوق تعديل أحدث، والفرق بيضيع في صمت.
+        #
+        # «version» اللي جاية جوه data هي نسخة القارئ، مش قيمة بتتكتب: بتتحول لشرط
+        # على الصف (٢٧)، فلو حد عدّل بعده التعديل بيترفض بدل ما يكتب فوقه.
+        raw = dict(data)
+        expected = expected_version if expected_version is not None else raw.pop("version", None)
         values = {
             k: v
-            for k, v in data.items()
+            for k, v in raw.items()
             if k in _LEDGER_COLS
             and k not in ("id", "version", "updated_at", "deleted_at")
         }
@@ -692,11 +762,23 @@ class LedgerStore:
 
         def _update():
             with self.engine.begin() as conn:
-                conn.execute(
-                    self._scoped(
-                        update(purchases).where(purchases.c.id == row_id)
-                    ).values(**values)
-                )
+                stmt = update(purchases).where(purchases.c.id == row_id)
+                if expected is not None:
+                    stmt = stmt.where(purchases.c.version == int(expected))
+                result = conn.execute(self._scoped(stmt).values(**values))
+                # صف مش موجود (اتمسح أو الرقم غلط) كان بيرجع بنجاح من غير ما
+                # يلمس حاجة، والنداء اللي فوقه بيعتبر ده نجاح - وmark_alerted
+                # راكبة على نفس الاستدعاء. دلوقتي بنرفع استثناء.
+                if result.rowcount == 0:
+                    still_there = conn.execute(
+                        self._scoped(select(purchases.c.id).where(purchases.c.id == row_id))
+                    ).first()
+                    if still_there is not None and expected is not None:
+                        raise VersionConflict(
+                            "الإذن اتعدّل بعد ما الشاشة قرأته. حدّث الصفحة وشوف "
+                            "القيمة الجديدة قبل ما تحفظ تاني."
+                        )
+                    raise RowNotFound(f"الصف {row_id} مش موجود، فمفيش حاجة اتعدّلت.")
 
         self._run_write(_update)
 
@@ -848,10 +930,22 @@ def _in_period(d: date, year: int, half: Optional[int]) -> bool:
 
 def period_date(row: Dict[str, Any]) -> date:
     """
-    التاريخ اللي بيتحدد بيه تقرير الأذن: تاريخ الاستحقاق الرسمي.
-    الأذن المباع في السوق الثانوي مفيش له استحقاق بيتقبض، فبيتحسب بتاريخ البيع.
+    التاريخ اللي بيتحدد بيه تقرير الأذن.
+
+    المباع في السوق الثانوي: تاريخ البيع. اللي نزلت فلوسه فعلًا: تاريخ نزول
+    الفلوس من الكشف، لأن ده اليوم اللي الربح اتحقق فيه فعلًا. اللي لسه مفتوح:
+    تاريخ الاستحقاق الرسمي.
+
+    قبل كده كان الكل بتاريخ الاستحقاق، فأذن استحقاقه ٣١/١٢/٢٠٢٦ ونزلت فلوسه
+    ٢/١/٢٠٢٧ كان بيحط ١٥٨٬٩٠٠ في تقرير ٢٠٢٦ وصفر في ٢٠٢٧ - عكس اللي التعليق
+    نفسه بيقوله.
     """
-    return row["sold_on"] if is_sold(row) else row["maturity_date"]
+    if is_sold(row):
+        return row["sold_on"]
+    credit = row.get("actual_credit_date")
+    if is_settled(row) and credit is not None:
+        return credit
+    return row["maturity_date"]
 
 
 def annual_report(
@@ -889,11 +983,43 @@ def annual_report(
     )
 
 
-def fee_estimates(face_value: float, days: int) -> Dict[str, float]:
+# الرسوم الافتراضية لو مفيش صف سريان في bill_fee_settings.
+FEE_SETTINGS_FALLBACK: Dict[str, float] = {
+    "purchase_rate": C.LEDGER_PURCHASE_FEE_RATE,
+    "redemption_rate": C.LEDGER_REDEMPTION_FEE_RATE,
+    "custody_annual_rate": C.LEDGER_CUSTODY_ANNUAL_RATE,
+    "purchase_cap": C.LEDGER_PURCHASE_FEE_CAP,
+    "redemption_cap": C.LEDGER_REDEMPTION_FEE_CAP,
+}
+
+
+def read_fee_settings(on_date: date, store: Any = None) -> Dict[str, float]:
+    """رسوم تاريخ معيّن من bill_fee_settings، وإلا الثوابت.
+
+    الموقع كان بيحسب الرسوم من ثوابت في الكود، والتطبيق من الجدول، فأي نسبة
+    بيحفظها من شاشة «إعدادات الرسوم» كانت بتحكم التطبيق لوحده. دلوقتي الاتنين
+    بيقروا نفس الصف، والثوابت بقت احتياطي لو مفيش صف سريان.
+    """
+    if store is None:
+        try:
+            store = LedgerStore()
+        except LedgerUnavailable:
+            return dict(FEE_SETTINGS_FALLBACK)
+    try:
+        return store.fee_settings_for(on_date)
+    except Exception:  # noqa: BLE001 - أي عطل في القراءة يرجّع الاحتياطي
+        logger.warning("تعذّر قراءة bill_fee_settings؛ الحساب على الثوابت", exc_info=True)
+        return dict(FEE_SETTINGS_FALLBACK)
+
+
+def fee_estimates(
+    face_value: float, days: int, settings: Optional[Dict[str, float]] = None
+) -> Dict[str, float]:
     """كل رسوم البنك التقديرية لأذن واحد (الشراء + الاستحقاق + الحفظ) ومجموعها."""
-    pf = estimate_purchase_fee(face_value)
-    rf = estimate_redemption_fee(face_value)
-    cf = estimate_custody_fee(face_value, days)
+    s = settings or FEE_SETTINGS_FALLBACK
+    pf = round2(min(face_value * s["purchase_rate"], s["purchase_cap"]))
+    rf = round2(min(face_value * s["redemption_rate"], s["redemption_cap"]))
+    cf = round2(face_value * s["custody_annual_rate"] * days / C.DAYS_IN_YEAR)
     return {
         "purchase": pf,
         "redemption": rf,
@@ -1206,10 +1332,19 @@ def countdown_text(remaining_ms: int) -> str:
     minutes = abs(remaining_ms) // 60000
     d, rem = divmod(minutes, 1440)
     h, m = divmod(rem, 60)
+    # «يوم واحد» و«يومان» و«٣ أيام» و«١١ يومًا»: الصيغة القديمة كانت بتقول
+    # «متبقٍ 1 يومًا»، وده غلط في العربية.
+    def days(n: int) -> str:
+        if n == 1:
+            return "يوم واحد"
+        if n == 2:
+            return "يومان"
+        return f"{n} " + ("أيام" if 3 <= n <= 10 else "يومًا")
+
     if neg:
-        return f"تأخّر {d} يومًا {h} س" if d else f"تأخّر {h} س {m} د"
+        return f"تأخّر {days(d)} {h} س" if d else f"تأخّر {h} س {m} د"
     if d:
-        return f"متبقٍ {d} يومًا {h} س {m} د"
+        return f"متبقٍ {days(d)} {h} س {m} د"
     return f"متبقٍ {h} س {m} د" if h else f"متبقٍ {m} د"
 
 

@@ -505,7 +505,9 @@ def display_auction_results(
 
     tenor_cards_html = "<div class='tenor-cards-container'>"
     for i, tenor in enumerate(expected_tenors):
-        label = prepare_arabic_text("أجل " + counted(tenor, "day"))
+        # ١١: الأجل اتقال مرتين في نفس المساحة - البادج فوق البطاقة
+        # («٦ أشهر · ١٨٢ يومًا») ومتن البطاقة («أجل ١٨٢ يومًا»). البادج هو
+        # اللي فوق كارته بالظبط، فالمدة بتتقال هناك مرة واحدة.
         tenor_data = (
             filtered_df[filtered_df[C.TENOR_COLUMN_NAME] == tenor]
             if not filtered_df.empty
@@ -528,7 +530,6 @@ def display_auction_results(
             f"<div class='tenor-card tenor-card--{color_name}'>"
             f"<div class='tenor-card-icon'><i class='tenor-dot tenor-dot--lg' "
             f"style='background:{icon}'></i></div>"
-            f"<div class='tenor-card-label'>{label}</div>"
             f"<div class='tenor-card-value'>{value}</div>"
             f"{tenor_trend.change_line_html(changes.get(tenor))}"
             f"</div>"

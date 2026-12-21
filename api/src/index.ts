@@ -9,7 +9,7 @@ import { applyCachePolicy } from './cache';
 import { createContext, type RequestContext } from './request-context';
 import { assertNotReadOnly } from './read-only';
 import { createDb, isConnectionError } from './db';
-import { health } from './handlers/health';
+import { health, healthDb } from './handlers/health';
 import { getFeed } from './handlers/feed';
 import { getMe, postClaimCode, postGoogle, postLogout } from './handlers/auth';
 import {
@@ -64,6 +64,9 @@ interface Route {
 
 export const routes: Route[] = [
   { method: 'GET', pattern: /^\/v1\/health$/, handler: (_r, env) => Promise.resolve(health(env)) },
+  // Readiness: the same check, plus the database. Unauthenticated like liveness,
+  // and it returns nothing but ok/unreachable.
+  { method: 'GET', pattern: /^\/v1\/health\/db$/, handler: (_r, _env, _p, ctx) => healthDb(ctx) },
   { method: 'GET', pattern: /^\/v1\/feed$/, handler: (r, env, _p, ctx) => getFeed(r, env, ctx) },
   { method: 'POST', pattern: /^\/v1\/auth\/google$/, handler: (r, env, _p, ctx) => postGoogle(r, env, ctx) },
   { method: 'POST', pattern: /^\/v1\/auth\/code$/, handler: (r, env, _p, ctx) => postClaimCode(r, env, ctx) },
@@ -186,9 +189,24 @@ function match(method: string, pathname: string): { route: Route; params: Params
   for (const route of routes) {
     if (route.method !== method) continue;
     const found = route.pattern.exec(pathname);
-    if (found) return { route, params: found[1] ? { id: decodeURIComponent(found[1]) } : {} };
+    if (found) {
+      return { route, params: found[1] ? { id: pathParam(found[1]) } : {} };
+    }
   }
   return null;
+}
+
+/**
+ * One path parameter, decoded. A stray `%` or a truncated escape used to throw
+ * URIError out of the router and reach the caller as a 500 with no body - a
+ * malformed id is the caller's mistake, so it answers as one (row 26).
+ */
+function pathParam(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    throw new ApiError(400, 'invalid_path', 'المعرّف في المسار غير صالح.');
+  }
 }
 
 async function route(request: Request, env: Env, ctx: RequestContext): Promise<Response> {
@@ -252,7 +270,9 @@ export default {
       // subscription period, written when the date is inside the window. Nothing
       // goes to Telegram.
       const warned = await warnExpiringSubscriptions(db, cairoToday());
-      if (warned > 0) logWorkerEvent('subscriptions_expired', { warned });
+      // Its own event code (row 28): the sweep's log said "subscriptions_expired"
+      // for a warning, so a dashboard counting expiries counted warnings too.
+      if (warned > 0) logWorkerEvent('subscriptions_expiring_warned', { warned });
     } catch {
       logWorkerError('subscription_sweep_failed');
     }
@@ -282,11 +302,14 @@ export default {
     try {
       response = await route(request, env, ctx);
     } catch (error) {
+      // One call: this used to run mapDatabaseError twice, once to test and once
+      // to use, and the second call did the same parsing again on every failed
+      // request (row 59).
+      const mapped = error instanceof ApiError ? null : mapDatabaseError(error);
       if (error instanceof ApiError) {
         response = jsonError(error);
-      } else if (mapDatabaseError(error)) {
+      } else if (mapped !== null) {
         // A schema mismatch or a duplicate key: say which, rather than "unexpected".
-        const mapped = mapDatabaseError(error)!;
         // The driver's message can carry a row's values (an email, a Google
         // subject) and this log ships to Cloudflare, so only the code is kept.
         logWorkerError('database_rejected', error);

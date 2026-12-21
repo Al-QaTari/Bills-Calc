@@ -30,6 +30,24 @@ logger = logging.getLogger(__name__)
 LAST_CALC_KEY = "_ledger_last_calc"
 
 
+def sale_fields(result) -> dict:
+    """حقول البيع اللي بتتكتب على الإذن، من نتيجة حاسبة البيع الثانوي.
+
+    `sale_net` هو الكاش بعد الضريبة، مش الربح: تعريفه في ترحيل 028
+    (sale_net = sale_price - sale_tax)، والـAPI بيرفض أي قيمة تانية
+    (handlers/ledger.ts). كتابة `net_profit` هنا كانت بتحط الربح (18,400 في مثال
+    500,000 اسمية اتشرت بـ477,000 واتبيعت بـ500,000) مكان الكاش (495,400)،
+    والشاشة كانت بتبان شبه صح بالغلط.
+    """
+    price = float(result.sale_price)
+    tax = float(result.tax_amount)
+    return {
+        "sale_price": price,
+        "sale_tax": tax,
+        "sale_net": price - tax,
+    }
+
+
 def _get_store():
     """بيرجع LedgerStore أو None (ويعرض الخطأ). مفيش بديل محلي."""
     try:
@@ -271,7 +289,7 @@ def render_sale_to_ledger(inputs, result) -> None:
         )
         st.caption(
             f"سيُسجَّل سعر البيع {format_currency(result.sale_price)} وصافي بعد الضريبة "
-            f"{format_currency(result.net_profit)} كتقدير حتى تؤكده من كشف الحساب."
+            f"{format_currency(sale_fields(result)['sale_net'])} كتقدير حتى تؤكده من كشف الحساب."
         )
         # أرقام البيع اتحسبت في حاسبة البيع الثانوي، والكتابة بتحصل على الإذن المختار:
         # لازم نتأكد إنهم نفس الإذن قبل أي حفظ.
@@ -292,11 +310,16 @@ def render_sale_to_ledger(inputs, result) -> None:
                     sel,
                     {
                         "sold_on": sold_on,
-                        "sale_price": float(result.sale_price),
-                        "sale_tax": float(result.tax_amount),
-                        "sale_net": float(result.net_profit),
+                        **sale_fields(result),
+                        # نسخة الصف اللي الشاشة قرأته: البيع مايتكتبش فوق تعديل
+                        # أحدث حصل في الوقت اللي بين العرض والضغط (٢٧).
+                        "version": by_id[sel].get("version"),
                     },
                 )
+            except ledger.VersionConflict as e:
+                logger.warning("ledger sale refused, version moved: %s", e)
+                notify("error", str(e))
+                return
             except Exception as e:  # noqa: BLE001
                 logger.error("ledger sale failed: %s", type(e).__name__)
                 notify("error", "تعذّر الحفظ. لم يُسجَّل شيء.")
@@ -349,8 +372,13 @@ _COUNTDOWN_JS = """
   function fmt(ms) {
     var neg = ms < 0, mins = Math.floor(Math.abs(ms) / 60000);
     var dd = Math.floor(mins / 1440), hh = Math.floor((mins % 1440) / 60), mm = mins % 60;
-    if (neg) { return dd ? "تأخّر " + dd + " يومًا " + hh + " س" : "تأخّر " + hh + " س " + mm + " د"; }
-    if (dd) { return "متبقٍ " + dd + " يومًا " + hh + " س " + mm + " د"; }
+    function days(n) {
+      if (n === 1) { return "يوم واحد"; }
+      if (n === 2) { return "يومان"; }
+      return n + (n >= 3 && n <= 10 ? " أيام" : " يومًا");
+    }
+    if (neg) { return dd ? "تأخّر " + days(dd) + " " + hh + " س" : "تأخّر " + hh + " س " + mm + " د"; }
+    if (dd) { return "متبقٍ " + days(dd) + " " + hh + " س " + mm + " د"; }
     return hh ? "متبقٍ " + hh + " س " + mm + " د" : "متبقٍ " + mm + " د";
   }
   function tick() {
@@ -598,6 +626,10 @@ def _render_statement_confirmation(store, sel, r) -> None:
                             r, key, value if kind == "date" else float(value)
                         ),
                     )
+                except ledger.VersionConflict as e:
+                    logger.warning("ledger confirm refused, version moved: %s", e)
+                    notify("error", str(e))
+                    return
                 except Exception as e:  # noqa: BLE001
                     logger.error("ledger confirm failed: %s", type(e).__name__)
                     notify(

@@ -10,6 +10,7 @@ import consentSql from '../sql/008_consent.sql?raw';
 import sessionsSql from '../sql/003_sessions_devices.sql?raw';
 import { postLogout, requireSession } from '../src/handlers/auth';
 import feeSql from '../sql/013_fee_settings.sql?raw';
+import feeSaleSql from '../sql/046_fee_settings_sale.sql?raw';
 import apiThrottleSql from '../sql/019_api_throttle.sql?raw';
 import prefsSql from '../sql/022_notification_prefs.sql?raw';
 import renewalNoticeSql from '../sql/037_renewal_notice.sql?raw';
@@ -86,6 +87,7 @@ async function seeded(userState: string) {
   await db.exec(sessionsSql);
   await db.exec('create table if not exists tbill_purchases (id bigint primary key)');
   await db.exec(feeSql);
+  await db.exec(feeSaleSql);
   // 027 last: its policies name the API role, it calls app_account_id() from 004,
   // and its functions read sessions.revoked_at, which 003 adds.
   await db.exec('create role bills_api; grant usage on schema public to bills_api;');
@@ -156,11 +158,34 @@ live('every admin action leaves one audit row', () => {
     const t = await seeded('active');
     const res = await postFees(t.req('/v1/admin/fees', 'POST', {
       effectiveOn: '2099-01-01', purchaseRate: 0.00003, redemptionRate: 0.001, custodyAnnualRate: 0.0002,
-      purchaseCap: 1000, redemptionCap: 1000, idToken: 'x' }), env, t.ctx);
+      purchaseCap: 1000, redemptionCap: 1000, saleRate: 0.0005, saleMin: 50, saleMax: 1000,
+      idToken: 'x' }), env, t.ctx);
     expect(res.status).toBe(201);
     expect(await t.rows()).toEqual([{ actor_id: ADMIN, action: 'fee_settings_added', target_id: null }]);
     await t.db.close();
   });
+  it('a mistyped rate is corrected, and the correction is audited', async () => {
+    const t = await seeded('active');
+    const body = {
+      effectiveOn: '2099-02-01', purchaseRate: 0.00003, redemptionRate: 0.001, custodyAnnualRate: 0.0002,
+      purchaseCap: 1000, redemptionCap: 1000, saleRate: 0.0005, saleMin: 50, saleMax: 1000, idToken: 'x',
+    };
+    expect((await postFees(t.req('/v1/admin/fees', 'POST', body), env, t.ctx)).status).toBe(201);
+    // The same date again, with the rate he meant.
+    const fixed = { ...body, saleRate: 0.000025, saleMin: 0, saleMax: 1000 };
+    expect((await postFees(t.req('/v1/admin/fees', 'POST', fixed), env, t.ctx)).status).toBe(201);
+    const row = await t.db.query<{ sale_rate: string }>(
+      `select sale_rate::text as sale_rate from bill_fee_settings where effective_on = '2099-02-01'`,
+    );
+    expect(row.rows).toHaveLength(1);
+    expect(Number(row.rows[0]!.sale_rate)).toBeCloseTo(0.000025, 9);
+    expect(await t.rows()).toEqual([
+      { actor_id: ADMIN, action: 'fee_settings_added', target_id: null },
+      { actor_id: ADMIN, action: 'fee_settings_corrected', target_id: null },
+    ]);
+    await t.db.close();
+  });
+
   it('a refused action leaves no row', async () => {
     const t = await seeded('active');
     await expect(postReject(t.req(`/v1/admin/requests/${USER}/reject`, 'POST'), env, USER, t.ctx)).rejects.toMatchObject({ status: 404 });
@@ -172,15 +197,20 @@ live('every admin action leaves one audit row', () => {
 live('fee history and impact preview', () => {
   it('lists past effective dates and previews the change without writing', async () => {
     const t = await seeded('active');
-    await t.db.exec(`insert into bill_fee_settings values ('2026-01-01', .0001, .002, .0003, 500, 500)`);
+    await t.db.exec(`insert into bill_fee_settings values ('2026-01-01', .0001, .002, .0003, 500, 500, .0005, 50, 1000)`);
     const list = (await (await getFees(t.req('/v1/admin/fees', 'GET'), env, t.ctx)).json()) as { history: { effectiveOn: string }[] };
     expect(list.history.map((row) => row.effectiveOn)).toEqual(['2026-01-01', '1900-01-01']);
     const res = await postFeesPreview(t.req('/v1/admin/fees/preview', 'POST', {
       effectiveOn: '2099-01-01', purchaseRate: 0.0002, redemptionRate: 0.002, custodyAnnualRate: 0.0003,
-      purchaseCap: 500, redemptionCap: 500, faceValue: 100000, tenorDays: 91 }), env, t.ctx);
-    const body = (await res.json()) as { inForce: { fees: { purchase: number } }; proposed: { fees: { purchase: number } } };
+      purchaseCap: 500, redemptionCap: 500, saleRate: 0.0005, saleMin: 50, saleMax: 1000,
+      faceValue: 100000, tenorDays: 91 }), env, t.ctx);
+    const body = (await res.json()) as { inForce: { fees: { purchase: number; sale: number } }; proposed: { fees: { purchase: number; sale: number } } };
     expect(body.inForce.fees.purchase).toBe(10);
     expect(body.proposed.fees.purchase).toBe(20);
+    // The preview covers the secondary calculator's commission too: 0.05% of
+    // 100,000 is 50, which is exactly the floor.
+    expect(body.inForce.fees.sale).toBe(50);
+    expect(body.proposed.fees.sale).toBe(50);
     const count = await t.db.query<{ n: number }>('select count(*)::int as n from bill_fee_settings');
     expect(count.rows[0]!.n).toBe(2);
     await t.db.close();

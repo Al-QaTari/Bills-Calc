@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { apiRequest, cairoDayPlus, migrated, PGlite, pgliteSql, type PGliteLike } from './harness';
-import { postConfirm } from '../src/handlers/ledger';
+import { patchBill, postConfirm } from '../src/handlers/ledger';
 import { insertBill } from '../src/bills';
 import { signSession } from '../src/session';
 import type { Env } from '../src/env';
@@ -102,6 +102,68 @@ live('a confirmed amount is a real amount, recorded once', () => {
     // A second field is added, and the first keeps its place.
     await postConfirm(confirm(token, billId, { field: 'fees', value: 24.93, version: 3 }), env, billId, ctx);
     expect((await stored(db)).confirmed).toBe('purchase_debit,fees');
+    await db.close();
+  });
+});
+
+
+live('٢٨: a statement figure has a sign and a ceiling', () => {
+  it('refuses a negative tax', async () => {
+    const { db, ctx, token, billId } = await seeded();
+    await expect(
+      postConfirm(confirm(token, billId, { field: 'tax', value: -100, version: 1 }), env, billId, ctx),
+    ).rejects.toMatchObject({ status: 400, code: 'statement_amount_invalid' });
+    await db.close();
+  });
+
+  it('refuses proceeds larger than the bill itself', async () => {
+    const { db, ctx, token, billId } = await seeded();
+    await expect(
+      postConfirm(confirm(token, billId, { field: 'proceeds', value: 600000, version: 1 }), env, billId, ctx),
+    ).rejects.toMatchObject({ status: 400, code: 'statement_amount_invalid' });
+    await db.close();
+  });
+
+  it('refuses a zero purchase debit, and takes a real one', async () => {
+    const { db, ctx, token, billId } = await seeded();
+    await expect(
+      postConfirm(confirm(token, billId, { field: 'purchase_debit', value: 0, version: 1 }), env, billId, ctx),
+    ).rejects.toMatchObject({ status: 400, code: 'statement_amount_invalid' });
+    const ok = await postConfirm(
+      confirm(token, billId, { field: 'purchase_debit', value: 470400, version: 1 }),
+      env,
+      billId,
+      ctx,
+    );
+    expect(ok.status).toBe(200);
+    await db.close();
+  });
+
+  it('refuses the same figures when they arrive as a patch', async () => {
+    const { db, ctx, token, billId } = await seeded();
+    await expect(
+      patchBill(
+        apiRequest(`/v1/ledger/bills/${billId}`, { method: 'PATCH', token, body: { actualFees: -5, version: 1 } }),
+        env,
+        billId,
+        ctx,
+      ),
+    ).rejects.toMatchObject({ status: 400, code: 'statement_amount_invalid' });
+    await expect(
+      patchBill(
+        apiRequest(`/v1/ledger/bills/${billId}`, { method: 'PATCH', token, body: { actualProceeds: 900000, version: 1 } }),
+        env,
+        billId,
+        ctx,
+      ),
+    ).rejects.toMatchObject({ status: 400, code: 'statement_amount_invalid' });
+    const ok = await patchBill(
+      apiRequest(`/v1/ledger/bills/${billId}`, { method: 'PATCH', token, body: { actualFees: 24.93, version: 1 } }),
+      env,
+      billId,
+      ctx,
+    );
+    expect(ok.status).toBe(200);
     await db.close();
   });
 });

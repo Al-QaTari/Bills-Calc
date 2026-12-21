@@ -21,6 +21,18 @@ export const REDEMPTION_FEE_RATE = 0.001; // 1 per 1,000
 export const REDEMPTION_FEE_CAP = 1000;
 export const CUSTODY_ANNUAL_RATE = 0.0002; // 0.02% a year
 
+/**
+ * The secondary sale's own fee, from NBE's published tariff for treasury bills:
+ * one line covers buying and selling, «بيع/شراء أذون خزانة: ٢.٥ في المية ألف عند
+ * التنفيذ، بحد أقصى ١٠٠٠ جنيه» - 0.000025 of face, capped at 1,000, and no floor.
+ * There is no redemption fee on a sale before maturity: the buyer, not the
+ * seller, is paid the face value at maturity, so only this fee and the custody
+ * fee come off a sale.
+ */
+export const SALE_FEE_RATE = 0.000025;
+export const SALE_FEE_MIN = 0;
+export const SALE_FEE_MAX = 1000;
+
 export interface PrimaryInput {
   faceValue: number;
   yieldRate: number;
@@ -51,6 +63,9 @@ export interface SecondaryResult {
   salePrice: number;
   grossProfit: number;
   taxAmount: number;
+  saleFee: number;
+  custodyFee: number;
+  feesTotal: number;
   netProfit: number;
   periodYieldPercent: number;
 }
@@ -126,7 +141,27 @@ export function primaryYield(raw: PrimaryInput): PrimaryResult {
   };
 }
 
-export function secondarySale(raw: SecondaryInput): SecondaryResult {
+/**
+ * The fee settings a sale needs: the commission rate, its floor and ceiling, and
+ * the custody rate. They come from bill_fee_settings (fee-settings.ts); the
+ * constants below are only the fallback when a caller has no settings row, so
+ * that an old snapshot still prices.
+ */
+export interface SaleFeeSettings {
+  saleRate: number;
+  saleMin: number;
+  saleMax: number;
+  custodyAnnualRate: number;
+}
+
+export const DEFAULT_SALE_FEE_SETTINGS: SaleFeeSettings = {
+  saleRate: SALE_FEE_RATE,
+  saleMin: SALE_FEE_MIN,
+  saleMax: SALE_FEE_MAX,
+  custodyAnnualRate: CUSTODY_ANNUAL_RATE,
+};
+
+export function secondarySale(raw: SecondaryInput, settings: SaleFeeSettings = DEFAULT_SALE_FEE_SETTINGS): SecondaryResult {
   const faceValue = assertNumber(raw.faceValue, 'faceValue', {
     min: 0,
     exclusiveMin: true,
@@ -148,7 +183,13 @@ export function secondarySale(raw: SecondaryInput): SecondaryResult {
   const salePrice = faceValue / (1 + ((secondaryYield / 100) * remainingDays) / DAYS_IN_YEAR);
   const grossProfit = salePrice - originalPurchasePrice;
   const taxAmount = Math.max((grossProfit * taxRate) / 100, 0);
-  const netProfit = grossProfit - taxAmount;
+  // The two fees a sale carries, from the settings in force. No redemption fee:
+  // it is charged when the face value is paid out, and on a sale that is the
+  // buyer's, not the seller's.
+  const sale = round2(Math.min(Math.max(faceValue * settings.saleRate, settings.saleMin), settings.saleMax));
+  const custody = round2((faceValue * settings.custodyAnnualRate * holdingDays) / DAYS_IN_YEAR);
+  const fees = round2(sale + custody);
+  const netProfit = grossProfit - taxAmount - fees;
   const periodYieldPercent = originalPurchasePrice > 0 ? (netProfit / originalPurchasePrice) * 100 : 0;
 
   return {
@@ -156,6 +197,9 @@ export function secondarySale(raw: SecondaryInput): SecondaryResult {
     salePrice,
     grossProfit,
     taxAmount,
+    saleFee: sale,
+    custodyFee: custody,
+    feesTotal: fees,
     netProfit,
     periodYieldPercent,
   };
@@ -164,6 +208,10 @@ export function secondarySale(raw: SecondaryInput): SecondaryResult {
 /** Estimated fees, same three formulas as ledger.py. */
 export function purchaseFee(faceValue: number): number {
   return round2(Math.min(faceValue * PURCHASE_FEE_RATE, PURCHASE_FEE_CAP));
+}
+
+export function saleFee(faceValue: number): number {
+  return round2(Math.min(Math.max(faceValue * SALE_FEE_RATE, SALE_FEE_MIN), SALE_FEE_MAX));
 }
 
 export function redemptionFee(faceValue: number): number {
@@ -178,6 +226,8 @@ export interface FeeSet {
   purchase: number;
   redemption: number;
   custody: number;
+  /** عمولة البيع: بتتخصم في البيع الثانوي بس، ومش داخلة في feesTotal. */
+  sale?: number;
 }
 
 /** The three estimated fees, from ledger.py's three formulas. */

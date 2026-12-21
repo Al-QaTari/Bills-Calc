@@ -51,6 +51,8 @@ export interface Env {
   TELEGRAM_BOT_USERNAME?: string;
   /** Compared with the secret Telegram calls the webhook with. */
   TELEGRAM_WEBHOOK_SECRET?: string;
+  /** Transitional: accept the webhook secret in the path until it is re-registered. */
+  TELEGRAM_ALLOW_PATH_SECRET?: string;
   /**
    * The Upstash Redis REST endpoint and token, the same database the Python side
    * uses. Both absent is a normal state: the API then caches nothing.

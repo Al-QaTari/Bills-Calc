@@ -25,10 +25,26 @@ CUSTOMER = "22222222-2222-2222-2222-222222222222"
 SECOND = "33333333-3333-3333-3333-333333333333"
 
 
-def _accounts_engine(*rows):
-    """جدول accounts بأعمدة الإنتاج اللي التنبيهات بتقراها."""
+def _accounts_engine(*rows, gate="1"):
+    """جدول accounts بأعمدة الإنتاج اللي التنبيهات بتقراها، وجدول app_settings.
+
+    البوابة مفتوحة افتراضيًا هنا لأن معظم الاختبارات بتتكلم عن تعدد الحسابات شغال.
+    اختبارات البوابة المقفولة بتبنيها بـ gate="0" أو من غير الجدول خالص.
+    """
     engine = create_engine("sqlite://")
     with engine.begin() as conn:
+        if gate is not None:
+            conn.execute(
+                text(
+                    "create table app_settings (key text primary key, value text not null)"
+                )
+            )
+            conn.execute(
+                text(
+                    "insert into app_settings (key, value) values ('multi_account_enabled', :v)"
+                ),
+                {"v": gate},
+            )
         conn.execute(
             text(
                 "create table accounts (id varchar(36) primary key, google_sub text,"
@@ -132,8 +148,15 @@ def test_an_engine_less_run_uses_the_old_chat(monkeypatch):
 def test_the_admins_key_is_the_old_key_and_a_customers_is_its_own():
     admin = alert_fanout.Recipient(ADMIN, "-100", True, True, True)
     customer = alert_fanout.Recipient(CUSTOMER, "-200", True, True, False)
+    other = alert_fanout.Recipient(SECOND, "-300", True, True, False)
     assert alert_fanout.dedupe_key("abc", admin) == "abc"
-    assert alert_fanout.dedupe_key("abc", customer) == f"abc:{CUSTOMER}"
+    key = alert_fanout.dedupe_key("abc", customer)
+    # العمود alert_hash VARCHAR(64): المفتاح لازم يدخل فيه، وإلا الإدخال بيفشل
+    # على بوستجريس ومنع التكرار مايتسجلش (والتنبيه يتعاد كل تشغيل).
+    assert len(key) <= 64
+    assert key != "abc"
+    assert key != alert_fanout.dedupe_key("abc", other)  # فريد لكل حساب
+    assert key == alert_fanout.dedupe_key("abc", customer)  # وثابت لنفس الحساب
     # حساب من غير معرّف (المسار القديم) بياخد المفتاح القديم كمان
     assert (
         alert_fanout.dedupe_key(
@@ -346,7 +369,8 @@ def test_market_dedupe_is_per_account_and_the_admins_key_is_unchanged(
     base = manager._generate_hash(ALERT)
     assert manager._key(ALERT) == base
     assert manager._key(ALERT, admin) == base
-    assert manager._key(ALERT, customer) == f"{base}:{CUSTOMER}"
+    assert manager._key(ALERT, customer) == alert_fanout.dedupe_key(base, customer)
+    assert len(manager._key(ALERT, customer)) <= 64
 
     assert manager.is_duplicate(ALERT, admin) is False
     manager.mark_sent(ALERT, admin)
@@ -358,7 +382,7 @@ def test_market_dedupe_is_per_account_and_the_admins_key_is_unchanged(
 
     with engine.connect() as conn:
         keys = {r[0] for r in conn.execute(text("select alert_hash from sent_alerts"))}
-    assert keys == {base, f"{base}:{CUSTOMER}"}
+    assert keys == {base, alert_fanout.dedupe_key(base, customer)}
 
 
 def test_a_market_send_goes_to_that_accounts_chat(tmp_path, monkeypatch):
@@ -474,3 +498,205 @@ def test_the_market_loop_says_nothing_to_send_when_nobody_is_subscribed(
 
     U._check_and_send_telegram_alerts_blocking(_Adapter(engine, [ALERT]))
     assert "مفيش" in U.ALERT_SUMMARY
+
+
+# ------------------------------------------------------- قاعدة حقيقية (RLS)
+#
+# الاختبارات اللي فوق كلها sqlite: مفيش RLS ومفيش طول عمود. العيبين اللي
+# الاختبارين دول بيقفلوهما (مفتاح أطول من العمود، وقراءة accounts تحت السياسة)
+# مش بيبانوا على sqlite أصلًا، فإثباتهم لازم قاعدة حقيقية بنفس ترحيلات الإنتاج
+# (conftest بينفّذها مرة واحدة على POSTGRES_URI المحلي).
+
+
+def _pg_uri():
+    import os
+
+    import db_access
+
+    uri = os.environ.get("POSTGRES_URI")
+    if not uri:
+        pytest.skip("POSTGRES_URI مش محلي: اختبار القاعدة الحقيقية بيتخطى")
+    return db_access.psycopg2_url(uri)
+
+
+def _seed_accounts(engine, rows):
+    """يزرع حسابات في accounts الحقيقي."""
+    with engine.begin() as conn:
+        for account_id, chat, admin in rows:
+            conn.execute(
+                text(
+                    "insert into accounts (id, google_sub, email, name, state,"
+                    " is_admin, telegram_chat_id)"
+                    " values (:id, :id, :id, :id, 'active', :admin, :chat)"
+                    " on conflict (id) do update set telegram_chat_id = :chat,"
+                    " is_admin = :admin, state = 'active'"
+                ),
+                {"id": account_id, "admin": admin, "chat": chat},
+            )
+
+
+def _drop_accounts(engine, ids):
+    with engine.begin() as conn:
+        conn.execute(
+            text("delete from accounts where id::text = any(:ids)"),
+            {"ids": list(ids)},
+        )
+
+
+def test_a_customer_dedupe_key_fits_the_real_alert_hash_column(tmp_path):
+    """العيب ٥: المفتاح القديم ٦٩ حرف في عمود VARCHAR(64) = مفيش منع تكرار.
+
+    الصيغة القديمة `{md5}:{uuid}` = 32 + 1 + 36 = 69، فالإدخال كان بيفشل على
+    بوستجريس لكل حساب عميل، والتنبيه كان بيتبعت تاني كل تشغيل للأبد.
+    """
+    engine = create_engine(_pg_uri())
+    manager = _manager(tmp_path, engine)
+    customer = alert_fanout.Recipient(CUSTOMER, "-200", True, True, False)
+    base = manager._generate_hash(ALERT)
+    try:
+        old_key = f"{base}:{CUSTOMER}"
+        assert len(old_key) == 69  # الصيغة القديمة، ولذلك كانت بتترفض
+        key = manager._key(ALERT, customer)
+        assert len(key) <= 64
+
+        manager.mark_sent(ALERT, customer)
+        with engine.connect() as conn:
+            stored = conn.execute(
+                text("select alert_hash from sent_alerts where alert_hash = :h"),
+                {"h": key},
+            ).scalar()
+        assert stored == key
+        assert manager.is_duplicate(ALERT, customer) is True
+        # والمفتاح القديم فعلًا مش داخل العمود
+        with pytest.raises(Exception):
+            with engine.begin() as conn:
+                conn.execute(
+                    text(
+                        "insert into sent_alerts (alert_hash, sent_at)"
+                        " values (:h, :t)"
+                    ),
+                    {"h": old_key, "t": "x"},
+                )
+    finally:
+        with engine.begin() as conn:
+            conn.execute(
+                text("delete from sent_alerts where alert_hash like :p"),
+                {"p": f"%{base}%"},
+            )
+        engine.dispose()
+
+
+def test_the_recipient_list_is_read_past_the_account_policy():
+    """العيب ٦: قراءة accounts من محرك الموقع بترجع صف واحد تحت RLS.
+
+    `accounts_py` بتدي bills_py صف الحساب اللي app.account_id بيقول عليه وبس.
+    الدالة alert_recipients() (ترحيل 041) بتقرا بصلاحية المالك، فبترجع كل حساب
+    عنده محادثة - وده اللي بيخلي تنبيهات العملاء توصل.
+    """
+    from sqlalchemy import event
+
+    uri = _pg_uri()
+    owner = create_engine(uri)
+    ids = (ADMIN, CUSTOMER)
+    _seed_accounts(owner, [(ADMIN, "-100", True), (CUSTOMER, "-200", False)])
+    with owner.begin() as conn:
+        # البوابة مفتوحة: الاختبار ده عن قراءة الحسابات تحت RLS، مش عن البوابة (البند 7).
+        conn.execute(
+            text(
+                "insert into app_settings (key, value) values ('multi_account_enabled', '1')"
+                " on conflict (key) do update set value = '1'"
+            )
+        )
+
+    site = create_engine(uri)
+
+    @event.listens_for(site, "connect")
+    def _act_as_the_site_role(dbapi_connection, _record):
+        cursor = dbapi_connection.cursor()
+        try:
+            # نفس دور الموقع في الإنتاج: خاضع لـ RLS
+            cursor.execute("set role bills_py")
+            cursor.execute("select set_config('app.account_id', %s, false)", (ADMIN,))
+            dbapi_connection.commit()
+        finally:
+            cursor.close()
+
+    try:
+        # الدور نفسه مابيشوفش غير صفه (وده اللي كان بيمنع التنبيهات)
+        with site.connect() as conn:
+            direct = conn.execute(text("select count(*) from accounts")).scalar()
+        assert direct == 1
+
+        people = alert_fanout.recipients(site)
+        assert [p.chat_id for p in people] == ["-100", "-200"]
+        assert [p.account_id for p in people] == [ADMIN, CUSTOMER]
+    finally:
+        _drop_accounts(owner, ids)
+        site.dispose()
+        owner.dispose()
+
+
+def test_a_sale_stores_the_after_tax_cash_not_the_profit():
+    """العيب ٤: الشاشة كانت بتكتب الربح (18,400) مكان صافي البيع (495,400).
+
+    مثال صاحب البرنامج: اسمية 500,000 اتشرت بـ477,000 واتبيعت بـ500,000:
+    ربح إجمالي 23,000، ضريبة 20% منه 4,600، والكاش قبل الرسوم 495,400.
+    """
+    from types import SimpleNamespace
+
+    from ui.portfolio import sale_fields
+
+    result = SimpleNamespace(
+        sale_price=500_000.0,
+        tax_amount=4_600.0,
+        net_profit=18_400.0,
+    )
+    fields = sale_fields(result)
+    assert fields["sale_price"] == 500_000.0
+    assert fields["sale_tax"] == 4_600.0
+    # الكاش بعد الضريبة، مش الربح اللي كان بيتكتب قبل كده
+    assert fields["sale_net"] == 495_400.0
+    assert fields["sale_net"] != 18_400.0
+
+
+# ---------------------------------------------------------------------------
+# البند 7: البوابة المقفولة بتقفل تنبيهات العملاء كمان
+# ---------------------------------------------------------------------------
+
+
+def test_a_closed_gate_leaves_only_the_owner_on_the_recipient_list():
+    engine = _accounts_engine(
+        _row(ADMIN, chat="-100", admin=True),
+        _row(CUSTOMER, chat="-200"),
+        gate="0",
+    )
+    people = alert_fanout.recipients(engine)
+    assert [p.chat_id for p in people] == ["-100"]
+    assert all(p.is_admin for p in people)
+
+
+def test_an_open_gate_still_reaches_every_customer():
+    engine = _accounts_engine(
+        _row(ADMIN, chat="-100", admin=True),
+        _row(CUSTOMER, chat="-200"),
+        gate="1",
+    )
+    assert [p.chat_id for p in alert_fanout.recipients(engine)] == ["-100", "-200"]
+
+
+def test_a_database_without_the_gate_table_is_treated_as_closed():
+    """قاعدة قديمة من غير app_settings: البوابة مقفولة، والتنبيه لصاحب البرنامج بس."""
+    engine = _accounts_engine(
+        _row(ADMIN, chat="-100", admin=True),
+        _row(CUSTOMER, chat="-200"),
+        gate=None,
+    )
+    assert [p.chat_id for p in alert_fanout.recipients(engine)] == ["-100"]
+
+
+def test_a_closed_gate_falls_back_to_the_env_chat_when_there_is_no_admin_row(
+    monkeypatch,
+):
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "-999")
+    engine = _accounts_engine(_row(CUSTOMER, chat="-200"), gate="0")
+    assert [p.chat_id for p in alert_fanout.recipients(engine)] == ["-999"]

@@ -77,6 +77,18 @@ export interface WalletBillView {
    */
   note: string | null;
   isHeld: boolean;
+  /**
+   * ج٠٧: the date this bill belongs to in a yearly report, decided here so the
+   * app does not decide it again - the sale's date for a sold bill, the day the
+   * money landed for a settled one, the maturity while it is still open.
+   */
+  periodDate: string;
+  /**
+   * The realized profit from the statement's own numbers, or null while they are
+   * incomplete. Only a settled bill can have one. The report's realized total is
+   * the sum of these, not of `expectedNet`.
+   */
+  realizedNet: number | null;
 }
 
 export type BillStatus = WalletBillView['status'];
@@ -86,10 +98,39 @@ export type BillStatus = WalletBillView['status'];
  * settled: the money was credited at maturity.
  * open: still held, whether or not its maturity date has passed.
  */
+/**
+ * Settled means the money landed: the credit date AND the actual tax, both
+ * confirmed from the statement. It used to mean "a credit date exists", which
+ * made a row settled here and open on the website; isHeld then dropped it from
+ * the wallet's totals while the website still counted it.
+ */
+export function isSettled(row: BillRow): boolean {
+  if (row.actualCreditDate === null || row.actualTaxDebit === null) return false;
+  const fields = confirmedFields(row);
+  return fields.has('credit_date') && fields.has('tax');
+}
+
 export function billStatus(row: BillRow): BillStatus {
   if (isSold(row)) return 'sold';
-  if (row.actualCreditDate !== null) return 'settled';
+  if (isSettled(row)) return 'settled';
   return 'open';
+}
+
+/** ledger.py's period_date(): the year a bill is reported in. */
+export function periodDate(row: BillRow): string {
+  if (isSold(row) && row.soldOn !== null) return row.soldOn;
+  if (isSettled(row) && row.actualCreditDate !== null) return row.actualCreditDate;
+  return row.maturityDate;
+}
+
+/** ledger.py's realized_net(): the statement's own numbers, or nothing. */
+export function realizedNet(row: BillRow): number | null {
+  if (!isSettled(row)) return null;
+  const got = confirmedFields(row);
+  if (!CONFIRM_FIELDS.every((field) => got.has(field))) return null;
+  if (row.actualPurchaseDebit === null || row.actualFees === null) return null;
+  const proceeds = row.actualProceeds ?? row.faceValue;
+  return round2(proceeds - row.actualPurchaseDebit - (row.actualTaxDebit ?? 0) - row.actualFees);
 }
 
 export function walletBill(row: BillRow): WalletBillView {
@@ -108,6 +149,8 @@ export function walletBill(row: BillRow): WalletBillView {
     note: row.note,
     actualCreditDate: row.actualCreditDate,
     isHeld: isHeld(row),
+    periodDate: periodDate(row),
+    realizedNet: realizedNet(row),
   };
 }
 
@@ -117,6 +160,13 @@ export interface WalletView {
   entries: LedgerEntryView[];
   /** One page of bills: the app appends the next page as he scrolls. */
   bills: WalletBillView[];
+  /**
+   * Every open bill, unpaged, in the three fields a maturity reminder needs
+   * (row 25). The phone scheduled reminders from `bills`, which is one page of a
+   * hundred - so with 150 bills the last 50 never reminded anyone. This is not a
+   * second wallet: no money, no version, no note, and nothing to edit.
+   */
+  reminders: WalletReminderView[];
   /** Where the next page starts, or null on the last page. */
   nextCursor: string | null;
   dataUpdatedAt: string;
@@ -172,7 +222,10 @@ function rowFees(row: BillRow) {
 export function expectedNet(row: BillRow): number {
   if (isSold(row) && row.saleNet !== null) {
     const fees = (row.purchaseFee ?? 0) + (row.custodyFee ?? 0);
-    return round2(row.saleNet - fees);
+    // saleNet is the after-tax cash from the sale, not a profit: the profit is
+    // that cash minus what the bill cost. Subtracting the fees only made a sold
+    // bill look like 495,400 of profit on a 500,000 bill bought at 477,000.
+    return round2(row.saleNet - row.purchasePrice - fees);
   }
   // The same function the calculator's preview calls, so a bill shows one
   // expected profit on both screens.
@@ -186,7 +239,7 @@ export function netAtMaturityOf(row: BillRow): number {
 }
 
 export function isHeld(row: BillRow): boolean {
-  return !isSold(row) && row.actualCreditDate === null;
+  return !isSold(row) && !isSettled(row);
 }
 
 export function timeline(row: BillRow, todayIso: string): LedgerEntryView[] {
@@ -304,10 +357,29 @@ export function entriesPage(
   return { entries: slice, total: all.length, nextCursor: nextOffset === null ? null : String(nextOffset) };
 }
 
+export interface WalletReminderView {
+  billId: string;
+  faceValue: number;
+  maturityDate: string;
+  tenorDays: number;
+}
+
+/** The three fields a reminder needs, from a bill that is still held. */
+export function reminderBill(row: BillRow): WalletReminderView {
+  return {
+    billId: row.id,
+    faceValue: row.faceValue,
+    maturityDate: row.maturityDate,
+    tenorDays: row.tenorDays,
+  };
+}
+
 export function walletView(
   rows: BillRow[],
   todayIso: string,
   page: { offset?: number; limit?: number } = {},
+  /** The market feed's own date, used when there is no bill to date the page. */
+  feedDate: string | null = null,
 ): WalletView {
   const held = rows.filter(isHeld);
 
@@ -344,8 +416,17 @@ export function walletView(
       : null,
     entries,
     bills: pagedRows.map(walletBill),
+    // A bill whose maturity has passed is not a reminder: the phone cannot warn
+    // about money that is already due. It stays in the wallet, out of this list.
+    reminders: held
+      .filter((row) => row.maturityDate >= todayIso)
+      .map(reminderBill),
     nextCursor: nextOffset === null ? null : String(nextOffset),
-    dataUpdatedAt: newest ?? new Date().toISOString(),
+    // When nothing has been recorded there is no change to report. It used to
+    // answer `new Date()`, so an empty wallet claimed it had been updated just
+    // now; it now dates the page by the feed, and falls back to the oldest
+    // possible date rather than inventing one.
+    dataUpdatedAt: newest ?? feedDate ?? '1970-01-01T00:00:00.000Z',
     billsCount: rows.length,
   };
 }

@@ -33,6 +33,10 @@ logger = logging.getLogger(__name__)
 PASSWORD_HASH_ENV = "LEDGER_PASSWORD_HASH"
 PASSWORD_ENV = "LEDGER_PASSWORD"
 SESSION_TTL_SECONDS = 900
+
+# أقل مدة بين كتابتين لصف الجلسة الواحدة (البند 49). كل rerun في Streamlit كان
+# بيكتب الصف من جديد؛ التمديد محتاج يبان في القاعدة كل دقيقة كفاية.
+TOUCH_WRITE_INTERVAL = 60
 MAX_ATTEMPTS = 5
 GLOBAL_MAX_FAILS = 20
 GLOBAL_WINDOW_SECONDS = 600
@@ -64,19 +68,30 @@ def hash_password(password: str) -> str:
     return PasswordHasher().hash(password)
 
 
+# الهاش المشتق من نص قديم، مرة واحدة في عمر العملية (البند 48).
+# قبل كده كان argon2id بيتحسب من جديد في كل نداء - وده مش غلط أمنيًا بس، هو كمان
+# بيستهلك ~100ms وذاكرة مع كل تحقق، وأي نداءين بيرجعوا هاشين مختلفين لنفس النص.
+_DERIVED_HASH: Optional[tuple] = None
+
+
 def _configured_hash() -> str:
     """الهاش المضبوط، أو هاش مشتق مرة واحدة من النص القديم (مع تحذير)."""
+    global _DERIVED_HASH
     stored = db_access._setting(PASSWORD_HASH_ENV)
     if stored:
         return stored
     plain = db_access._setting(PASSWORD_ENV)
     if not plain:
         return ""
-    logger.warning(
-        "LEDGER_PASSWORD نص في الإعدادات: اتحول لهاش في الذاكرة للمقارنة، "
-        "والأفضل تحويله لهاش ثابت في LEDGER_PASSWORD_HASH (scripts/hash_password.py)."
-    )
-    return hash_password(plain)
+    # الكاش مربوط بالنص نفسه: تغيير كلمة المرور في الإعدادات بيلغي الكاش،
+    # والنص الواحد مابيتحسبش أكتر من مرة في عمر العملية.
+    if _DERIVED_HASH is None or _DERIVED_HASH[0] != plain:
+        logger.warning(
+            "LEDGER_PASSWORD نص في الإعدادات: اتحول لهاش مرة واحدة في الذاكرة للمقارنة، "
+            "والأفضل تحويله لهاش ثابت في LEDGER_PASSWORD_HASH (scripts/hash_password.py)."
+        )
+        _DERIVED_HASH = (plain, hash_password(plain))
+    return _DERIVED_HASH[1]
 
 
 def is_configured() -> bool:
@@ -101,7 +116,15 @@ def verify_password(candidate: str) -> bool:
 # المخزن: صفوف في القاعدة، وذاكرة لوضع القراءة فقط
 # ---------------------------------------------------------------------------
 class AuthUnavailable(RuntimeError):
-    """تعذر حفظ الجلسة في القاعدة: خطأ إعداد أو صلاحيات، مش وضع قراءة فقط."""
+    """تعذر حفظ الجلسة في القاعدة: خطأ إعداد أو صلاحيات، مش وضع قراءة فقط.
+
+    البند 46: الرسالة اللي بتوصل للزائر مصححة (مفيش اسم نوع الاستثناء ولا أسماء
+    جداول على شاشة دخول عامة)، والتفصيل التقني بيتسجل في اللوج على `detail`.
+    """
+
+    def __init__(self, message: str, detail: str = ""):
+        super().__init__(message)
+        self.detail = detail
 
 
 class AuthStore:
@@ -111,6 +134,8 @@ class AuthStore:
         self.engine = engine
         self.memory_only = memory_only or engine is None
         self._sessions: Dict[str, Dict[str, Any]] = {}
+        # آخر مرة اتكتب فيها صف كل جلسة (البند 49).
+        self._touched: Dict[str, float] = {}
         self._attempts: List[float] = []
         self._epoch = 0
         self._locked_until = 0.0
@@ -125,10 +150,12 @@ class AuthStore:
         "ينجح" ومايتحفظش، وده بالظبط اللي بيحصل لو المنح ناقص في تركيب بارد.
         """
         if not db_access.read_only_mode():
+            # التفصيل التقني (نوع الاستثناء، اسم الجدول، رسالة السواقة) في اللوج
+            # وبس. اللي بيوصل للزائر رسالة مفهومة من غير أي أسماء داخلية (البند 46).
             raise AuthUnavailable(
-                f"تعذر حفظ الجلسة في القاعدة ({type(error).__name__}): تحقق من صلاحيات "
-                "دور الموقع على site_sessions وsite_login_attempts، أو افتح وضع "
-                "القراءة فقط (BILLS_READ_ONLY) لو ده المقصود."
+                "تعذر فتح جلسة دلوقتي: خدمة الحفظ في القاعدة مش متاحة. "
+                "جرّب تاني بعد شوية، ولو المشكلة استمرت كلّم مسؤول النظام.",
+                detail=f"{type(error).__name__}: {error}",
             ) from error
         if not self._warned:
             logger.warning(
@@ -201,16 +228,26 @@ class AuthStore:
         return str(row["principal"])
 
     def touch(self, session_id: str, ttl: int = SESSION_TTL_SECONDS) -> None:
-        """تمديد المهلة مع النشاط (زي السلوك القديم، بس على الصف)."""
+        """تمديد المهلة مع النشاط (زي السلوك القديم، بس على الصف).
+
+        الكتابة بتتأجل: كل rerun في Streamlit كان بيكتب صف الجلسة من جديد، والصف
+        بيتحدث كل ثانية تقريبًا مع أي تفاعل (البند 49). التمديد بيحصل مرة كل
+        TOUCH_WRITE_INTERVAL ثانية للجلسة الواحدة، وأي حاجة أقل من كده بتعدي من
+        غير كتابة - والمهلة نفسها بتتحسب من آخر كتابة.
+        """
         if not session_id:
             return
         now = time.time()
         if not self.memory_only:
+            last = self._touched.get(session_id, 0.0)
+            if now - last < TOUCH_WRITE_INTERVAL:
+                return
             try:
                 self._write(
                     f"update {SESSION_TABLE} set expires_at = :e where session_id = :s",
                     {"e": now + ttl, "s": session_id},
                 )
+                self._touched[session_id] = now
                 return
             except Exception as e:  # noqa: BLE001
                 self._fall_back(e)
@@ -264,9 +301,20 @@ class AuthStore:
         self._attempts.append(now)
 
     def clear_failures(self) -> None:
+        """نجاح الدخول بيصفّر العدّاد، ومابيمسحش سجل المحاولات (البند 47).
+
+        قبل كده كان `delete from site_login_attempts`: أي دخول ناجح كان بيمسح سجل
+        كل المحاولات الفاشلة، فأثر محاولات حد تاني (أو محاولات إزالة القفل) يختفي
+        بمجرد ما صاحب الحساب يدخل. دلوقتي بنكتب صف 'ok'، والعدّاد بيعدّ الفشل اللي
+        بعده بس - فالسجل بيفضل كامل والقفل بيفضل شغال.
+        """
         if not self.memory_only:
             try:
-                self._write(f"delete from {ATTEMPT_TABLE}")
+                self._write(
+                    f"insert into {ATTEMPT_TABLE} (attempt_id, attempted_at, outcome) "
+                    "values (:i, :t, 'ok')",
+                    {"i": secrets.token_urlsafe(12), "t": time.time()},
+                )
                 return
             except Exception as e:  # noqa: BLE001
                 self._fall_back(e)
@@ -276,7 +324,10 @@ class AuthStore:
         if not self.memory_only:
             try:
                 rows = self._rows(
-                    f"select count(*) from {ATTEMPT_TABLE} where attempted_at >= :s",
+                    f"select count(*) from {ATTEMPT_TABLE} "
+                    "where outcome = 'fail' and attempted_at >= :s "
+                    f"and attempted_at > coalesce((select max(attempted_at) from "
+                    f"{ATTEMPT_TABLE} where outcome <> 'fail'), 0)",
                     {"s": since},
                 )
                 return int(rows[0][0]) if rows else 0
@@ -300,7 +351,7 @@ class AuthStore:
             try:
                 rows = self._rows(
                     f"select attempted_at from {ATTEMPT_TABLE} "
-                    "order by attempted_at desc limit 1"
+                    "where outcome = 'fail' order by attempted_at desc limit 1"
                 )
                 last = float(rows[0][0]) if rows else now
             except Exception as e:  # noqa: BLE001
@@ -349,7 +400,7 @@ def login(candidate: str, engine=None, now: Optional[float] = None) -> LoginResu
         auth.clear_failures()
         return LoginResult(True, auth.create_session(PRINCIPAL), "")
     except AuthUnavailable as error:
-        logger.error("site auth unavailable: %s", error)
+        logger.error("site auth unavailable: %s", error.detail or error)
         return LoginResult(False, None, str(error))
 
 

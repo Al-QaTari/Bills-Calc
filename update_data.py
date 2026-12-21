@@ -180,13 +180,25 @@ class AlertManager:
                     {"h": alert_hash},
                 ).fetchone()
             return row is not None
-        except Exception as e:
-            logger.warning(f"تعذر قراءة جدول التنبيهات ({e})")
+        except Exception as e:  # noqa: BLE001
+            # نص الاستثناء مش بيتطبع: فيه رابط القاعدة، والرابط فيه كلمة السر.
+            # والفشل هنا مش تفصيلة: من غير قراءة، التنبيه اللي اتبعت قبل كده
+            # بيبان جديد، فبيتبعت تاني لنفس الناس. لازم يبان في اللوج كخطأ.
+            logger.error(
+                "تعذر قراءة جدول التنبيهات (%s): مش قادر أتأكد إن التنبيه اتبعت "
+                "قبل كده، فهيتعاد إرساله",
+                type(e).__name__,
+            )
             return False
 
-    def _db_mark(self, alert_hash: str):
+    def _db_mark(self, alert_hash: str) -> Optional[bool]:
+        """يسجل التنبيه في القاعدة.
+
+        True لو اتسجل، False لو المحاولة فشلت، None لو مفيش قاعدة أصلًا. نص
+        الاستثناء مش بيتطبع: فيه رابط القاعدة، والرابط فيه كلمة السر.
+        """
         if self.engine is None:
-            return
+            return None
         try:
             with self.engine.begin() as conn:
                 conn.execute(
@@ -196,8 +208,10 @@ class AlertManager:
                     ),
                     {"h": alert_hash, "t": datetime.now().isoformat()},
                 )
-        except Exception as e:
-            logger.warning(f"تعذر حفظ التنبيه في القاعدة ({e})")
+            return True
+        except Exception as e:  # noqa: BLE001
+            logger.warning("تعذر حفظ التنبيه في القاعدة (%s)", type(e).__name__)
+            return False
 
     def _load_cache(self) -> Dict[str, Any]:
         try:
@@ -266,7 +280,16 @@ class AlertManager:
         self.cache.setdefault("alerts", {})[alert_hash] = {
             "timestamp": datetime.now().isoformat()
         }
-        self._db_mark(alert_hash)
+        # القاعدة الأول: ملف الكاش محلي وبيضيع مع كل تشغيل جديد (Actions أو إعادة
+        # تشغيل Streamlit)، والقاعدة هي اللي بتفضل. التسجيل فيها مايتعلقش بنجاح
+        # كتابة الملف، وفشله بقى ظاهر في اللوج (error) بدل تحذير بيتوه - الفشل
+        # الصامت ده هو اللي خلّى التنبيه يتعاد لكل عميل كل تشغيل من غير ما حد يشوف.
+        recorded = self._db_mark(alert_hash)
+        if recorded is False:
+            logger.error(
+                "التنبيه ماحصلش تسجيله في القاعدة (alert_hash=%s): هيتعاد إرساله",
+                alert_hash,
+            )
         # كتابة متزامنة بسيطة (لا تنتظر هنا)
         try:
             self._save_cache_atomic()
@@ -1121,11 +1144,15 @@ def _check_and_send_telegram_alerts_blocking(db_adapter):
 
         logger.info(f"🔔 يوجد {len(alerts)} تغيير، {len(people)} مستلم...")
         success_count = 0
+        # اللي وصله قبل كده بيتحسب لوحده: من غير العد ده كان السطر بيقول
+        # «اتبعت 3 من 10» في تشغيل وصّل 7 قبل كده، والرقم ده كان بيوهم بالفشل.
+        skipped_count = 0
         for alert in alerts:
             for person in people:
                 # التكرار بيتحسب لكل حساب: اللي وصله مايوصلهوش تاني، واللي فشل
                 # إرساله مايتعلمش "اتبعت" فيتعاد في التشغيل الجاي.
                 if manager.is_duplicate(alert, person):
+                    skipped_count += 1
                     continue
                 if _send_telegram_alert_sync(alert, person):
                     manager.mark_sent(alert, person)
@@ -1134,8 +1161,14 @@ def _check_and_send_telegram_alerts_blocking(db_adapter):
                     logger.warning(
                         "تعذر إرسال تنبيه عائد لحساب واحد: هيتعاد في التشغيل الجاي"
                     )
-        logger.info(f"🚀 تم إرسال {success_count} رسالة تنبيه بنجاح.")
-        ALERT_SUMMARY = f"اتبعت {success_count} من {len(alerts) * len(people)} رسالة"
+        total_count = len(alerts) * len(people)
+        logger.info(
+            f"🚀 تم إرسال {success_count} رسالة تنبيه بنجاح"
+            f" ({skipped_count} كانوا اتبعتوا قبل كده)."
+        )
+        ALERT_SUMMARY = f"اتبعت {success_count} من {total_count} رسالة"
+        if skipped_count:
+            ALERT_SUMMARY += f" ({skipped_count} كانوا اتبعتوا قبل كده)"
     except Exception as e:
         logger.error(f"❌ فشل إرسال تنبيهات التليجرام تلقائيًا: {e}", exc_info=True)
         ALERT_SUMMARY = "فشل فحص التنبيهات (التفاصيل في اللوج)"

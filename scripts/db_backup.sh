@@ -28,16 +28,43 @@ psql -X -q -v ON_ERROR_STOP=1 -h "$SOCK" -U backup_verify -d postgres -c 'CREATE
 psql -X -q -v ON_ERROR_STOP=1 -h "$SOCK" -U backup_verify -d postgres -c 'CREATE ROLE bills_py NOLOGIN' >/dev/null
 psql -X -q -v ON_ERROR_STOP=1 -h "$SOCK" -U backup_verify -d postgres -c "CREATE DATABASE $VERIFY_DB" >/dev/null
 local_psql() { psql -X -q -v ON_ERROR_STOP=1 -h "$SOCK" -U backup_verify -d "$VERIFY_DB" "$@"; }
-git clone -q --depth 1 "$BACKUP_REPO_URL" "$W/r" 2>/dev/null || { echo "FAIL cannot clone the backup repo (token or URL)"; exit 1; }
+# The token is asked for by git, never carried in the URL (row 54): a URL with a
+# token in it lands in .git/config and in every message that prints the remote.
+ASKPASS="$W/askpass.sh"
+printf '#!/bin/sh\nprintf "%%s" "$BACKUP_REPO_TOKEN"\n' >"$ASKPASS"
+chmod 700 "$ASKPASS"
+# Only an https remote takes the token user; a file:// URL (the tests, a local
+# mirror) is left exactly as it is.
+case "$BACKUP_REPO_URL" in
+  https://*) AUTH_URL="${BACKUP_REPO_URL/https:\/\//https:\/\/x-access-token@}" ;;
+  *) AUTH_URL="$BACKUP_REPO_URL" ;;
+esac
+GIT_ASKPASS="$ASKPASS" GIT_TERMINAL_PROMPT=0 \
+  git -c credential.helper= clone -q --depth 1 "$AUTH_URL" "$W/r" 2>/dev/null \
+  || { echo "FAIL cannot clone the backup repo (token or URL)"; exit 1; }
+# psql -c with several statements prints nothing on client 14 (and only the last
+# statement's rows on 16+), so every snapshot query is fed through stdin instead:
+# same session, same transaction, and the SELECT rows come out on any client.
+# Without this the manifest came back empty on a psql 14 machine and the backup
+# "verified" nothing - the exact silent pass this script exists to prevent.
+snapshot_psql() {
+  local uri="$1" sql="$2"
+  printf '%s\n' \
+    "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;" \
+    "SET TRANSACTION SNAPSHOT '$SNAPSHOT_ID';" \
+    "$sql" \
+    "ROLLBACK;" \
+    | psql "$uri" -X -qAt -v ON_ERROR_STOP=1 -f -
+}
 cd "$W/r"
 # Preserve the legacy state fingerprint, now covering both wallet bills and customers
 # when the accounts table exists. Older/synthetic schemas get an explicit warning.
 ledger_fp() {
   local bills accounts has_accounts
-  bills=$(psql "$POSTGRES_URI" -X -qAt -v ON_ERROR_STOP=1 -c "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET TRANSACTION SNAPSHOT '$SNAPSHOT_ID'; SELECT count(*)||'-'||coalesce(md5(string_agg(x::text,'|' ORDER BY id)),'-') FROM tbill_purchases x; ROLLBACK;")
-  has_accounts=$(psql "$POSTGRES_URI" -X -qAt -v ON_ERROR_STOP=1 -c "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET TRANSACTION SNAPSHOT '$SNAPSHOT_ID'; SELECT to_regclass('public.accounts') IS NOT NULL; ROLLBACK;")
+  bills=$(snapshot_psql "$POSTGRES_URI" "SELECT count(*)||'-'||coalesce(md5(string_agg(x::text,'|' ORDER BY id)),'-') FROM tbill_purchases x;")
+  has_accounts=$(snapshot_psql "$POSTGRES_URI" "SELECT to_regclass('public.accounts') IS NOT NULL;")
   if [ "$has_accounts" = t ]; then
-    accounts=$(psql "$POSTGRES_URI" -X -qAt -v ON_ERROR_STOP=1 -c "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET TRANSACTION SNAPSHOT '$SNAPSHOT_ID'; SELECT count(*)||'-'||coalesce(md5(string_agg(y::text,'|' ORDER BY id)),'-') FROM public.accounts y; ROLLBACK;")
+    accounts=$(snapshot_psql "$POSTGRES_URI" "SELECT count(*)||'-'||coalesce(md5(string_agg(y::text,'|' ORDER BY id)),'-') FROM public.accounts y;")
   else
     echo "WARN public.accounts is absent; account rows are not fingerprinted for this older schema" >&2
     accounts="accounts-table-missing"
@@ -58,8 +85,8 @@ trap 'close_snapshot; cleanup' EXIT
 table_manifest() {
  local mode="$1" out="$2" uri="${3:-}" ident sql count digest schema_digest; : >"$out"; local -a tables=()
  if [ "$mode" = source ]; then
-  sql="BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET TRANSACTION SNAPSHOT '$SNAPSHOT_ID'; SELECT format('%I.%I',n.nspname,c.relname) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind IN ('r','p','m') AND n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname !~ '^pg_toast' AND n.nspname !~ '^pg_temp_' ORDER BY n.nspname COLLATE \"C\",c.relname COLLATE \"C\"; ROLLBACK;"
-  psql "$uri" -X -qAt -v ON_ERROR_STOP=1 -c "$sql" >"$W/tables.txt"
+  sql="SELECT format('%I.%I',n.nspname,c.relname) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind IN ('r','p','m') AND n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname !~ '^pg_toast' AND n.nspname !~ '^pg_temp_' ORDER BY n.nspname COLLATE \"C\",c.relname COLLATE \"C\";"
+  snapshot_psql "$uri" "$sql" >"$W/tables.txt"
  else
   local_psql -Atc "SELECT format('%I.%I',n.nspname,c.relname) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind IN ('r','p','m') AND n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname !~ '^pg_toast' AND n.nspname !~ '^pg_temp_' ORDER BY n.nspname COLLATE \"C\",c.relname COLLATE \"C\"" >"$W/tables.txt"
  fi
@@ -67,10 +94,10 @@ table_manifest() {
  for ident in "${tables[@]}"; do
   [[ "$ident" != *$'\t'* && "$ident" != *$'\n'* ]] || { echo "FAIL unsafe table identifier"; return 1; }
   sql="COPY (SELECT encode(convert_to(row_to_json(t)::text,'UTF8'),'base64') FROM ONLY $ident t ORDER BY row_to_json(t)::text COLLATE \"C\") TO STDOUT;"
-  if [ "$mode" = source ]; then sql="BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET TRANSACTION SNAPSHOT '$SNAPSHOT_ID'; $sql ROLLBACK;"; psql "$uri" -X -qAt -v ON_ERROR_STOP=1 -c "$sql" >"$W/rows"; else local_psql -Atc "$sql" >"$W/rows"; fi
+  if [ "$mode" = source ]; then snapshot_psql "$uri" "$sql" >"$W/rows"; else local_psql -Atc "$sql" >"$W/rows"; fi
   count=$(wc -l <"$W/rows" | tr -d ' '); digest=$(sha256sum "$W/rows" | cut -d' ' -f1)
   sql="SELECT COALESCE(string_agg(format('%s|%s|%s|%s|%s|%s',attnum,attname,format_type(atttypid,atttypmod),attnotnull,attidentity,attgenerated),E'\\n' ORDER BY attnum),'') FROM pg_attribute WHERE attrelid='$ident'::regclass AND attnum>0 AND NOT attisdropped;"
-  if [ "$mode" = source ]; then sql="BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET TRANSACTION SNAPSHOT '$SNAPSHOT_ID'; $sql ROLLBACK;"; psql "$uri" -X -qAt -v ON_ERROR_STOP=1 -c "$sql" >"$W/schema"; else local_psql -Atc "$sql" >"$W/schema"; fi
+  if [ "$mode" = source ]; then snapshot_psql "$uri" "$sql" >"$W/schema"; else local_psql -Atc "$sql" >"$W/schema"; fi
   schema_digest=$(sha256sum "$W/schema" | cut -d' ' -f1)
   [[ "$count" =~ ^[0-9]+$ && "$digest" =~ ^[0-9a-f]{64}$ && "$schema_digest" =~ ^[0-9a-f]{64}$ ]] || { echo "FAIL could not fingerprint $ident"; return 1; }
   printf '%s\t%s\t%s\t%s\n' "$ident" "$count" "$schema_digest" "$digest" >>"$out"

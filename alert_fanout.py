@@ -27,6 +27,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 from typing import Any, Dict, List, NamedTuple, Optional
@@ -72,6 +73,35 @@ def env_recipient() -> Optional[Recipient]:
     )
 
 
+def gate_open(engine) -> bool:
+    """
+    هل بوابة العملاء مفتوحة؟ (البند 7)
+
+    البوابة مقفولة معناها إن الإصدار ده مالوش عملاء، فماحدش غير صاحب البرنامج
+    ياخد تنبيه. أي تعذّر في القراءة - جدول ناقص، دور من غير صلاحية، قاعدة قديمة -
+    بيتقرا "مقفولة"، زي gate.ts بالحرف: بوابة مش مقروءة مش مفتوحة.
+    """
+    if engine is None:
+        return False
+    dialect = getattr(getattr(engine, "dialect", None), "name", "")
+    sql = (
+        "select customer_gate_open()"
+        if dialect == "postgresql"
+        else "select value from app_settings where key = 'multi_account_enabled'"
+    )
+    try:
+        with engine.connect() as conn:
+            row = conn.execute(text(sql)).fetchone()
+    except Exception:  # noqa: BLE001 - قاعدة قديمة أو دور من غير صلاحية: مقفولة
+        return False
+    if row is None:
+        return False
+    value = row[0]
+    if isinstance(value, bool):
+        return value
+    return str(value).strip() == "1"
+
+
 def recipients(engine) -> List[Recipient]:
     """
     كل حساب بياخد تنبيهات، باستعلام واحد.
@@ -87,15 +117,7 @@ def recipients(engine) -> List[Recipient]:
     states = ", ".join("'%s'" % state for state in RECIPIENT_STATES)
     try:
         with engine.connect() as conn:
-            rows = conn.execute(
-                text(
-                    "select cast(id as text) as id, telegram_chat_id, notify_market, notify_maturity, is_admin "
-                    "from accounts "
-                    "where telegram_chat_id is not null and telegram_chat_id <> '' "
-                    f"and state in ({states}) "
-                    "order by is_admin desc, created_at, id"
-                )
-            ).fetchall()
+            rows = conn.execute(text(_recipient_query(engine, states))).fetchall()
     except Exception as e:  # noqa: BLE001 - قاعدة قديمة أو جدول ناقص: المسار القديم
         logger.warning(
             "تعذر قراءة الحسابات اللي ليها محادثة (%s): هستخدم المحادثة الواحدة القديمة",
@@ -115,6 +137,13 @@ def recipients(engine) -> List[Recipient]:
                 is_admin=bool(row[4]),
             )
         )
+    if people and not gate_open(engine):
+        # البوابة مقفولة: التنبيه لصاحب البرنامج بس. العميل اللي لسه في الجدول
+        # مابيتبعتلوش حاجة لحد ما البوابة تفتح (البند 7).
+        owners = [person for person in people if person.is_admin]
+        if owners:
+            return owners
+        return [fallback] if fallback else []
     if people:
         return people
     # الجدول موجود وفاضي أو كل الحسابات من غير محادثة: مفيش حد يتبعتله. لو فيه
@@ -122,17 +151,50 @@ def recipients(engine) -> List[Recipient]:
     return [fallback] if fallback else []
 
 
+def _recipient_query(engine, states: str) -> str:
+    """
+    استعلام المستلمين: دالة security definer على بوستجريس، والجدول مباشرة على sqlite.
+
+    سياسة `accounts_py` في 032 بتحجب كل صف عن دور الموقع (bills_py) إلا صف الحساب
+    اللي `app.account_id` بيقول عليه، فقراءة `accounts` من محرك الموقع بترجع صف
+    صاحب البرنامج وبس - وده اللي خلّى تنبيهات العملاء ماتوصلش أصلًا. الدالة
+    `alert_recipients()` (ترحيل 041) بتشتغل بصلاحية مالك الجداول وبترجع نفس الأعمدة.
+    sqlite في الاختبارات مالهاش سياسات ولا دوال، فبيفضل الاستعلام المباشر.
+    """
+    if getattr(getattr(engine, "dialect", None), "name", "") == "postgresql":
+        return (
+            "select id, telegram_chat_id, notify_market, notify_maturity, is_admin "
+            "from alert_recipients()"
+        )
+    return (
+        "select cast(id as text) as id, telegram_chat_id, notify_market, notify_maturity, is_admin "
+        "from accounts "
+        "where telegram_chat_id is not null and telegram_chat_id <> '' "
+        f"and state in ({states}) "
+        "order by is_admin desc, created_at, id"
+    )
+
+
 def dedupe_key(base_hash: str, recipient: Recipient) -> str:
     """
     مفتاح "اتبعت قبل كده" للحساب ده.
 
     صاحب البرنامج بياخد المفتاح القديم بالحرف، فصفوفه في sent_alerts مايتغيروش.
-    أي حساب تاني بياخد المفتاح + معرّفه، فتنبيه واحد للسوق بيتسجل لكل حساب لوحده
-    (وإلا أول حساب بياخده بيمنع الباقي).
+    أي حساب تاني بياخد مفتاح مشتق من المفتاح + معرّفه، فتنبيه واحد للسوق بيتسجل
+    لكل حساب لوحده (وإلا أول حساب بياخده بيمنع الباقي).
+
+    الطول مش تفصيلة: العمود `alert_hash VARCHAR(64)` (python_side_tables.sql).
+    الصيغة القديمة `{base}:{account_id}` كانت 32 + 1 + 36 = 69 حرف، فالإدخال كان
+    بيفشل على بوستجريس لكل حساب عميل، ومنع التكرار ماكانش بيتسجل، والتنبيه نفسه
+    كان بيتبعت تاني كل تشغيل. sha256 مقصوص على 64 حرف بيدخل العمود دايمًا ولسه
+    فريد لكل حساب.
     """
     if recipient.is_admin or recipient.account_id is None:
         return base_hash
-    return f"{base_hash}:{recipient.account_id}"
+    digest = hashlib.sha256(
+        f"{base_hash}:{recipient.account_id}".encode("utf-8")
+    ).hexdigest()
+    return digest
 
 
 def chat_id_for(engine, account_id: Optional[str]) -> Optional[str]:

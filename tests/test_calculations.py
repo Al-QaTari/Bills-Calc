@@ -1,3 +1,5 @@
+from datetime import date
+
 import pytest
 from pydantic import ValidationError
 
@@ -132,6 +134,45 @@ class TestPrimaryYield:
 class TestSecondarySale:
     """مجموعة اختبارات حاسبة البيع الثانوي"""
 
+    def test_mohamed_video_example(self):
+        """🎥 مثال محمد في فيديو ١٩ ديسمبر: ١٠٠٬٠٠٠ / ٩١ يومًا / ٢٥٫٢٤٪، بيع بعد ٤٠ يومًا.
+
+        الفيديو بيحسب ضريبة المشتري على أيامه (٥١ يومًا) ويطرحها من ضريبة
+        الأجل كامل، والباقي ضريبة البائع. الدالة هنا بتحسب ضريبة على الربح
+        المحقق، والاتنين نفس الحاجة: ضريبة الأجل كامل ناقص ضريبة المشتري =
+        الضريبة على الفرق. الاختبار بيثبّت أرقامه هو، مش أرقامي.
+        """
+        inputs = SecondarySaleInput(
+            face_value=100_000,
+            original_yield=25.24,
+            original_tenor=91,
+            holding_days=40,
+            secondary_yield=25.24,
+            tax_rate=20,
+        )
+        results = analyze_secondary_sale(inputs)
+
+        # المخصوم منه عند الشراء: ٩٤٬٠٧٩ في الفيديو (تقريب العامل لخمس خانات).
+        assert results.original_purchase_price == pytest.approx(94079.83, abs=0.01)
+        # سعر البيع لـ٥١ يومًا الباقية: ٩٦٬٥٩٣.
+        assert results.sale_price == pytest.approx(96593.45, abs=0.01)
+        assert results.gross_profit == pytest.approx(2513.63, abs=0.01)
+        assert results.tax_amount == pytest.approx(502.73, abs=0.01)
+        # العمولتان: عمولة البيع ٠٫٠٥٪ بحد أدنى ٥٠ (فالـ١٠٠٬٠٠٠ بتطلع ٥٠)،
+        # ورسوم الحفظ ٠٫٠٢٪ سنويًا على ٤٠ يومًا = ٢٫١٩. مفيش رسم استحقاق.
+        assert results.sale_fee == pytest.approx(2.50, abs=0.01)
+        assert results.custody_fee == pytest.approx(2.19, abs=0.01)
+        # الصافي بعد الضريبة والعمولتين، واللي بيوصل حسابه.
+        assert results.net_profit == pytest.approx(2006.21, abs=0.01)
+        assert results.sale_price - results.tax_amount - results.sale_fee - results.custody_fee == pytest.approx(
+            96086.04, abs=0.01
+        )
+
+        # ونفس القاعدة بصياغته: ضريبة الأجل كامل ناقص ضريبة المشتري.
+        full_term_tax = (100_000 - results.original_purchase_price) * 0.20
+        buyer_tax = (100_000 - results.sale_price) * 0.20
+        assert full_term_tax - buyer_tax == pytest.approx(results.tax_amount, abs=1e-9)
+
     @pytest.fixture
     def valid_input(self):
         return {
@@ -151,9 +192,11 @@ class TestSecondarySale:
         assert results.sale_price == pytest.approx(85276.3890, abs=0.01)
         assert results.gross_profit == pytest.approx(5232.5293, abs=0.01)
         assert results.tax_amount == pytest.approx(1046.5059, abs=0.01)
-        assert results.net_profit == pytest.approx(4186.0234, abs=0.01)
+        assert results.sale_fee == pytest.approx(2.50, abs=0.01)
+        assert results.custody_fee == pytest.approx(4.93, abs=0.01)
+        assert results.net_profit == pytest.approx(4178.5934, abs=0.01)
         assert results.net_profit == pytest.approx(
-            results.gross_profit - results.tax_amount
+            results.gross_profit - results.tax_amount - results.sale_fee - results.custody_fee
         )
 
     def test_loss_scenario(self):
@@ -171,7 +214,90 @@ class TestSecondarySale:
         assert results.sale_price == pytest.approx(79192.8835, abs=0.01)
         assert results.gross_profit == pytest.approx(-850.9762, abs=0.01)
         assert results.tax_amount == 0
-        assert results.net_profit == pytest.approx(results.gross_profit)
+        # الضريبة صفر، لكن العمولتين لسه بتتخصم: الصافي = الإجمالي − العمولتين.
+        assert results.net_profit == pytest.approx(-858.4062, abs=0.01)
+        assert results.net_profit == pytest.approx(
+            results.gross_profit - results.sale_fee - results.custody_fee
+        )
+
+    def test_sale_fee_rate_and_ceiling(self):
+        """🧪 عمولة البيع: ٢٫٥ في المية ألف (٠٫٠٠٢٥٪) بحد أقصى ١٠٠٠، ومفيش حد أدنى."""
+        small = analyze_secondary_sale(
+            SecondarySaleInput(
+                face_value=50_000,
+                original_yield=25.0,
+                original_tenor=364,
+                holding_days=90,
+                secondary_yield=23.0,
+                tax_rate=20.0,
+            )
+        )
+        # ٥٠٬٠٠٠ × ٠٫٠٠٢٥٪ = ١٫٢٥، ومفيش حد أدنى يرفعها.
+        assert small.sale_fee == pytest.approx(1.25, abs=0.01)
+
+        big = analyze_secondary_sale(
+            SecondarySaleInput(
+                face_value=50_000_000,
+                original_yield=25.0,
+                original_tenor=364,
+                holding_days=90,
+                secondary_yield=23.0,
+                tax_rate=20.0,
+            )
+        )
+        # ٥٠٬٠٠٠٬٠٠٠ × ٠٫٠٠٢٥٪ = ١٬٢٥٠، والحد الأقصى ١٬٠٠٠.
+        assert big.sale_fee == pytest.approx(1000.00, abs=0.01)
+
+    def test_the_sale_commission_comes_from_the_settings(self):
+        """🧪 عمولة البيع والحد الأدنى والأقصى ونسبة الحفظ من الإعدادات، مش من الكود."""
+        from decimal import Decimal
+
+        from treasury_core.calculations import SaleFeeSettings
+
+        inputs = SecondarySaleInput(
+            face_value=100_000,
+            original_yield=25.24,
+            original_tenor=91,
+            holding_days=40,
+            secondary_yield=25.24,
+            tax_rate=20,
+        )
+        custom = SaleFeeSettings(
+            sale_rate=Decimal("0.001"),
+            sale_min=Decimal("200"),
+            sale_max=Decimal("500"),
+            custody_annual_rate=Decimal("0.001"),
+        )
+        results = analyze_secondary_sale(inputs, custom)
+        # 100,000 × ٠٫١٪ = ١٠٠، والحد الأدنى في الإعدادات ٢٠٠ فبيغلب.
+        assert results.sale_fee == pytest.approx(200.00, abs=0.01)
+        # الحفظ بنسبة الإعدادات: ١٠٠٬٠٠٠ × ٠٫١٪ × ٤٠ ÷ ٣٦٥.
+        assert results.custody_fee == pytest.approx(100_000 * 0.001 * 40 / 365, abs=0.01)
+
+        capped = analyze_secondary_sale(
+            inputs,
+            SaleFeeSettings(
+                sale_rate=Decimal("0.01"),
+                sale_min=Decimal("200"),
+                sale_max=Decimal("500"),
+                custody_annual_rate=Decimal("0.001"),
+            ),
+        )
+        # 100,000 × ١٪ = ١٬٠٠٠، والحد الأقصى في الإعدادات ٥٠٠ فبيغلب.
+        assert capped.sale_fee == pytest.approx(500.00, abs=0.01)
+
+    def test_no_redemption_fee_on_a_sale(self, valid_input):
+        """🧪 البيع مبيتحملش رسم استحقاق: العمولتان بس، والحفظ على أيام الاحتفاظ."""
+        results = analyze_secondary_sale(SecondarySaleInput(**valid_input))
+        # رسوم الحفظ على ٩٠ يومًا محتفظ بها، مش على الأجل كله (٣٦٤).
+        expected_custody = 100_000 * 0.0002 * 90 / 365
+        assert results.custody_fee == pytest.approx(expected_custody, abs=0.01)
+        # الصافي = الإجمالي − الضريبة − عمولة البيع − رسوم الحفظ. مفيش رسم
+        # استحقاق، ولو اتخصم كان الصافي قلّ بـ١٠٠ جنيه إضافية.
+        assert results.net_profit == pytest.approx(
+            results.gross_profit - results.tax_amount - results.sale_fee - results.custody_fee,
+            abs=0.01,
+        )
 
     def test_invalid_holding_days(self, valid_input):
         """🧪 يتحقق من رفض أيام الاحتفاظ غير المنطقية"""
@@ -197,7 +323,7 @@ class TestSecondarySale:
             "tax_rate": 20.0,
         }
 
-        expected_period_yield = [18.9610, 19.8768, 19.8948, -0.2188]
+        expected_period_yield = [18.9578, 19.8488, 19.8794, -0.2343]
         for case, expected in zip(test_cases, expected_period_yield, strict=False):
             inputs = SecondarySaleInput(**{**base_input, **case})
             results = analyze_secondary_sale(inputs)
@@ -214,10 +340,84 @@ class TestSecondarySale:
         inputs = SecondarySaleInput(**{**valid_input, "tax_rate": 0.0})
         results = analyze_secondary_sale(inputs)
         assert results.tax_amount == 0
-        assert results.net_profit == pytest.approx(results.gross_profit)
+        assert results.net_profit == pytest.approx(
+            results.gross_profit - results.sale_fee - results.custody_fee
+        )
 
         # حالة بضريبة كاملة
         inputs = SecondarySaleInput(**{**valid_input, "tax_rate": 100.0})
         results = analyze_secondary_sale(inputs)
         assert results.tax_amount == pytest.approx(results.gross_profit)
-        assert results.net_profit == 0
+        # الضريبة واخدة الربح كله، والعمولتان لسه بتتخصم فالصافي سالب.
+        assert results.net_profit == pytest.approx(
+            -(results.sale_fee + results.custody_fee), abs=0.01
+        )
+
+
+class TestArabicPlurals:
+    """٣١: صيغ المعدود في العدّاد الحي وفي نصوص الاستحقاق."""
+
+    def test_days_in_the_live_countdown(self):
+        import ledger
+
+        day = 86_400_000
+        assert "يوم واحد" in ledger.countdown_text(day)
+        assert "يومان" in ledger.countdown_text(2 * day)
+        assert "٥ أيام" in ledger.countdown_text(5 * day).replace("5", "٥")
+        assert "11 يومًا" in ledger.countdown_text(11 * day)
+
+    def test_days_in_alert_text(self):
+        import ledger
+
+        assert ledger._counted_days(1) == "يوم واحد"
+        assert ledger._counted_days(2) == "يومان"
+        assert ledger._counted_days(3) == "3 أيام"
+        assert ledger._counted_days(10) == "10 أيام"
+        assert ledger._counted_days(11) == "11 يومًا"
+        # ١٠٣ كانت «١٠٣ أيام» قبل التصحيح.
+        assert ledger._counted_days(103) == "103 يومًا"
+
+    def test_the_shared_counter_agrees(self):
+        # utils imports streamlit, which this box does not have, so the shared
+        # counter is checked by reading its rule instead: the same 3-10 / 11+
+        # split the ledger now uses.
+        source = open("utils.py", encoding="utf-8").read()
+        assert "word = few if 3 <= n <= 10 else many" in source
+
+
+class TestFeeSettingsOneSource:
+    """٢٢: الموقع والتطبيق بيقروا نفس صف bill_fee_settings."""
+
+    def test_the_estimate_follows_the_settings_row(self):
+        import ledger
+
+        class Store:
+            def fee_settings_for(self, _on_date):
+                return {
+                    "purchase_rate": 0.00003,
+                    "redemption_rate": 0.002,
+                    "custody_annual_rate": 0.0004,
+                    "purchase_cap": 500,
+                    "redemption_cap": 500,
+                }
+
+        settings = ledger.read_fee_settings(date(2026, 12, 20), Store())
+        fees = ledger.fee_estimates(1_000_000, 91, settings)
+        # ١٬٠٠٠٬٠٠٠ × ٠٫٠٠٣٪ = ٣٠٠، والحد الأقصى في الإعدادات ٥٠٠ فمش بيقص.
+        assert fees["purchase"] == 30.0
+        # الاستحقاق ٢ في الألف = ٢٬٠٠٠، والحد الأقصى ٥٠٠ فبيقص.
+        assert fees["redemption"] == 500.0
+        # الحفظ ٠٫٠٤٪ سنويًا على ٩١ يومًا.
+        assert fees["custody"] == round(1_000_000 * 0.0004 * 91 / 365, 2)
+
+    def test_without_a_settings_row_the_constants_still_answer(self):
+        import ledger
+
+        class Empty:
+            def fee_settings_for(self, _on_date):
+                return dict(ledger.FEE_SETTINGS_FALLBACK)
+
+        settings = ledger.read_fee_settings(date(2026, 12, 20), Empty())
+        fees = ledger.fee_estimates(1_000_000, 91, settings)
+        # نفس الرقم اللي التطبيق بيطلعه من الثوابت: ٢٥٫٠٠ على مليون.
+        assert fees["purchase"] == 25.0

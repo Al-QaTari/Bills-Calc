@@ -56,9 +56,10 @@ async function seeded(): Promise<{ db: PGliteLike; ctx: RequestContext; token: s
 
 /** One `/start <code>` update from Telegram. */
 function update(code: string, headers: Record<string, string> = {}): Request {
-  return apiRequest('/v1/telegram/webhook/x', {
+  // Row 43: the secret rides in Telegram's own header, not in the path.
+  return apiRequest('/v1/telegram/webhook', {
     body: { update_id: 1, message: { text: `/start ${code}`, chat: { id: CHAT } } },
-    headers,
+    headers: { 'x-telegram-bot-api-secret-token': WEBHOOK_SECRET, ...headers },
   });
 }
 
