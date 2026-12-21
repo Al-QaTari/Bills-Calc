@@ -45,8 +45,6 @@ PRINCIPAL = "owner"
 
 SESSION_TABLE = "site_sessions"
 ATTEMPT_TABLE = "site_login_attempts"
-STATE_TABLE = "site_auth_state"
-_EPOCH_KEY = "session_epoch"
 
 
 @dataclass(frozen=True)
@@ -137,8 +135,6 @@ class AuthStore:
         # آخر مرة اتكتب فيها صف كل جلسة (البند 49).
         self._touched: Dict[str, float] = {}
         self._attempts: List[float] = []
-        self._epoch = 0
-        self._locked_until = 0.0
         self._warned = False
 
     # --- أدوات داخلية -----------------------------------------------------

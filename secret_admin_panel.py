@@ -449,10 +449,6 @@ class UIManager:
         cells = "".join(UIManager._metric_html(label, value) for label, value in items)
         st.markdown(f"<div class='admin-statbar'>{cells}</div>", unsafe_allow_html=True)
 
-    @staticmethod
-    def render_metric(label: str, value: str):
-        UIManager.render_stat_bar([(label, value)])
-
 
 @st.cache_resource(show_spinner=False)
 def _get_auth_system(password: str) -> AuthSystem:

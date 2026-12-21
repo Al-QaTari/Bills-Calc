@@ -42,7 +42,6 @@ RECIPIENT_STATES = ("active", "readOnly", "expired")
 
 # مفتاح نوع التنبيه في منع التكرار (نفس الأنواع اللي كانت في الملف القديم).
 MARKET = "market"
-MATURITY = "maturity"
 
 
 class Recipient(NamedTuple):
@@ -195,23 +194,6 @@ def dedupe_key(base_hash: str, recipient: Recipient) -> str:
         f"{base_hash}:{recipient.account_id}".encode("utf-8")
     ).hexdigest()
     return digest
-
-
-def chat_id_for(engine, account_id: Optional[str]) -> Optional[str]:
-    """محادثة حساب واحد، للاستخدام في مسار الإرسال اليدوي من لوحة الإدارة."""
-    if engine is None or account_id is None:
-        return None
-    try:
-        with engine.connect() as conn:
-            row = conn.execute(
-                text("select telegram_chat_id from accounts where id = :id"),
-                {"id": account_id},
-            ).fetchone()
-    except Exception as e:  # noqa: BLE001
-        logger.warning("تعذر قراءة محادثة الحساب (%s)", type(e).__name__)
-        return None
-    value = row[0] if row else None
-    return str(value) if value else None
 
 
 def summary(people: List[Recipient], kind: str) -> Dict[str, Any]:
