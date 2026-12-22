@@ -182,10 +182,12 @@ def _ensure_schema(uri):
     """
     applied = _ledger(uri)
     _run_sql_file(uri, PYTHON_SIDE_SCHEMA)
-    return applied
     # حساب أدمن حقيقي: الدفتر بيقرا حساب صاحبه من جدول accounts، والتركيب البارد
     # بيسيب الجدول فاضي. من غير الصف ده الدفتر بيقف برسالة RLS بدل ما يقرا صفر صف.
+    # (السطر ده كان بعد return فماكانش بيتنفّذ - والسبب ده هو اللي خلّى اختبار
+    # VACUUM على Postgres الحقيقي يفشل في CI.)
     _run_sql_file(uri, _ADMIN_ACCOUNT_SQL)
+    return applied
 
 
 @pytest.fixture(autouse=True)
