@@ -8,6 +8,7 @@ import { withAccount } from '../db';
 import { sendAccountAlert, sendTelegramMessage } from '../telegram';
 import { hashLinkCode, requireCodeSecret } from '../codes';
 import { requireAdmin, requireSession } from './auth';
+import { bumpSnapshots } from './snapshot';
 
 /**
  * POST /v1/admin/telegram/send
@@ -214,6 +215,7 @@ export async function postTelegramWebhook(
   if (accountId === null) return json({ ok: true });
 
   let outcome: 'linked' | 'taken' = 'linked';
+  let failure: unknown = null;
   try {
     await withAccount(ctx.db(), accountId, async (tx) => {
       // The claim is the first statement and it is a claim: `used_at is null` in
@@ -257,6 +259,9 @@ export async function postTelegramWebhook(
       }
       await tx`update accounts set telegram_chat_id = ${String(chatId)}
                 where id = ${accountId}::uuid`;
+      // The chat id is half of what the snapshot's notifications block says about
+      // this account, and this write never retired the cached copy.
+      bumpSnapshots(tx, env, accountId);
     });
   } catch (error) {
     // A race can still reach the unique index between the check and the update.
@@ -264,17 +269,64 @@ export async function postTelegramWebhook(
     // the chat is told.
     const code = (error as { code?: unknown } | null)?.code;
     if (code !== '23505') throw error;
+    failure = error;
     outcome = 'taken';
   }
 
   if (outcome === 'taken') {
-    // The code is spent here, outside the transaction that refused the link: a
-    // valid code that cannot link must not stay usable, and it must not leave
-    // Telegram retrying the same update (row 44).
-    await ctx.db().unsafe(
-      `update telegram_link_codes set used_at = now() where code_hash = $1 and used_at is null`,
-      [hash],
+    // The code is spent in a transaction of its own, because the one that refused
+    // the link is gone.
+    //
+    // It used to be spent on the bare connection, with no account set - and that
+    // is the defect: the policy on telegram_link_codes is owner-only, so an update
+    // with no `app.account_id` matches nothing, changes nothing and reports
+    // nothing. The code stayed valid for the whole fifteen minutes, and every
+    // retry from Telegram walked into the same refusal. Spending it inside
+    // `withAccount` is what makes the claim real.
+    //
+    // The ownership question is asked again here, through 048's SECURITY DEFINER
+    // function: a 23505 is the unique index on `accounts.telegram_chat_id`, and if
+    // the function says the chat is free (or already this account's) then the
+    // conflict came from somewhere else and must not be reported as "taken".
+    const settled = await withAccount(
+      ctx.db(),
+      accountId,
+      async (tx) => {
+        const held = await tx.unsafe<{ id: string | null }[]>(
+          `select app_telegram_chat_owner($1)::text as id`,
+          [String(chatId)],
+        );
+        const ownerId = held[0]?.id ?? null;
+        if (ownerId !== null && ownerId !== accountId) {
+          await tx.unsafe(
+            `update telegram_link_codes set used_at = now() where code_hash = $1 and used_at is null`,
+            [hash],
+          );
+          return { taken: true, ownerId };
+        }
+        if (ownerId === accountId) {
+          // The chat is this account's already, so the index refused a write that
+          // changed nothing. The code has served its purpose either way.
+          await tx.unsafe(
+            `update telegram_link_codes set used_at = now() where code_hash = $1 and used_at is null`,
+            [hash],
+          );
+          return { taken: false, ownerId };
+        }
+        return { taken: false, ownerId };
+      },
+      // Setting `used_at` twice is the same as once, so a connection that dropped
+      // before the commit can be replayed.
+      { retry: true },
     );
+
+    if (!settled.taken) {
+      if (settled.ownerId === accountId) return json({ ok: true });
+      // Not a taken chat: this was a real failure and the code stays usable for
+      // the next delivery.
+      throw failure;
+    }
+
     try {
       await sendTelegramMessage(
         env,

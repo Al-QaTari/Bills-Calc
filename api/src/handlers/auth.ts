@@ -3,6 +3,7 @@ import { ApiError } from '../errors';
 import { json, readJson, readJsonOptional } from '../http';
 import { withAccount } from '../db';
 import { snapshotAfter } from './snapshot';
+import { cacheBumpGeneration } from '../redis';
 import { accountSummary, isReadOnly, mayCreateAccount, postgresAccounts } from '../accounts';
 import { readOnlyModeOn } from '../read-only';
 import type { Account, AccountStore } from '../accounts';
@@ -291,6 +292,9 @@ export async function postLogout(request: Request, env: Env, ctx: RequestContext
     // sign-out screen then threw away, which left a live session nobody held - the
     // second row that showed up on one phone. `keepCurrent` defaults to true so the
     // older callers keep the behaviour they were written against.
+    // Ending sessions changes the device list and the sign-in count the snapshot
+    // carries, so the copy built before this call is retired here.
+    await cacheBumpGeneration(env, session.account.id);
     if (body.keepCurrent === false) {
       return withClearedSessionCookie(
         json({ ok: true, sessionVersion }),
@@ -328,6 +332,7 @@ export async function postLogout(request: Request, env: Env, ctx: RequestContext
   // and touch nothing, so a copied token kept working for its full seven days.
   if (session.claims.sid) {
     await session.store.revokeSession(session.account.id, session.claims.sid);
+    await cacheBumpGeneration(env, session.account.id);
   }
   // Clearing is harmless for a header client - it ignores Set-Cookie - and required
   // for a browser, or the cookie outlives the session it names.

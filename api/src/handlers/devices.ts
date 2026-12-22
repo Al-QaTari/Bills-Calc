@@ -5,6 +5,7 @@ import { ISO_TIMESTAMP_SQL } from '../format';
 import { json } from '../http';
 import type { RequestContext } from '../request-context';
 import { requireSession } from './auth';
+import { bumpSnapshots } from './snapshot';
 
 /**
  * The device list, one row per device.
@@ -64,13 +65,18 @@ export async function deleteDevice(
   const wanted = deviceId.trim();
   if (wanted === '') throw new ApiError(400, 'device_required', 'معرّف الجهاز مطلوب.');
 
-  const revoked = await withAccount(ctx.db(), account.id, tx => tx.unsafe<{ id: string }[]>(
-    `update sessions set revoked_at = now()
-      where account_id = $1::uuid and revoked_at is null
-        and coalesce(device_id, nullif(btrim(user_agent), ''), 'unknown') = $2
-      returning id::text as id`,
-    [account.id, wanted],
-  ));
+  const revoked = await withAccount(ctx.db(), account.id, (tx) => {
+    // The device count and the sign-in list live in the snapshot's notifications
+    // block, so ending a device has to retire the copy that still counts it.
+    bumpSnapshots(tx, env, account.id);
+    return tx.unsafe<{ id: string }[]>(
+      `update sessions set revoked_at = now()
+        where account_id = $1::uuid and revoked_at is null
+          and coalesce(device_id, nullif(btrim(user_agent), ''), 'unknown') = $2
+        returning id::text as id`,
+      [account.id, wanted],
+    );
+  });
   if (revoked.length === 0) throw new ApiError(404, 'device_not_found', 'الجهاز غير موجود.');
   return json({ ok: true, ended: revoked.length });
 }

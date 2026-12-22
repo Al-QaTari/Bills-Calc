@@ -5,7 +5,6 @@ import type { Env } from '../env';
 import type { RequestContext } from '../request-context';
 import { postgresAccounts } from '../accounts';
 import { assertGateOpen, brakeClosed, readGate, readGateInTransaction, writeGate } from '../gate';
-import { cacheBumpGeneration } from '../redis';
 import { sendAccountAlert } from '../telegram';
 import {
   CODE_TTL_HOURS,
@@ -17,6 +16,7 @@ import {
 } from '../codes';
 import { cairoStamp, daysLeft, dmy, hoursLeft, ISO_TIMESTAMP_SQL } from '../format';
 import { requireAdmin, requireSession } from './auth';
+import { bumpSnapshots } from './snapshot';
 
 /**
  * Admin actions. He is the only admin, and every action that could create or
@@ -75,6 +75,10 @@ async function issueCode(
   const code = generateCode();
   const hash = await hashCode(code, accountId, requireCodeSecret(env));
   const row = await withAccount(ctx.db(), actorId, async (tx) => {
+    // The code, its expiry and the client's state are all in the admin's snapshot,
+    // and the customer's own snapshot carries the state the grant produces. Both
+    // copies are retired here, in the transaction that made the change.
+    bumpSnapshots(tx, env, accountId, actorId);
     // Serialize reissue per target. The account lock survives until commit,
     // so a second click cannot leave two valid codes.
     const target = await tx`select id from accounts where id = ${accountId}::uuid for update`;
@@ -154,7 +158,10 @@ export async function postReject(request: Request, env: Env, id: string, ctx: Re
         returning id::text as id`,
       [accountId],
     );
-    if (rows.length > 0) await audit(tx, session.account.id, 'request_rejected', accountId);
+    if (rows.length > 0) {
+      await audit(tx, session.account.id, 'request_rejected', accountId);
+      bumpSnapshots(tx, env, accountId, session.account.id);
+    }
     return rows.length > 0;
   });
   if (!changed) throw new ApiError(404, 'request_not_found', 'لا يوجد طلب بهذا الرقم.');
@@ -214,7 +221,11 @@ export async function postSuspend(request: Request, env: Env, id: string, ctx: R
         // the Worker needs to see them (sql/027).
         await tx.unsafe(`select revoke_account_sessions($1::uuid)`, [accountId]);
     }
-    if (updated.length > 0) await audit(tx, session.account.id, 'account_suspended', accountId);
+    if (updated.length > 0) {
+      await audit(tx, session.account.id, 'account_suspended', accountId);
+      // The customer's state and the admin's client list both changed.
+      bumpSnapshots(tx, env, accountId, session.account.id);
+    }
     return updated;
   });
   if (rows.length === 0) throw new ApiError(404, 'account_not_found', 'الحساب غير موجود.');
@@ -238,7 +249,10 @@ export async function postResume(request: Request, env: Env, id: string, ctx: Re
         returning id::text as id`,
       [accountId],
     );
-    if (updated.length > 0) await audit(tx, session.account.id, 'account_resumed', accountId);
+    if (updated.length > 0) {
+      await audit(tx, session.account.id, 'account_resumed', accountId);
+      bumpSnapshots(tx, env, accountId, session.account.id);
+    }
     return updated;
   });
   if (rows.length === 0) throw new ApiError(404, 'account_not_found', 'الحساب غير موجود أو ليس موقوفًا.');
@@ -296,6 +310,7 @@ export async function patchSubscription(request: Request, env: Env, id: string, 
     );
     if (updated.length > 0) {
       await audit(tx, session.account.id, 'subscription_updated', accountId);
+      bumpSnapshots(tx, env, accountId, session.account.id);
       // 037: the customer is told, in the app, that his subscription was extended.
       // Security definer, because this transaction belongs to the admin and the
       // notifications policy is owner-only.
@@ -528,14 +543,13 @@ export async function postGate(request: Request, env: Env, ctx: RequestContext):
   const next = await withAccount(ctx.db(), session.account.id, async (tx) => {
     await writeGate(tx, env, open, session.account.id);
     await auditGlobal(tx, session.account.id, open ? 'gate_opened' : 'gate_closed');
+    // The admin's snapshot carries the flag the panel draws from, so a copy cached
+    // before the flip would keep showing the old state for its twenty seconds. The
+    // bump retires every copy built before this point, including one a concurrent
+    // read is about to store - and it runs after the commit, never before it.
+    bumpSnapshots(tx, env, session.account.id);
     return readGateInTransaction(tx, env);
   });
-
-  // The admin's snapshot carries the flag the panel draws from, so a copy cached
-  // before the flip would keep showing the old state for its twenty seconds. The
-  // bump retires every copy built before this point, including one a concurrent
-  // read is about to store.
-  await cacheBumpGeneration(env, session.account.id);
 
   return json({
     open: next.open,

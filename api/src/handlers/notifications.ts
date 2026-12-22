@@ -4,6 +4,7 @@ import { json, readJsonOptional } from '../http';
 import type { Env } from '../env';
 import type { RequestContext } from '../request-context';
 import { requireReadable, requireWritable, requireSession } from './auth';
+import { bumpSnapshots } from './snapshot';
 
 /** POST /v1/notifications/read: mark one, several, or all of them as read. */
 export async function postMarkRead(request: Request, env: Env, ctx: RequestContext): Promise<Response> {
@@ -33,6 +34,9 @@ export async function postMarkRead(request: Request, env: Env, ctx: RequestConte
   }
 
   const updated = await withAccount(ctx.db(), account.id, async (tx) => {
+    // The unread count and the tone of every item are part of the snapshot, so a
+    // read that lands here has to retire the copies that still say unread.
+    bumpSnapshots(tx, env, account.id);
     if (ids !== null && ids.length > 0) {
       return tx.unsafe<{ id: string }[]>(
         `update notifications set read_at = now()
@@ -95,16 +99,20 @@ export async function patchNotificationPrefs(request: Request, env: Env, ctx: Re
     throw new ApiError(400, 'invalid_input', 'أرسل market أو maturity.');
   }
 
-  const rows = await withAccount(ctx.db(), account.id, (tx) =>
-    tx.unsafe<{ notify_market: boolean; notify_maturity: boolean }[]>(
+  const rows = await withAccount(ctx.db(), account.id, (tx) => {
+    // The two switches are served inside the snapshot's notifications block, and
+    // this route is one of the writes that never bumped the generation: the screen
+    // kept drawing the old switch for twenty seconds after it was flipped.
+    bumpSnapshots(tx, env, account.id);
+    return tx.unsafe<{ notify_market: boolean; notify_maturity: boolean }[]>(
       `update accounts
           set notify_market = coalesce($2::boolean, notify_market),
               notify_maturity = coalesce($3::boolean, notify_maturity)
         where id = $1::uuid
         returning notify_market, notify_maturity`,
       [account.id, market, maturity],
-    ),
-  );
+    );
+  });
   const row = rows[0];
   if (!row) throw new ApiError(404, 'account_not_found', 'الحساب غير موجود.');
   return json(prefsBody({ notifyMarket: row.notify_market, notifyMaturity: row.notify_maturity }));

@@ -9,7 +9,7 @@ import { accountSummary } from '../accounts';
 import type { Account } from '../accounts';
 import { requireReadable, requireWritable, requireAdmin, requireSession } from './auth';
 import { rightsFingerprint } from '../accounts';
-import { cacheBumpGeneration, cacheEnabled, cacheGeneration, cacheDelete, cacheGet, cacheSet, snapshotKey } from '../redis';
+import { cacheBumpGeneration, cacheEnabled, cacheGeneration, cacheDelete, cacheGet, cacheSuspended, cacheSet, snapshotKey } from '../redis';
 import { readGate, readGateInTransaction } from '../gate';
 
 /**
@@ -440,13 +440,22 @@ export async function getSnapshot(request: Request, env: Env, ctx: RequestContex
   // request is in flight bumps it, and the copy assembled below is then published
   // under the old generation, where nobody looks any more (row 10).
   const generation = await cacheGeneration(env, account.id);
-  const cacheKey = snapshotKey(account.id, rightsFingerprint(account), generation);
+  // `null` is the cache saying it cannot answer, not saying "nothing changed".
+  // A copy is only looked up when the generation is a fact: with Redis unreachable
+  // the answer is built from the database and nothing is published, which is
+  // slower and never wrong. The isolate that failed a bump stops reading the cache
+  // for a minute for the same reason - it knows it could not retire the copies it
+  // was serving.
+  const cacheUsable = generation !== null && !cacheSuspended();
+  const cacheKey = cacheUsable
+    ? snapshotKey(account.id, rightsFingerprint(account), generation)
+    : null;
   // The customer surface switch, which only the admin block reports. Read here
   // rather than inside the transaction below: a failed statement would abort the
   // whole snapshot, and a switch that cannot be read must never cost a screen.
   const gateOpen = account.isAdmin ? (await readGate(ctx.db(), env)).open : false;
-  const cached = await cacheGet(env, cacheKey);
-  if (cached !== null) {
+  const cached = cacheKey === null ? null : await cacheGet(env, cacheKey);
+  if (cacheKey !== null && cached !== null) {
     try {
       const parsed = JSON.parse(cached) as SnapshotBody;
       const cachedEtag = await etagFor(account.id, parsed);
@@ -484,8 +493,11 @@ export async function getSnapshot(request: Request, env: Env, ctx: RequestContex
   // now bumped the counter, so this body may predate it and must not be stored -
   // it is still the right answer for this caller, because it was read from the
   // database after the request arrived, and the next request builds its own.
-  if (cacheEnabled(env) && (await cacheGeneration(env, account.id)) === generation) {
-    await cacheSet(env, cacheKey, JSON.stringify(body), SNAPSHOT_CACHE_SECONDS);
+  if (cacheUsable && cacheKey !== null && cacheEnabled(env)) {
+    const after = await cacheGeneration(env, account.id);
+    if (after !== null && after === generation) {
+      await cacheSet(env, cacheKey, JSON.stringify(body), SNAPSHOT_CACHE_SECONDS);
+    }
   }
   return Response.json(body, { headers: { ETag: etag, 'x-cache': 'MISS' } });
 }
@@ -523,6 +535,33 @@ export async function postRefresh(request: Request, env: Env, ctx: RequestContex
   return Response.json(body, { headers: { 'Cache-Control': 'private, no-store, max-age=0' } });
 }
 
+/**
+ * Retire the cached snapshots of every account a write changed.
+ *
+ * Every write path calls this, not only the ones that answer with a snapshot:
+ * marking a notification read, switching an alert off, ending a device, linking a
+ * chat, and the admin's edits to somebody else's account all change what a
+ * snapshot would say, and none of them went through `snapshotAfter`. Those screens
+ * then showed the state from before the write until the twenty-second TTL ran out.
+ *
+ * Queued with `afterCommit`, so a rolled-back transaction retires nothing, and the
+ * bump lands after the commit - which is the order the generation depends on. An
+ * admin editing a customer passes both ids: the customer's body changed, and the
+ * admin's own snapshot carries the client list, the states and the live codes.
+ */
+export function bumpSnapshots(
+  tx: Sql,
+  env: Env | undefined,
+  ...accountIds: Array<string | null | undefined>
+): void {
+  if (!env) return;
+  const ids = [...new Set(accountIds.filter((id): id is string => typeof id === 'string' && id !== ''))];
+  if (ids.length === 0) return;
+  afterCommit(tx, async () => {
+    for (const id of ids) await cacheBumpGeneration(env, id);
+  });
+}
+
 /** Used after a mutation, inside the same transaction that made the change. */
 export async function snapshotAfter(
   tx: Sql,
@@ -536,7 +575,7 @@ export async function snapshotAfter(
   // a delete can be undone by a reader that started before the commit and stores
   // its pre-commit copy afterwards, while a bump makes every copy written under
   // the old generation unreachable at once (row 10).
-  if (env) afterCommit(tx, () => cacheBumpGeneration(env, account.id));
+  bumpSnapshots(tx, env, account.id);
   // Only the admin block carries this flag, so a customer's mutation pays nothing
   // for it. In-transaction on purpose: the caller already holds the connection.
   const multiAccountEnabled =
