@@ -143,25 +143,35 @@ def main() -> int:
                 )
             )
 
-        # No DDL, no DELETE.
-        def denied(sql: str) -> bool:
-            try:
-                with engine.connect() as conn:
-                    conn.execute(text(sql))
-                    conn.commit()
-                return False
-            except Exception:  # noqa: BLE001 - any refusal is the point
-                return True
-
+        # No DDL, no DELETE - asked of the catalogue, never by attempting the write.
+        #
+        # These two checks used to run the statement and call any error a pass.
+        # Run as the owner, `create table py_should_not (id int)` SUCCEEDED and the
+        # connection committed it: the script left a table behind on the database
+        # it was auditing, and every later run failed with "already exists" - a
+        # refusal that had nothing to do with privileges, reported as PASS. A
+        # privilege question has a read-only answer, so it is asked as one: these
+        # two queries cannot create, delete or change anything.
+        with engine.connect() as conn:
+            can_create = conn.execute(
+                text("select has_schema_privilege(current_user, 'public', 'CREATE')")
+            ).scalar()
+            can_delete = conn.execute(
+                text(
+                    "select has_table_privilege(current_user, 'tbill_purchases', 'DELETE')"
+                )
+            ).scalar()
         check(
             results,
             "cannot create a table",
-            denied("create table py_should_not (id int)"),
+            not bool(can_create),
+            f"create on schema public={bool(can_create)}",
         )
         check(
             results,
             "cannot delete a bill",
-            denied("delete from tbill_purchases where false"),
+            not bool(can_delete),
+            f"delete on tbill_purchases={bool(can_delete)}",
         )
     finally:
         engine.dispose()

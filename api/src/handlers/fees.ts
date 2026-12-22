@@ -6,6 +6,7 @@ import { cairoToday } from '../market';
 import { calculateFeeSettings, readFeeSettings, type FeeSettings } from '../fee-settings';
 import type { RequestContext } from '../request-context';
 import { requireAdmin, requireSession } from './auth';
+import { bumpSnapshots } from './snapshot';
 import { verifyGoogleIdToken } from '../google';
 
 export async function getFees(request: Request, env: Env, ctx: RequestContext): Promise<Response> {
@@ -74,6 +75,9 @@ export async function postFees(request: Request, env: Env, ctx: RequestContext):
   const identity = await verifyGoogleIdToken(body.idToken, { clientId: env.GOOGLE_CLIENT_ID });
   if (identity.sub !== session.account.googleSub) throw new ApiError(403, 'wrong_account', 'التأكيد لا يخص الحساب الحالي.');
   await withAccount(ctx.db(), session.account.id, async (tx) => {
+    // A new fee row changes what every sale preview computes, and the admin's own
+    // snapshot is the one that shows the settings it was written from.
+    bumpSnapshots(tx, env, session.account.id);
     // Correcting today's or a future row replaces it, so a mistyped rate can be
     // fixed; a row whose date has passed is history and is left alone. The
     // audit row says which of the two happened.

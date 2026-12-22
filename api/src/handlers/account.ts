@@ -20,6 +20,11 @@ export async function postConsent(request: Request, env: Env, ctx: RequestContex
     throw new ApiError(400, 'consent_required', 'لا يمكن تسجيل موافقة بدون قبول صريح.');
   }
   const consentAt = await session.store.recordConsent(session.account.id);
+  // The acceptance is in the snapshot (and it is what moves a pending account's
+  // screen on), so the copy built before it has to go. The store commits inside
+  // its own transaction and takes no env, so the bump is made here - after that
+  // commit, which is the order that matters.
+  await cacheBumpGeneration(env, session.account.id);
   return json({ ok: true, consentAt });
 }
 
