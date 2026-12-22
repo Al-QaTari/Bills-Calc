@@ -147,7 +147,19 @@ def test_vacuum_ledger_on_real_postgres_keeps_every_row():
     import ledger
 
     e = dm.make_engine()
-    store = ledger.LedgerStore()
+    # صاحب الدفتر: الدور على Postgres الحقيقي محجوب بـ RLS، ومن غير حساب في
+    # جدول accounts الدفتر بيرفض يقرا (وده السلوك الصح). الاختبار بيزرع الحساب
+    # اللي محتاجه بنفسه بدل ما يعتمد على حالة من بره.
+    with e.begin() as k:
+        k.execute(
+            text(
+                "insert into accounts (id, google_sub, email, name, state, is_admin)"
+                " values (:i, 'test-admin', 'admin@test.invalid', 'Test Admin', 'active', true)"
+                " on conflict (id) do nothing"
+            ),
+            {"i": support.ADMIN_ACCOUNT},
+        )
+    store = ledger.LedgerStore(account_id=support.ADMIN_ACCOUNT)
     ids = []
     from datetime import date
 
