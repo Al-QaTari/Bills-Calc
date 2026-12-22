@@ -9,7 +9,7 @@ import { accountSummary } from '../accounts';
 import type { Account } from '../accounts';
 import { requireReadable, requireWritable, requireAdmin, requireSession } from './auth';
 import { rightsFingerprint } from '../accounts';
-import { cacheDelete, cacheGet, cacheSet, snapshotKey } from '../redis';
+import { cacheBumpGeneration, cacheEnabled, cacheGeneration, cacheDelete, cacheGet, cacheSet, snapshotKey } from '../redis';
 import { readGate, readGateInTransaction } from '../gate';
 
 /**
@@ -436,7 +436,11 @@ export async function getSnapshot(request: Request, env: Env, ctx: RequestContex
   // screen cannot outlive the write that changed it.
   // The key carries the rights the body was built under, so a copy from before a
   // grace month ended (or before a renewal) can never answer after it.
-  const cacheKey = snapshotKey(account.id, rightsFingerprint(account));
+  // The generation this read builds its key under. A write that commits while this
+  // request is in flight bumps it, and the copy assembled below is then published
+  // under the old generation, where nobody looks any more (row 10).
+  const generation = await cacheGeneration(env, account.id);
+  const cacheKey = snapshotKey(account.id, rightsFingerprint(account), generation);
   // The customer surface switch, which only the admin block reports. Read here
   // rather than inside the transaction below: a failed statement would abort the
   // whole snapshot, and a switch that cannot be read must never cost a screen.
@@ -475,7 +479,14 @@ export async function getSnapshot(request: Request, env: Env, ctx: RequestContex
   if (request.headers.get('if-none-match') === etag) {
     return new Response(null, { status: 304, headers: { ETag: etag } });
   }
-  await cacheSet(env, cacheKey, JSON.stringify(body), SNAPSHOT_CACHE_SECONDS);
+  // Publish only if nothing committed while this read was running. The second read
+  // of the generation is the check: a write that landed between the first read and
+  // now bumped the counter, so this body may predate it and must not be stored -
+  // it is still the right answer for this caller, because it was read from the
+  // database after the request arrived, and the next request builds its own.
+  if (cacheEnabled(env) && (await cacheGeneration(env, account.id)) === generation) {
+    await cacheSet(env, cacheKey, JSON.stringify(body), SNAPSHOT_CACHE_SECONDS);
+  }
   return Response.json(body, { headers: { ETag: etag, 'x-cache': 'MISS' } });
 }
 
@@ -521,10 +532,11 @@ export async function snapshotAfter(
 ): Promise<SnapshotBody> {
   // Every mutation comes through here, so this is the one place the cache has to
   // be told that this account's snapshot is no longer what the server would say.
-  // AFTER the commit, not before: cleared inside the transaction, a concurrent
-  // read can refill it with the pre-commit rows and the commit then leaves that
-  // entry stale for its whole lifetime (row 10).
-  if (env) afterCommit(tx, () => cacheDelete(env, snapshotKey(account.id, rightsFingerprint(account))));
+  // AFTER the commit, not before, and as a generation bump rather than a delete:
+  // a delete can be undone by a reader that started before the commit and stores
+  // its pre-commit copy afterwards, while a bump makes every copy written under
+  // the old generation unreachable at once (row 10).
+  if (env) afterCommit(tx, () => cacheBumpGeneration(env, account.id));
   // Only the admin block carries this flag, so a customer's mutation pays nothing
   // for it. In-transaction on purpose: the caller already holds the connection.
   const multiAccountEnabled =

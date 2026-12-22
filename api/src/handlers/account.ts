@@ -5,8 +5,7 @@ import type { Env } from '../env';
 import type { RequestContext } from '../request-context';
 import { requireReadable, requireSession } from './auth';
 import { verifyGoogleIdToken } from '../google';
-import { cacheDelete, snapshotKey } from '../redis';
-import { rightsFingerprint } from '../accounts';
+import { cacheBumpGeneration } from '../redis';
 
 /**
  * POST /v1/account/consent: خ٠١ — the owner accepted the privacy notice.
@@ -60,7 +59,7 @@ export async function postDeleteAccount(request: Request, env: Env, ctx: Request
     await tx.unsafe(`delete from accounts where id = $1::uuid`, [session.account.id]);
   });
 
-  await cacheDelete(env, snapshotKey(session.account.id, rightsFingerprint(session.account)));
+  await cacheBumpGeneration(env, session.account.id);
   return json({ ok: true });
 }
 

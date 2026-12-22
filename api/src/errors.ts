@@ -1,3 +1,5 @@
+import { logWorkerError } from './logging';
+
 /** An error that carries an HTTP status and a stable machine code. */
 export class ApiError extends Error {
   constructor(
@@ -34,38 +36,31 @@ export function mapDatabaseError(error: unknown): ApiError | null {
   if (code === '23502') {
     const fromMessage = /column "([^"]+)"/.exec(message)?.[1];
     const column = typeof candidate?.column === 'string' ? candidate.column : fromMessage;
-    return new ApiError(
-      500,
-      'db_not_null',
-      `خطأ في القاعدة: العمود ${column ?? 'غير معروف'} مطلوب ولم يُرسل. أبلغني بهذه الرسالة.`,
-      { column: column ?? null },
-    );
+    // ن١٦ (row 56): the column name is the schema's, not the caller's. It goes to
+    // the Worker log with the error code, and the client gets a stable code and a
+    // sentence it can show. The name used to travel in the response body.
+    logWorkerError('database_rejected', { code, column });
+    return new ApiError(500, 'db_not_null', 'خطأ في القاعدة: حقل مطلوب لم يُرسل. أبلغني بهذه الرسالة.');
   }
 
   if (code === '23505') {
     const fromMessage = /constraint "([^"]+)"/.exec(message)?.[1];
     const constraint = typeof candidate?.constraint === 'string' ? candidate.constraint : fromMessage;
-    return new ApiError(
-      409,
-      'db_conflict',
-      `تعارض في القاعدة (${constraint ?? 'قيد فريد'}). أعد المحاولة، وإن تكرر أبلغني بهذه الرسالة.`,
-      { constraint: constraint ?? null },
-    );
+    logWorkerError('database_rejected', { code, constraint });
+    return new ApiError(409, 'db_conflict', 'تعارض في القاعدة. أعد المحاولة، وإن تكرر أبلغني بهذه الرسالة.');
   }
 
   return null;
 }
 
-/** Keys that belong to the envelope itself and can never be replaced by extra. */
-const RESERVED_EXTRA_KEYS = new Set(['error', 'code', 'message']);
-
 /**
  * The extra fields an error carries, as they go on the wire.
  *
- * ن١٦: `...err.extra` كان بيتفرش جانب الـenvelope، فحقل اسمه `error` كان بيمسح
- * الـenvelope كله (الكلاينت يبقى مش شايف لا `code` ولا `message`)، وأي حقل تاني
- * كان بيوصل في مكان مش معروف للكلاينت. الحقول بقت جوه `error.details` كمان،
- * والنسخة القديمة على المستوى الأعلى فاضلة لحد ما كل الكلاينتات تقرا الجديدة.
+ * ن١٦ (row 56): `...err.extra` was spread beside the envelope. A field called
+ * `error` wiped the whole envelope, and every other field arrived at the top level
+ * of the body, where nothing defined it - a client could not tell an error field
+ * from part of the answer, and the top level became a place where any value at all
+ * could appear. The details now live inside `error.details` and nowhere else.
  */
 export function errorDetails(err: ApiError): Record<string, unknown> {
   const details: Record<string, unknown> = {};
@@ -84,14 +79,9 @@ export function jsonError(err: ApiError): Response {
   if (err.status === 429 && typeof retryAfter === 'number' && Number.isFinite(retryAfter)) {
     headers['Retry-After'] = String(Math.max(1, Math.ceil(retryAfter)));
   }
-  const details = errorDetails(err);
   const body: Record<string, unknown> = {
     // الحقول الزيادة جوه الـenvelope، والـcode والـmessage بيفضلوا لصاحبهم.
-    error: { details, code: err.code, message: err.message },
+    error: { details: errorDetails(err), code: err.code, message: err.message },
   };
-  for (const [key, value] of Object.entries(details)) {
-    if (RESERVED_EXTRA_KEYS.has(key)) continue;
-    body[key] = value;
-  }
   return Response.json(body, { status: err.status, headers });
 }

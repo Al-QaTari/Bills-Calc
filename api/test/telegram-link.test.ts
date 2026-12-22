@@ -5,6 +5,7 @@ import consentSql from '../sql/008_consent.sql?raw';
 import devicesSql from '../sql/003_sessions_devices.sql?raw';
 import linkSql from '../sql/017_telegram_link.sql?raw';
 import linkHashSql from '../sql/025_telegram_code_hash.sql?raw';
+import chatOwnerSql from '../sql/048_telegram_chat_owner.sql?raw';
 import apiThrottleSql from '../sql/019_api_throttle.sql?raw';
 import prefsSql from '../sql/022_notification_prefs.sql?raw';
 import { postTelegramLink, postTelegramWebhook } from '../src/handlers/telegram';
@@ -76,6 +77,7 @@ async function seeded(): Promise<PGliteLike> {
   await db.exec(linkSql);
   // 025 turns the stored code into a hash; the route writes that column now.
   await db.exec(linkHashSql);
+    await db.exec(chatOwnerSql);
   await db.exec(`insert into accounts (id, google_sub, email, name, state, is_admin)
                  values ('${ACCOUNT}', 'sub-1', 'a@example.test', 'A', 'active', true);
                  insert into sessions (id, account_id)

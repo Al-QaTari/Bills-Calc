@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -9,9 +10,12 @@ import { describe, expect, it, vi } from 'vitest';
  * 20: a proxy failure answered with the plain text "Bad gateway", which the app
  * parses as an error envelope and cannot read - and an upstream fetch that threw
  * escaped as a Pages 500 page. Both are JSON now, in the Worker's own shape.
- * 21: the app ships a byte-for-byte copy of this file and nothing compared them;
- * PROXY_VERSION is the marker each repository asserts, so a change that lands on
- * one side and not the other fails the side that did not change.
+ * 21: the app ships a byte-for-byte copy of this file and nothing compared them.
+ * The marker used to be a hand-bumped number, so a change to the file that forgot
+ * to bump it passed on both sides and the two copies could drift silently. What is
+ * compared now is a SHA-256 of the bytes: any change at all fails until the
+ * recorded digest is updated on purpose, and the app's copy can compare itself to
+ * the same digest.
  */
 const FILE = join(process.cwd(), '..', 'web-proxy', 'functions', 'v1', '[[path]].js');
 const source = readFileSync(FILE, 'utf8');
@@ -64,9 +68,19 @@ describe('row 20: the proxy answers in the envelope the app parses', () => {
 });
 
 describe('row 21: the two copies are the same file', () => {
-  it('carries the version marker the app copy asserts too', async () => {
+  it('matches the digest recorded beside it, so any change is a deliberate one', () => {
+    const recorded = readFileSync(join(process.cwd(), '..', 'web-proxy', 'functions', 'v1', 'PROXY.sha256'), 'utf8').trim();
+    // Line endings are normalised: the file is checked out with CRLF on Windows,
+    // and that is not a change to the proxy.
+    const normalised = source.replace(/\r\n/g, '\n');
+    const digest = createHash('sha256').update(normalised, 'utf8').digest('hex');
+    expect(digest).toBe(recorded);
+    expect(recorded).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it('still carries the human marker, which nothing gates on any more', async () => {
     const { PROXY_VERSION } = await load();
-    expect(PROXY_VERSION).toBe('2');
+    expect(typeof PROXY_VERSION).toBe('string');
   });
 
   it('still forwards the visitor address the Worker keys its limits on', () => {

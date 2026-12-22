@@ -115,6 +115,17 @@ class PostgresDBManager(HistoricalDataStore):
         except db_access.SchemaMissing as e:
             logger.error(f"❌ {e}")
             raise
+        # row 41: هل الاتصال ده خاضع للسياسات فعلًا؟ المالك وsuperuser مستثنيين من
+        # RLS، وساعتها السياسات بتحمي الـAPI ومش بتحمي الموقع. الفحص بيسجّل الحقيقة،
+        # وبيمنع الإقلاع بس لما BILLS_REQUIRE_RLS=1 (بعد التحويل لدور bills_py).
+        db_access.require_rls(
+            self.engine,
+            (
+                C.LEDGER_TABLE_NAME
+                if hasattr(C, "LEDGER_TABLE_NAME")
+                else "tbill_purchases"
+            ),
+        )
 
     def save_data(self, df: pd.DataFrame) -> None:
         if df.empty:

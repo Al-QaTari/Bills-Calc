@@ -36,8 +36,19 @@ interface RunRow {
 }
 
 function headers(token: string): Record<string, string> {
+  // Row 12: an empty token must never become `Authorization: Bearer ` - a header
+  // that claims a credential and carries none. Every caller is supposed to check
+  // first; this is the check that cannot be forgotten, at the one place the header
+  // is built.
+  if (token.trim() === '') {
+    throw new ApiError(
+      503,
+      'scrape_not_configured',
+      'مفتاح GitHub غير مضبوط على الخادم بعد (GITHUB_DISPATCH_TOKEN).',
+    );
+  }
   return {
-    authorization: `Bearer ${token}`,
+    authorization: `Bearer ${token.trim()}`,
     accept: 'application/vnd.github+json',
     'x-github-api-version': '2022-11-28',
     'user-agent': 'bills-calc-api',

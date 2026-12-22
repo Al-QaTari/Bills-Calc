@@ -30,7 +30,10 @@ describe('row 13: CORS allows the idempotency header the web build sends', () =>
 describe('row 22: the preview cap is the cap the money functions accept', () => {
   it('is FACE_VALUE_MAX, not a larger number of its own', () => {
     expect(AMOUNT_MAX).toBe(FACE_VALUE_MAX);
-    expect(AMOUNT_MAX).toBe(10_000_000);
+    // His decision, 22 December: the 10,000,000 ceiling is gone and a billion is a
+    // sanity bound, not a product limit. The preview and the money functions must
+    // still agree on whichever number it is - that is the defect this row was about.
+    expect(AMOUNT_MAX).toBe(1_000_000_000);
   });
 });
 

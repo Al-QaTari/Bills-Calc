@@ -6,7 +6,8 @@ export type WorkerEvent = 'database_rejected' | 'database_disconnected' | 'uncau
   | 'subscriptions_expired' | 'subscriptions_expiring_warned' | 'subscription_sweep_failed'
   | 'api_throttle_pruned' | 'api_throttle_prune_failed'
   | 'throttle_pruned' | 'throttle_prune_failed'
-  | 'bill_exports_purged' | 'bill_exports_purge_failed';
+  | 'bill_exports_purged' | 'bill_exports_purge_failed'
+  | 'telegram_path_secret_used';
 
 export function databaseErrorLog(error: unknown): Record<string, string> {
   const source = (error ?? {}) as { code?: unknown; constraint?: unknown; column?: unknown };

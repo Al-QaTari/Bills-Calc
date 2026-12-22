@@ -600,10 +600,10 @@ live('the snapshot, against a real Postgres', () => {
 
     const mapped = mapDatabaseError(caught);
     expect(mapped).not.toBeNull();
-    // Not the old generic internal error: the column is named.
+    // A stable code, and the column kept out of the answer (row 56).
     expect(mapped!.status).toBe(500);
     expect(mapped!.code).toBe('db_not_null');
-    expect(mapped!.message).toContain('fees_confirmed');
+    expect(mapped!.message).not.toContain('fees_confirmed');
     await db.close();
   });
 

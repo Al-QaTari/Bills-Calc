@@ -45,18 +45,22 @@ export async function readJsonOptional<T extends object>(request: Request): Prom
   if (!type.includes('application/json')) {
     throw new ApiError(400, 'bad_content_type', 'يجب أن يكون الطلب بصيغة JSON.');
   }
+  let parsed: unknown;
   try {
-    const parsed: unknown = JSON.parse(raw);
-    // An array is an object to typeof, but not an options object: reading
-    // `body.allDevices` off it silently answered undefined and the caller's
-    // fields were ignored (row 34). Arrays are refused like any other shape.
-    if (Array.isArray(parsed)) {
-      throw new ApiError(400, 'bad_json', 'تعذّر قراءة الطلب: المتوقع كائن JSON.');
-    }
-    return typeof parsed === 'object' && parsed !== null ? (parsed as Partial<T>) : {};
+    parsed = JSON.parse(raw);
   } catch {
     throw new ApiError(400, 'bad_json', 'تعذّر قراءة الطلب.');
   }
+  // Row 34: a body that is not an object is refused, not read as "no options".
+  // An array is an object to typeof, and a bare string or number is neither an
+  // object nor an empty body: `"abc"` and `42` used to come back as `{}`, so a
+  // caller that sent the wrong thing was answered as if it had sent nothing and
+  // its options were silently dropped. The only accepted shapes are an object and
+  // an empty body.
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new ApiError(400, 'bad_json', 'تعذّر قراءة الطلب: المتوقع كائن JSON.');
+  }
+  return parsed as Partial<T>;
 }
 
 export function json(body: unknown, init: ResponseInit = {}): Response {

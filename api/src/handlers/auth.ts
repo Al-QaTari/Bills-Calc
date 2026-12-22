@@ -9,7 +9,7 @@ import type { Account, AccountStore } from '../accounts';
 import { cairoToday } from '../market';
 import { verifyGoogleIdToken } from '../google';
 import { accountSubject, checkThrottle, clearThrottle, ipSubject, recordFailure } from '../throttle';
-import { readGate } from '../gate';
+import { gateRefusal, readGate } from '../gate';
 import { enforceApiLimit } from '../api-throttle';
 import { deviceIdFrom, sessionKeys, signSession, verifySession } from '../session';
 import { cookieMode, readSessionCookie, withClearedSessionCookie, withSessionCookie } from '../session-cookie';
@@ -73,13 +73,10 @@ export async function requireSession(
   // the session they hold.
   if (!account.isAdmin && !options.allowWhenGateClosed) {
     const gate = await readGate(ctx.db(), env);
-    if (!gate.open) {
-      throw new ApiError(
-        403,
-        'multi_account_disabled',
-        'تعدد الحسابات متوقف حاليًا في هذا الإصدار.',
-      );
-    }
+    // Same rule as the admin routes (row 45): a gate that could not be read is an
+    // outage and answers 503, not "the feature is switched off".
+    const refusal = gateRefusal(gate);
+    if (refusal !== null) throw refusal;
   }
   // أ٠٤ on the rest of the API: one counter per account, checked after the
   // session is proved real (a revoked token does not spend anyone's window) and
@@ -216,20 +213,20 @@ export async function postGoogle(request: Request, env: Env, ctx: RequestContext
     // depend on it, and a sign-in that is refused costs no query beyond this one.
     const gate = await readGate(ctx.db(), env);
     const decision = mayCreateAccount(env, identity, gate.open);
-    if (!decision.allowed) throw provisioningError(env, identity);
+    if (!decision.allowed) {
+      // Row 45: an outage is not a refusal. Only a gate that was actually read as
+      // closed is answered with the provisioning message.
+      if (gate.source === 'unreadable') throw gateRefusal(gate)!;
+      throw provisioningError(env, identity);
+    }
     account = await store.createFromGoogle(identity, { isAdmin: decision.isAdmin });
   } else if (!account.isAdmin) {
     // An account that already exists is still refused while the surface is off.
     // Signing in and being refused on the very next call would be the same lock
-    // with a worse sentence.
+    // with a worse sentence. Same 503/403 split as requireSession (row 45).
     const gate = await readGate(ctx.db(), env);
-    if (!gate.open) {
-      throw new ApiError(
-        403,
-        'multi_account_disabled',
-        'تعدد الحسابات متوقف حاليًا في هذا الإصدار.',
-      );
-    }
+    const refusal = gateRefusal(gate);
+    if (refusal !== null) throw refusal;
   }
   if (account && !account.consentAt) {
     account.consentAt = await store.recordConsent(account.id);

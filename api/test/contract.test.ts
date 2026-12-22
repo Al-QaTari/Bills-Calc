@@ -68,3 +68,44 @@ describe('the generated contract', () => {
     expect(routes.length).toBeGreaterThan(30);
   });
 });
+
+describe('the hand-written contract matches the code (row 33)', () => {
+  const read = (name: string): string =>
+    readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', name), 'utf8');
+
+  it('documents /v1/health/db, which the router serves', () => {
+    const contract = read('CONTRACT.md');
+    expect(routes.some((route) => route.pattern.source.includes('health\\/db'))).toBe(true);
+    expect(contract).toContain('/v1/health/db');
+    expect(contract).toContain('"database":"unreachable"');
+  });
+
+  it('does not send a client to routes that do not exist', () => {
+    const contract = read('CONTRACT.md');
+    // `/auth/verify` was removed before the Worker shipped, and the auth line kept
+    // listing it. The only allowed mention is the note that says it is gone.
+    const mentions = contract.split('\n').filter((line) => line.includes('/auth/verify'));
+    for (const line of mentions) expect(line.toLowerCase()).toContain('no longer exists');
+  });
+
+  it('describes the notifications block the snapshot actually returns', () => {
+    const contract = read('CONTRACT.md');
+    const snapshot = readFileSync(
+      join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'handlers', 'snapshot.ts'),
+      'utf8',
+    );
+    // The field was removed from the body, so it must be gone from the contract too.
+    expect(snapshot).not.toContain('phoneAlertsEnabled:');
+    expect(contract).not.toMatch(/"phoneAlertsEnabled":/);
+    for (const field of ['prefs', 'sessionsCount', 'sessionLifetimeDays']) {
+      expect(snapshot).toContain(field);
+      expect(contract).toContain(field);
+    }
+  });
+
+  it('says the per-customer alert sender exists, because it does', () => {
+    const contract = read('CONTRACT.md');
+    expect(contract).toContain('alert_fanout.py');
+    expect(contract).not.toContain('per-customer alert sender that would');
+  });
+});

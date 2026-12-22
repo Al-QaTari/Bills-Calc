@@ -138,5 +138,11 @@ if ! cmp -s "$W/source.tsv" "$W/restored.tsv"; then echo "FAIL restored backup d
 H=$(ledger_fp); printf '%s\n%s\n' "$H" "$NOW" > state.txt; close_snapshot
 mapfile -t OLD_BACKUPS < <(ls -1t backups/*.gpg 2>/dev/null | tail -n +$((KEEP+1))); for old in "${OLD_BACKUPS[@]}"; do rm -f "$old"; done
 git add -A; git -c user.name=backup-bot -c user.email=backup@invalid commit -qm "backup $(date -u +%F)"
-git push -q origin HEAD 2>/dev/null || { echo "FAIL push to backup repo"; exit 1; }
+# The push authenticates exactly like the clone above: without GIT_ASKPASS and
+# with GIT_TERMINAL_PROMPT=0 the runner has no credential and no terminal, so the
+# push is rejected - and 2>/dev/null hid that rejection completely.
+redact_token() { local l; while IFS= read -r l || [ -n "$l" ]; do printf '%s\n' "${l//"${BACKUP_REPO_TOKEN:-}"/[redacted]}"; done; }
+GIT_ASKPASS="$ASKPASS" GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0= \
+  git push -q origin HEAD 2>"$W/push.err" \
+  || { echo "FAIL push to backup repo"; redact_token <"$W/push.err" | tail -n 20 | sed 's/^/  /'; exit 1; }
 echo "PASS encrypted backup restored and row-matched across $(wc -l <"$W/source.tsv") tables; kept $KEEP"

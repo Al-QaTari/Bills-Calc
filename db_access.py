@@ -28,6 +28,8 @@ logger = logging.getLogger(__name__)
 ACCOUNT_ENV = "BILLS_ACCOUNT_ID"
 # وضع الطوارئ: الموقع يقرا ومابيكتبش. أي قيمة غير فاضية غير (0/false/no/off) تفعّله.
 READ_ONLY_ENV = "BILLS_READ_ONLY"
+# بعد التحويل لدور bills_py: خلّي الاتصال يرفض الإقلاع لو RLS مش شغالة فعلًا.
+REQUIRE_RLS_ENV = "BILLS_REQUIRE_RLS"
 # الاسم اللي السياسات في api/sql بتقراه.
 ACCOUNT_SETTING = "app.account_id"
 
@@ -143,6 +145,92 @@ def apply_account_context(engine, account_id: Optional[str]) -> bool:
 
     _LISTENERS.add(engine)
     return True
+
+
+def rls_status(engine, table: str = "tbill_purchases") -> dict:
+    """هل RLS بتحمي الاتصال ده فعلًا؟ (row 41)
+
+    ثلاثة أشياء بتخلي السياسات بلا معنى، وكلها بتترصد هنا من الكتالوج:
+
+    1. الدور superuser أو عنده BYPASSRLS.
+    2. الدور مالك الجدول - والمالك مستثنى من RLS إلا لو الجدول FORCE.
+    3. RLS نفسها مقفولة على الجدول.
+
+    بيرجع قاموس فيه كل حقيقة و`protected`: True لو مفيش حاجة من التلاتة.
+    """
+    from sqlalchemy import text
+
+    facts = {
+        "role": "",
+        "superuser": False,
+        "bypassrls": False,
+        "table_owner": False,
+        "rls_enabled": False,
+        "rls_forced": False,
+        "protected": False,
+    }
+    if not is_postgres(engine):
+        return facts
+    with engine.connect() as conn:
+        row = (
+            conn.execute(
+                text(
+                    "select current_user as role,"
+                    " coalesce((select rolsuper from pg_roles where rolname = current_user), false) as superuser,"
+                    " coalesce((select rolbypassrls from pg_roles where rolname = current_user), false) as bypassrls,"
+                    " coalesce((select pg_get_userbyid(relowner) = current_user from pg_class"
+                    "           where oid = to_regclass(:table)), false) as table_owner,"
+                    " coalesce((select relrowsecurity from pg_class where oid = to_regclass(:table)), false) as rls_enabled,"
+                    " coalesce((select relforcerowsecurity from pg_class where oid = to_regclass(:table)), false) as rls_forced"
+                ),
+                {"table": table},
+            )
+            .mappings()
+            .first()
+        )
+    if row:
+        facts.update({key: row[key] for key in facts if key in row})
+    facts["protected"] = not (
+        facts["superuser"]
+        or facts["bypassrls"]
+        or (facts["table_owner"] and not facts["rls_forced"])
+        or not facts["rls_enabled"]
+    )
+    return facts
+
+
+def require_rls(engine, table: str = "tbill_purchases") -> dict:
+    """بيسجّل الحقيقة، وبيقف بس لما BILLS_REQUIRE_RLS=1.
+
+    القاعدة مقصودة إنها مش قاتلة افتراضيًا: الموقع دلوقتي متصل بالمالك، ولو
+    خلّيناها ترفض الإقلاع كان النشر ده هيوقّع الموقع قبل ما حد يحوّل الرابط.
+    اللي بيحصل: سطر خطأ واضح في اللوج، والفحص بيقف لما هو يطلب.
+    """
+    facts = rls_status(engine, table)
+    if facts["protected"]:
+        return facts
+    reason = (
+        "superuser"
+        if facts["superuser"]
+        else (
+            "bypassrls"
+            if facts["bypassrls"]
+            else (
+                "table owner without FORCE"
+                if facts["table_owner"]
+                else "row-level security is not enabled"
+            )
+        )
+    )
+    message = (
+        f"RLS لا تحمي اتصال الموقع: الدور {facts['role'] or '?'} ({reason}). "
+        "سياسات api/sql لا تُطبَّق على هذا الاتصال، فأي استعلام ناقص الفلترة يرى بيانات حساب آخر. "
+        "حوّل POSTGRES_URI إلى دور bills_py ثم نفّذ scripts/verify_python_role.py."
+    )
+    if _setting(REQUIRE_RLS_ENV).lower() in _TRUE:
+        raise SchemaMissing(message)
+    logger.error("❌ " + message)
+    return facts
 
 
 def schema_gaps(engine, table: str, columns: Iterable[str] = ()) -> List[str]:

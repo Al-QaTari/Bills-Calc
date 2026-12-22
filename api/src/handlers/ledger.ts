@@ -7,7 +7,7 @@ import { json, readJson } from '../http';
 import type { Env } from '../env';
 import type { RequestContext } from '../request-context';
 import { cairoToday } from '../market';
-import { feesFor, feesTotal, maturityDate, netAfterFees, netAtMaturity, primaryYield, round2, secondarySale, type SecondaryInput } from '../money';
+import { assertAmountInput, feesFor, feesTotal, maturityDate, netAfterFees, netAtMaturity, primaryYield, round2, secondarySale, type SecondaryInput } from '../money';
 import { entriesPage, walletView, WALLET_PAGE_SIZE } from '../ledgerView';
 import { billsCsvBytes } from '../csv';
 import { billsXlsx } from '../xlsx';
@@ -78,8 +78,11 @@ export function computeBill(input: BillInput, settings?: FeeSettings) {
   if (!Number.isFinite(tenorDays) || tenorDays <= 0 || tenorDays > 1000) {
     throw new ApiError(400, 'invalid_input', 'أجل الإذن غير صالح.');
   }
+  // Row 22: the face value a customer types follows the amount rule (positive, a
+  // multiple of 25,000, sanity-bounded); the arithmetic below then just prices it.
+  const faceValue = assertAmountInput(Number(input.faceValue), 'القيمة الاسمية');
   const result = primaryYield({
-    faceValue: Number(input.faceValue),
+    faceValue,
     yieldRate: Number(input.yieldRate),
     tenorDays,
     taxRate: Number(input.taxRate),
@@ -216,6 +219,8 @@ export async function postSecondaryPreview(request: Request, env: Env, ctx: Requ
   // The sale commission and the custody rate are his settings, not constants:
   // the same row the primary calculator reads, on the same day.
   const feeSettings = await readFeeSettings(ctx.db(), cairoToday());
+  // Row 22: the same rule on the nominal this screen takes.
+  assertAmountInput(Number(input.faceValue), 'القيمة الاسمية');
   const estimate = secondarySale(input, {
     saleRate: feeSettings.saleRate,
     saleMin: feeSettings.saleMin,
@@ -235,7 +240,13 @@ export async function postSecondaryPreview(request: Request, env: Env, ctx: Requ
     custodyFee,
     feesTotal: round2(saleFee + custodyFee),
     netProfit: round2(estimate.netProfit),
-    saleNet: round2(salePrice - taxAmount - saleFee - custodyFee),
+    // Auditor item A: sale_net is CASH - the price minus the tax on the profit -
+    // which is what sql/028 defines and what the confirm endpoint validates
+    // (price - tax, within 0.01). Netting the fees here made the preview propose a
+    // number its own endpoint refused (39.90 apart on a 500,000 bill), and the
+    // wallet already subtracts the fees from the cash figure (ledgerView), so they
+    // would have been counted twice.
+    saleNet: round2(salePrice - taxAmount),
     periodYield: estimate.periodYieldPercent,
     remainingDays: input.originalTenorDays - input.holdingDays,
   };

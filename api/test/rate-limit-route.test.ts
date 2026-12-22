@@ -114,8 +114,8 @@ live('the code route', () => {
     });
     expect(response.status).toBe(429);
     expect(Number(response.headers.get('Retry-After'))).toBeGreaterThan(0);
-    const body = (await response.json()) as { retryAfter?: number };
-    expect(body.retryAfter).toBeGreaterThan(0);
+    const body = (await response.json()) as { error: { details: { retryAfter?: number } } };
+    expect(body.error.details.retryAfter).toBeGreaterThan(0);
     await db.close();
   });
 });
