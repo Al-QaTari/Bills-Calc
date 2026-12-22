@@ -85,6 +85,14 @@ def _run_sql_file(uri, path):
 
 
 # أخطاء "الشيء موجود بالفعل": الترحيل اتنفّذ قبل كده على قاعدة قديمة من غير سجل.
+# "Already exists": the file ran before, on a database that never had a ledger. That
+# is the one state this tolerates, and it records the file as applied.
+#
+# Nothing about a *failed* migration is tolerated. 42P13 ("cannot change name of
+# input parameter") is deliberately NOT here: the double replay that produced it is
+# gone - there is one path now, and a database built by scripts/migrate.mjs has every
+# file recorded, so nothing replays. If a real SQL error appears, this must stop and
+# name the file, which is what it does.
 _ALREADY_THERE = {
     "42710",
     "42P07",
@@ -93,7 +101,6 @@ _ALREADY_THERE = {
     "42P16",
     "42P06",
     "42P05",
-    "42704",
 }
 
 
@@ -165,14 +172,17 @@ def _ledger(uri):
         engine.dispose()
 
 
-def _cold_install(uri):
-    """التركيب البارد الحقيقي: ترحيلات api/sql بالترتيب، وبعدها جداول بايثون."""
-    for path in API_MIGRATIONS:
-        try:
-            _run_sql_file(uri, path)
-        except Exception as e:  # noqa: BLE001
-            raise AssertionError(f"cold install stopped at {path.name}: {e}") from e
+def _ensure_schema(uri):
+    """المخطط كامل: الترحيلات الناقصة بالسجل، وبعدها جداول بايثون.
+
+    مسار واحد للقاعدة الفاضية وللقاعدة القديمة. قبل كده كان فيه مساران: تركيب
+    بارد بينفّذ كل ملف، وبعده السجل بيعيد تنفيذها كلها لأنه لاقى نفسه فاضي - و017
+    بتفشل في الإعادة لأن 025 غيّرت اسم باراميتر الدالة. مسار واحد بيحل الحالتين:
+    السجل بينفّذ اللي مش مسجّل بس.
+    """
+    applied = _ledger(uri)
     _run_sql_file(uri, PYTHON_SIDE_SCHEMA)
+    return applied
     # حساب أدمن حقيقي: الدفتر بيقرا حساب صاحبه من جدول accounts، والتركيب البارد
     # بيسيب الجدول فاضي. من غير الصف ده الدفتر بيقف برسالة RLS بدل ما يقرا صفر صف.
     _run_sql_file(uri, _ADMIN_ACCOUNT_SQL)
@@ -196,17 +206,14 @@ def _python_side_schema_on_postgres():
         # الملف مكتوب بالعربي، وقاعدة بـSQL_ASCII بترفضه. الإنتاج وCI بـUTF8،
         # والسطر ده بيخلي الاختبار يشتغل على أي قاعدة محلية من غير مفاجآت.
         conn.execute(text("set client_encoding to 'UTF8'"))
-        ledger_table = conn.execute(text("select to_regclass('tbill_purchases')"))
-    if ledger_table.scalar() is None:
-        # قاعدة عمرها ما شافت مخطط: تركيب بارد بالملفات الحقيقية، مش نسخة هنا.
-        _cold_install(uri)
-        _ledger(uri)
-    else:
-        # Row 50: قاعدة محلية قديمة كانت بتتساب زي ما هي. أي ترحيل جديد ماكانش
-        # بيتنفّذ عليها، فالاختبارات تشتغل على مخطط أقدم من المستودع - وده أسوأ من
-        # الفشل، لأنه بيعدّي. دلوقتي الترحيلات الناقصة بتتنفّذ، والملف اللي اتغيّر
-        # بعد ما اتنفّذ بيفشل بصوت عالي زي ما المشغّل بيعمل في الإنتاج.
-        _ledger(uri)
+        # The check that used to be here (does tbill_purchases exist?) is gone with
+        # the two-path install: _ensure_schema asks the ledger, not the table.
+    # Row 50: قاعدة محلية قديمة كانت بتتساب زي ما هي، فأي ترحيل جديد ماكانش
+    # بيتنفّذ عليها والاختبارات تشتغل على مخطط أقدم من المستودع - وده أسوأ من
+    # الفشل، لأنه بيعدّي. دلوقتي الترحيلات الناقصة بتتنفّذ، والملف اللي اتغيّر بعد
+    # ما اتنفّذ بيفشل بصوت عالي زي ما المشغّل بيعمل في الإنتاج. والقاعدة الفاضية
+    # بتمشي من نفس المسار.
+    _ensure_schema(uri)
     with _schema_engine.begin() as conn:
         conn.execute(text("set client_encoding to 'UTF8'"))
         # كل جدول في الملف، مش جدولين: اختبارات الحجم بتسقط sent_alerts عن قصد
