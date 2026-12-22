@@ -1,4 +1,5 @@
 import { ApiError } from '../errors';
+import { logWorkerError } from '../logging';
 import { json, readJsonOptional } from '../http';
 import type { Env } from '../env';
 import type { RequestContext } from '../request-context';
@@ -124,6 +125,31 @@ export async function postTelegramLink(request: Request, env: Env, ctx: RequestC
  * `!==` stops at the first different byte, which leaks the length of the shared
  * prefix to anyone who can time the answer. Every byte is compared here.
  */
+/**
+ * Row 43: the end of the transitional path secret.
+ *
+ * `TELEGRAM_ALLOW_PATH_SECRET=1` exists only so the deploy that moved the secret
+ * into Telegram's header does not break the webhook registered before it. A
+ * transitional switch with no end date is a permanent one, so this one has an end
+ * date: after it the flag is inert and the path is not a credential, whatever the
+ * environment says. The sequence that retires it:
+ *
+ *   1. node scripts/register_telegram_webhook.mjs https://<worker>/v1/telegram/webhook
+ *      (registers the bare path with secret_token, prints what it registered);
+ *   2. link one account from the app and confirm the log shows no
+ *      telegram_path_secret_used line (the header arrived, not the URL);
+ *   3. remove TELEGRAM_ALLOW_PATH_SECRET from the Worker (`wrangler secret delete`
+ *      or the dashboard) and deploy.
+ *
+ * From this date the third step is done by the clock even if nobody does it.
+ */
+export const PATH_SECRET_END = '2027-02-01T00:00:00Z';
+
+export function pathSecretAccepted(env: Env, now: Date = new Date()): boolean {
+  if ((env.TELEGRAM_ALLOW_PATH_SECRET ?? '').trim() !== '1') return false;
+  return now.getTime() < Date.parse(PATH_SECRET_END);
+}
+
 function sameSecret(given: string, expected: string): boolean {
   if (given.length !== expected.length) return false;
   let diff = 0;
@@ -153,11 +179,17 @@ export async function postTelegramWebhook(
   // which is the transitional state: re-register the webhook with secret_token
   // (scripts/register_telegram_webhook.mjs), confirm one update arrives with the
   // header, then remove that variable. Without it the path is not a credential.
-  const pathAllowed = (env.TELEGRAM_ALLOW_PATH_SECRET ?? '').trim() === '1';
-  const matched =
-    sameSecret(fromHeader, expected) || (pathAllowed && sameSecret(secret, expected));
-  if (expected === '' || !matched) {
+  const headerMatch = sameSecret(fromHeader, expected);
+  const pathMatch = pathSecretAccepted(env) && sameSecret(secret, expected);
+  if (expected === '' || !(headerMatch || pathMatch)) {
     throw new ApiError(404, 'not_found', 'غير موجود.');
+  }
+  if (pathMatch && !headerMatch) {
+    // Row 43: while the transitional flag is on, every update that still arrives
+    // with the secret in the URL says so in the log. The sequence ends by itself on
+    // PATH_SECRET_END, so the flag cannot become a permanent way to keep the secret
+    // in every access log.
+    logWorkerError('telegram_path_secret_used');
   }
 
   const update = await readJsonOptional<{
@@ -181,39 +213,78 @@ export async function postTelegramWebhook(
   const accountId = found[0]?.id ?? null;
   if (accountId === null) return json({ ok: true });
 
-  await withAccount(ctx.db(), accountId, async (tx) => {
-    // The claim is the first statement and it is a claim: `used_at is null` in
-    // the WHERE means two updates racing on one code cannot both win, so a code
-    // is spent once (row 44). Before this the update matched whatever was there
-    // and a second delivery of the same update linked the chat again.
-    const claimed = await tx.unsafe<{ id: string }[]>(
-      // returning code_hash, not id: 017 created the table with `code` as its
-      // key and 025 added code_hash, so there is no id column to return. What
-      // the claim needs is only "did this update touch a row".
-      `update telegram_link_codes set used_at = now()
-        where code_hash = $1 and used_at is null
-        returning code_hash`,
+  let outcome: 'linked' | 'taken' = 'linked';
+  try {
+    await withAccount(ctx.db(), accountId, async (tx) => {
+      // The claim is the first statement and it is a claim: `used_at is null` in
+      // the WHERE means two updates racing on one code cannot both win, so a code
+      // is spent once (row 44). Before this the update matched whatever was there
+      // and a second delivery of the same update linked the chat again.
+      //
+      // The fifteen minutes are re-checked HERE, not only in the lookup above:
+      // the lookup answered a moment ago, and a code that expires between the two
+      // statements must not still link (row 44).
+      const claimed = await tx.unsafe<{ id: string }[]>(
+        // returning code_hash, not id: 017 created the table with `code` as its
+        // key and 025 added code_hash, so there is no id column to return. What
+        // the claim needs is only "did this update touch a row".
+        `update telegram_link_codes set used_at = now()
+          where code_hash = $1 and used_at is null
+            and created_at > now() - interval '15 minutes'
+          returning code_hash`,
+        [hash],
+      );
+      if (claimed.length === 0) return;
+      // 040: the guard on `accounts` refuses a telegram_chat_id change from anyone
+      // but the admin unless the transaction says it is linking. That is what this
+      // flag is: the code above was proved to belong to this account, and the chat
+      // id it came from is the only column that may move.
+      await tx`select set_config('app.telegram_link', 'on', true)`;
+      // One chat belongs to one account (045). The question is asked through 048's
+      // SECURITY DEFINER function, because the plain select under this account's
+      // row-level security cannot see the other account's row: it answered "free"
+      // and the update then hit the unique index with a 23505, which rolled the
+      // transaction back - the code was never consumed and Telegram retried for
+      // ever (row 44).
+      const owner = await tx.unsafe<{ id: string | null }[]>(
+        `select app_telegram_chat_owner($1)::text as id`,
+        [String(chatId)],
+      );
+      const ownerId = owner[0]?.id ?? null;
+      if (ownerId !== null && ownerId !== accountId) {
+        outcome = 'taken';
+        return;
+      }
+      await tx`update accounts set telegram_chat_id = ${String(chatId)}
+                where id = ${accountId}::uuid`;
+    });
+  } catch (error) {
+    // A race can still reach the unique index between the check and the update.
+    // That is the same answer, not a failure to retry: the code is spent below and
+    // the chat is told.
+    const code = (error as { code?: unknown } | null)?.code;
+    if (code !== '23505') throw error;
+    outcome = 'taken';
+  }
+
+  if (outcome === 'taken') {
+    // The code is spent here, outside the transaction that refused the link: a
+    // valid code that cannot link must not stay usable, and it must not leave
+    // Telegram retrying the same update (row 44).
+    await ctx.db().unsafe(
+      `update telegram_link_codes set used_at = now() where code_hash = $1 and used_at is null`,
       [hash],
     );
-    if (claimed.length === 0) return;
-    // 040: the guard on `accounts` refuses a telegram_chat_id change from anyone
-    // but the admin unless the transaction says it is linking. That is what this
-    // flag is: the code above was proved to belong to this account, and the chat
-    // id it came from is the only column that may move.
-    await tx`select set_config('app.telegram_link', 'on', true)`;
-    // One chat belongs to one account: 045 makes the database say so, and this
-    // answers as a conflict instead of stealing the chat from whoever has it.
-    const taken = await tx.unsafe<{ id: string }[]>(
-      `select id::text as id from accounts
-        where telegram_chat_id = $1 and id <> $2::uuid limit 1`,
-      [String(chatId), accountId],
-    );
-    if (taken.length > 0) {
-      throw new ApiError(409, 'chat_already_linked', 'هذه المحادثة مربوطة بحساب آخر.');
+    try {
+      await sendTelegramMessage(
+        env,
+        String(chatId),
+        'هذه المحادثة مربوطة بحساب آخر في حاسبة أذون الخزانة. افتح التطبيق بالحساب الآخر وافصل المحادثة منه، ثم اطلب كودًا جديدًا.',
+      );
+    } catch {
+      // Telling the chat is a courtesy; the link is already refused.
     }
-    await tx`update accounts set telegram_chat_id = ${String(chatId)}
-              where id = ${accountId}::uuid`;
-  });
+  }
 
   return json({ ok: true });
 }

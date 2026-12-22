@@ -3,9 +3,9 @@ import { ApiError } from '../errors';
 import { json, readJson, readJsonOptional } from '../http';
 import type { Env } from '../env';
 import type { RequestContext } from '../request-context';
-import { postgresAccounts, rightsFingerprint } from '../accounts';
+import { postgresAccounts } from '../accounts';
 import { assertGateOpen, brakeClosed, readGate, readGateInTransaction, writeGate } from '../gate';
-import { cacheDelete, snapshotKey } from '../redis';
+import { cacheBumpGeneration } from '../redis';
 import { sendAccountAlert } from '../telegram';
 import {
   CODE_TTL_HOURS,
@@ -532,8 +532,10 @@ export async function postGate(request: Request, env: Env, ctx: RequestContext):
   });
 
   // The admin's snapshot carries the flag the panel draws from, so a copy cached
-  // before the flip would keep showing the old state for its twenty seconds.
-  await cacheDelete(env, snapshotKey(session.account.id, rightsFingerprint(session.account)));
+  // before the flip would keep showing the old state for its twenty seconds. The
+  // bump retires every copy built before this point, including one a concurrent
+  // read is about to store.
+  await cacheBumpGeneration(env, session.account.id);
 
   return json({
     open: next.open,

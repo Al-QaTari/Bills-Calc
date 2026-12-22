@@ -20,8 +20,8 @@ describe('jsonError extra fields', () => {
     expect(json.error.code).toBe('rate_limited');
     expect(json.error.message).toBe('طلبات كثيرة.');
     expect(json.error.details).toEqual({ retryAfter: 7 });
-    // النسخة القديمة على المستوى الأعلى لسه موجودة
-    expect(json.retryAfter).toBe(7);
+    // row 56: nothing is spread at the top level any more.
+    expect(json.retryAfter).toBeUndefined();
     expect(response.headers.get('Retry-After')).toBe('7');
   });
 
@@ -46,11 +46,12 @@ describe('jsonError extra fields', () => {
     expect(json.error.details).toEqual({ code: 'x', message: 'y' });
   });
 
-  it('carries every extra field, not only the ones it knows', async () => {
+  it('carries every extra field inside details, and nothing at the top level', async () => {
     const extra = { column: 'fees_confirmed', constraint: 'c1', retryAfter: 3, n: 0, flag: false };
     const json = await body(jsonError(new ApiError(409, 'db_conflict', 'تعارض.', extra)));
     expect(json.error.details).toEqual(extra);
-    for (const key of Object.keys(extra)) expect(json[key]).toEqual((extra as any)[key]);
+    // row 56: the top level is the envelope and only the envelope.
+    expect(Object.keys(json)).toEqual(['error']);
   });
 
   it('drops undefined values instead of writing null over them', () => {

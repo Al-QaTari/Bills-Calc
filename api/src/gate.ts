@@ -76,22 +76,25 @@ export async function readGate(sql: Sql, env: Env): Promise<GateState> {
  * was switched off while the truth was an outage (row 45). 503, so the app can
  * say «حاول بعد لحظات» and retry.
  */
-export async function assertGateOpen(sql: Sql, env: Env): Promise<GateState> {
-  const gate = await readGate(sql, env);
+export function gateRefusal(gate: GateState): ApiError | null {
+  // Row 45: one rule, one place. The admin routes learned that an unreadable gate
+  // is an outage and answered 503; requireSession and the sign-in route still
+  // answered 403 «multi_account_disabled», which told a customer the feature was
+  // switched off while the truth was that the database could not be read. Both
+  // paths ask this function now, so they cannot drift apart again.
   if (gate.source === 'unreadable') {
-    throw new ApiError(
-      503,
-      'db_unavailable',
-      'تعذّر الوصول إلى قاعدة البيانات الآن. حاول بعد لحظات.',
-    );
+    return new ApiError(503, 'db_unavailable', 'تعذّر الوصول إلى قاعدة البيانات الآن. حاول بعد لحظات.');
   }
   if (!gate.open) {
-    throw new ApiError(
-      403,
-      'multi_account_disabled',
-      'تعدد الحسابات متوقف حاليًا في هذا الإصدار.',
-    );
+    return new ApiError(403, 'multi_account_disabled', 'تعدد الحسابات متوقف حاليًا في هذا الإصدار.');
   }
+  return null;
+}
+
+export async function assertGateOpen(sql: Sql, env: Env): Promise<GateState> {
+  const gate = await readGate(sql, env);
+  const refusal = gateRefusal(gate);
+  if (refusal !== null) throw refusal;
   return gate;
 }
 

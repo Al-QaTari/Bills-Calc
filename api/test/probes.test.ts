@@ -77,13 +77,23 @@ live('A-26: the investment-preview limit', () => {
     // Before: any amount over the cap fell into the same error as a negative one -
     // "enter a valid amount greater than zero" - which is misleading: the amount is
     // valid, it is simply above what the preview will price.
+    // His decision, 22 December: no artificial ceiling, so the "above the limit"
+    // answer belongs to the sanity bound, and an amount off the 25,000 step has its
+    // own code and message. Both name the rule instead of "enter a valid amount".
     await expect(
       postInvestmentPreview(
-        apiRequest('/v1/investment/preview', { token, body: { amount: 100_000_001 } }),
+        apiRequest('/v1/investment/preview', { token, body: { amount: 1_000_000_025, taxRate: 20 } }),
         env,
         ctx,
       ),
     ).rejects.toMatchObject({ status: 400, code: 'amount_above_limit' });
+    await expect(
+      postInvestmentPreview(
+        apiRequest('/v1/investment/preview', { token, body: { amount: 100_000_001, taxRate: 20 } }),
+        env,
+        ctx,
+      ),
+    ).rejects.toMatchObject({ status: 400, code: 'amount_step' });
     await db.close();
   });
 });

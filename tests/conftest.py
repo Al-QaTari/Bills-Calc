@@ -50,9 +50,15 @@ def _local_postgres_uri():
     try:
         from sqlalchemy.engine import make_url
 
-        host = make_url(uri).host or ""
+        parsed = make_url(uri)
+        # A socket-path URI carries the directory in the query, not in host.
+        host = parsed.host or (parsed.query or {}).get("host", "") or ""
     except Exception:  # noqa: BLE001 - رابط مش مفهوم: الاختبار نفسه هو اللي يقول
         return None
+    # A unix-socket path (pgserver, a local cluster started with -k) is local by
+    # definition, and the CI/dummy databases run that way.
+    if host.startswith("/"):
+        return uri
     return uri if host in _LOCAL_HOSTS else None
 
 
@@ -70,6 +76,87 @@ def _run_sql_file(uri, path):
             try:
                 cur.execute("set client_encoding to 'UTF8'")
                 cur.execute(path.read_text(encoding="utf-8"))
+            finally:
+                cur.close()
+        finally:
+            raw.close()
+    finally:
+        engine.dispose()
+
+
+# أخطاء "الشيء موجود بالفعل": الترحيل اتنفّذ قبل كده على قاعدة قديمة من غير سجل.
+_ALREADY_THERE = {
+    "42710",
+    "42P07",
+    "42701",
+    "42723",
+    "42P16",
+    "42P06",
+    "42P05",
+    "42704",
+}
+
+
+def _ledger(uri):
+    """نسخة بايثون من قواعد api/src/migrations.ts: لا إعادة تنفيذ، ورفض ملف اتغيّر."""
+    import hashlib
+
+    engine = create_engine(uri)
+    try:
+        raw = engine.raw_connection()
+        try:
+            dbapi = raw.driver_connection
+            dbapi.autocommit = True
+            cur = dbapi.cursor()
+            try:
+                cur.execute("set client_encoding to 'UTF8'")
+                cur.execute(
+                    "create table if not exists schema_migrations ("
+                    " version text primary key,"
+                    " checksum text not null,"
+                    " applied_at timestamptz not null default now())"
+                )
+                cur.execute("select version, checksum from schema_migrations")
+                recorded = dict(cur.fetchall())
+                applied = []
+                for path in API_MIGRATIONS:
+                    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+                    seen = recorded.get(path.name)
+                    if seen == digest:
+                        continue
+                    if seen is not None:
+                        raise AssertionError(
+                            f"{path.name} changed after it was applied to this test database "
+                            f"({seen[:12]} -> {digest[:12]}). The runner refuses that too: add a new "
+                            "migration, or drop and recreate the local database."
+                        )
+                    try:
+                        cur.execute("begin")
+                        cur.execute(path.read_text(encoding="utf-8"))
+                        cur.execute(
+                            "insert into schema_migrations (version, checksum) values (%s, %s)",
+                            (path.name, digest),
+                        )
+                        cur.execute("commit")
+                        applied.append(path.name)
+                    except Exception as e:  # noqa: BLE001
+                        cur.execute("rollback")
+                        code = getattr(e, "pgcode", None) or getattr(
+                            e, "sqlstate", None
+                        )
+                        if code in _ALREADY_THERE:
+                            # قاعدة قديمة عمرها ما شافت السجل: الشيء موجود بالفعل، فنسجّل
+                            # إن الملف اتنفّذ بدل ما نفشل على قاعدة سليمة.
+                            cur.execute(
+                                "insert into schema_migrations (version, checksum) values (%s, %s)"
+                                " on conflict (version) do nothing",
+                                (path.name, digest),
+                            )
+                            continue
+                        raise AssertionError(
+                            f"upgrade stopped at {path.name}: {e}"
+                        ) from e
+                return applied
             finally:
                 cur.close()
         finally:
@@ -113,6 +200,13 @@ def _python_side_schema_on_postgres():
     if ledger_table.scalar() is None:
         # قاعدة عمرها ما شافت مخطط: تركيب بارد بالملفات الحقيقية، مش نسخة هنا.
         _cold_install(uri)
+        _ledger(uri)
+    else:
+        # Row 50: قاعدة محلية قديمة كانت بتتساب زي ما هي. أي ترحيل جديد ماكانش
+        # بيتنفّذ عليها، فالاختبارات تشتغل على مخطط أقدم من المستودع - وده أسوأ من
+        # الفشل، لأنه بيعدّي. دلوقتي الترحيلات الناقصة بتتنفّذ، والملف اللي اتغيّر
+        # بعد ما اتنفّذ بيفشل بصوت عالي زي ما المشغّل بيعمل في الإنتاج.
+        _ledger(uri)
     with _schema_engine.begin() as conn:
         conn.execute(text("set client_encoding to 'UTF8'"))
         # كل جدول في الملف، مش جدولين: اختبارات الحجم بتسقط sent_alerts عن قصد

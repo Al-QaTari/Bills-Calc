@@ -1,4 +1,8 @@
-"""Face value must be at least 25,000 and a multiple of 25,000."""
+"""Face value must be at least 25,000, a multiple of 25,000, and sanity-bounded at a billion.
+
+His decision, 22 December: no artificial ceiling. The old 10,000,000 cap stopped a
+customer from calculating 100 million, which is a real number he wanted to price.
+"""
 
 import pytest
 
@@ -6,7 +10,18 @@ from utils import format_face_value, parse_face_value, validate_face_value
 
 
 @pytest.mark.parametrize(
-    "value", [25000, 25000.0, 50000, 75000.0, 100000, 1_000_000, 10_000_000]
+    "value",
+    [
+        25000,
+        25000.0,
+        50000,
+        75000.0,
+        100000,
+        1_000_000,
+        10_000_000,
+        100_000_000,
+        1_000_000_000,
+    ],
 )
 def test_valid_amounts(value):
     assert validate_face_value(value) is None
@@ -63,7 +78,7 @@ def test_format_face_value_groups_thousands(value, expected):
     assert format_face_value(value) == expected
 
 
-@pytest.mark.parametrize("value", [10025000, 999999999])
+@pytest.mark.parametrize("value", [1_000_000_025, 1_500_000_000])
 def test_above_maximum_rejected(value):
     msg = validate_face_value(value)
     assert msg and "أعلى" in msg
@@ -108,3 +123,15 @@ def test_a_value_error_from_inside_keeps_its_own_text():
         calculate_primary_yield(bad)
     assert "معدل العائد" in str(caught.value)
     assert "خطأ غير متوقع" not in str(caught.value)
+
+
+def test_the_old_ten_million_ceiling_is_gone():
+    # row 22: 100,000,000 is a valid amount now, and the only bound is a billion.
+    assert validate_face_value(100_000_000) is None
+    assert validate_face_value(1_000_000_000) is None
+
+
+@pytest.mark.parametrize("value", [1_000_000_025, 2_000_000_000])
+def test_above_the_sanity_bound_rejected(value):
+    msg = validate_face_value(value)
+    assert msg and "1,000,000,000" in msg

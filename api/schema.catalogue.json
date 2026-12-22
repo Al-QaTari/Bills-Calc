@@ -1,0 +1,728 @@
+{
+  "tables": [
+    {
+      "name": "access_codes",
+      "rls": true,
+      "forced": false,
+      "columns": [
+        "id:uuid:notnull",
+        "account_id:uuid:notnull",
+        "code_hash:text:notnull",
+        "issued_at:timestamp with time zone:notnull",
+        "expires_at:timestamp with time zone:notnull",
+        "used_at:timestamp with time zone",
+        "revoked_at:timestamp with time zone",
+        "attempts:integer:notnull",
+        "grant_days:integer"
+      ]
+    },
+    {
+      "name": "accounts",
+      "rls": true,
+      "forced": false,
+      "columns": [
+        "id:uuid:notnull",
+        "google_sub:text:notnull",
+        "email:text:notnull",
+        "name:text:notnull",
+        "state:text:notnull",
+        "paid_until:date",
+        "is_admin:boolean:notnull",
+        "blocked:boolean:notnull",
+        "session_version:integer:notnull",
+        "telegram_chat_id:text",
+        "created_at:timestamp with time zone:notnull",
+        "last_login_at:timestamp with time zone",
+        "consent_at:timestamp with time zone",
+        "notify_market:boolean:notnull",
+        "notify_maturity:boolean:notnull",
+        "renewal_notified_on:date"
+      ]
+    },
+    {
+      "name": "admin_audit",
+      "rls": true,
+      "forced": false,
+      "columns": [
+        "id:bigint:notnull",
+        "actor_id:uuid",
+        "action:text:notnull",
+        "target_id:uuid",
+        "happened_at:timestamp with time zone:notnull"
+      ]
+    },
+    {
+      "name": "api_throttle",
+      "rls": false,
+      "forced": false,
+      "columns": [
+        "subject:text:notnull",
+        "window_started_at:timestamp with time zone:notnull",
+        "used:integer:notnull"
+      ]
+    },
+    {
+      "name": "app_settings",
+      "rls": true,
+      "forced": false,
+      "columns": [
+        "key:text:notnull",
+        "value:text:notnull",
+        "updated_at:timestamp with time zone:notnull",
+        "updated_by:uuid"
+      ]
+    },
+    {
+      "name": "auth_throttle",
+      "rls": false,
+      "forced": false,
+      "columns": [
+        "subject:text:notnull",
+        "failures:integer:notnull",
+        "first_failed_at:timestamp with time zone:notnull",
+        "last_failed_at:timestamp with time zone:notnull",
+        "blocked_until:timestamp with time zone"
+      ]
+    },
+    {
+      "name": "bill_fee_settings",
+      "rls": true,
+      "forced": false,
+      "columns": [
+        "effective_on:date:notnull",
+        "purchase_rate:numeric:notnull",
+        "redemption_rate:numeric:notnull",
+        "custody_annual_rate:numeric:notnull",
+        "purchase_cap:numeric:notnull",
+        "redemption_cap:numeric:notnull",
+        "sale_rate:numeric:notnull",
+        "sale_min:numeric:notnull",
+        "sale_max:numeric:notnull"
+      ]
+    },
+    {
+      "name": "calc_last_run",
+      "rls": true,
+      "forced": false,
+      "columns": [
+        "account_id:uuid:notnull",
+        "kind:text:notnull",
+        "inputs:jsonb:notnull",
+        "result:jsonb:notnull",
+        "ran_at:timestamp with time zone:notnull"
+      ]
+    },
+    {
+      "name": "cbe_t_bills",
+      "rls": false,
+      "forced": false,
+      "columns": [
+        "tenor:integer:notnull",
+        "yield:real:notnull",
+        "session_date:text:notnull",
+        "scrape_date:timestamp with time zone:notnull"
+      ]
+    },
+    {
+      "name": "deleted_bill_exports",
+      "rls": true,
+      "forced": false,
+      "columns": [
+        "account_id:uuid:notnull",
+        "bill_id:integer:notnull",
+        "deleted_at:timestamp with time zone:notnull",
+        "row_data:jsonb:notnull"
+      ]
+    },
+    {
+      "name": "notifications",
+      "rls": true,
+      "forced": false,
+      "columns": [
+        "id:uuid:notnull",
+        "account_id:uuid:notnull",
+        "category:text:notnull",
+        "title:text:notnull",
+        "subtitle:text:notnull",
+        "created_at:timestamp with time zone:notnull",
+        "read_at:timestamp with time zone"
+      ]
+    },
+    {
+      "name": "sessions",
+      "rls": true,
+      "forced": false,
+      "columns": [
+        "id:uuid:notnull",
+        "account_id:uuid:notnull",
+        "user_agent:text",
+        "created_at:timestamp with time zone:notnull",
+        "last_seen_at:timestamp with time zone:notnull",
+        "revoked_at:timestamp with time zone",
+        "device_id:text"
+      ]
+    },
+    {
+      "name": "subscription_log",
+      "rls": true,
+      "forced": false,
+      "columns": [
+        "id:bigint:notnull",
+        "account_id:uuid:notnull",
+        "actor_id:uuid",
+        "reason:text:notnull",
+        "old_paid_until:date",
+        "new_paid_until:date",
+        "grant_days:integer",
+        "created_at:timestamp with time zone:notnull"
+      ]
+    },
+    {
+      "name": "tbill_purchases",
+      "rls": true,
+      "forced": false,
+      "columns": [
+        "id:integer:notnull",
+        "created_on:date:notnull",
+        "face_value:double precision:notnull",
+        "yield_rate:double precision:notnull",
+        "tenor_days:integer:notnull",
+        "tax_rate:double precision:notnull",
+        "purchase_price:double precision:notnull",
+        "gross_return:double precision:notnull",
+        "tax_amount:double precision:notnull",
+        "issue_date:date:notnull",
+        "maturity_date:date:notnull",
+        "purchase_fee:double precision",
+        "redemption_fee:double precision",
+        "custody_fee:double precision",
+        "fees_confirmed:boolean:notnull",
+        "actual_purchase_debit_date:date",
+        "actual_purchase_debit:double precision",
+        "actual_credit_date:date",
+        "actual_tax_debit:double precision",
+        "actual_fees:double precision",
+        "note:text",
+        "sold_on:date",
+        "sale_price:double precision",
+        "sale_tax:double precision",
+        "sale_net:double precision",
+        "actual_proceeds:double precision",
+        "alerted_on:date",
+        "alert_stage:integer",
+        "confirmed_fields:text",
+        "account_id:uuid:notnull",
+        "version:integer:notnull",
+        "updated_at:timestamp with time zone:notnull",
+        "applied_fee_settings:jsonb",
+        "deleted_at:timestamp with time zone",
+        "idempotency_key:text"
+      ]
+    },
+    {
+      "name": "telegram_link_codes",
+      "rls": true,
+      "forced": false,
+      "columns": [
+        "code:text",
+        "account_id:uuid:notnull",
+        "created_at:timestamp with time zone:notnull",
+        "used_at:timestamp with time zone",
+        "code_hash:text"
+      ]
+    }
+  ],
+  "policies": [
+    {
+      "table": "access_codes",
+      "name": "access_codes_owner",
+      "command": "ALL",
+      "roles": [
+        "bills_api"
+      ]
+    },
+    {
+      "table": "accounts",
+      "name": "accounts_owner",
+      "command": "ALL",
+      "roles": [
+        "bills_api"
+      ]
+    },
+    {
+      "table": "accounts",
+      "name": "accounts_py",
+      "command": "ALL",
+      "roles": [
+        "bills_py"
+      ]
+    },
+    {
+      "table": "admin_audit",
+      "name": "admin_audit_actor",
+      "command": "INSERT",
+      "roles": [
+        "bills_api"
+      ]
+    },
+    {
+      "table": "admin_audit",
+      "name": "admin_audit_read",
+      "command": "SELECT",
+      "roles": [
+        "bills_api"
+      ]
+    },
+    {
+      "table": "app_settings",
+      "name": "app_settings_read",
+      "command": "SELECT",
+      "roles": [
+        "bills_api"
+      ]
+    },
+    {
+      "table": "bill_fee_settings",
+      "name": "fees_read",
+      "command": "SELECT",
+      "roles": [
+        "bills_api"
+      ]
+    },
+    {
+      "table": "bill_fee_settings",
+      "name": "fees_update",
+      "command": "UPDATE",
+      "roles": [
+        "bills_api"
+      ]
+    },
+    {
+      "table": "bill_fee_settings",
+      "name": "fees_write",
+      "command": "INSERT",
+      "roles": [
+        "bills_api"
+      ]
+    },
+    {
+      "table": "calc_last_run",
+      "name": "calc_last_run_own",
+      "command": "ALL",
+      "roles": [
+        "bills_api"
+      ]
+    },
+    {
+      "table": "deleted_bill_exports",
+      "name": "deleted_exports_owner",
+      "command": "ALL",
+      "roles": [
+        "bills_api"
+      ]
+    },
+    {
+      "table": "deleted_bill_exports",
+      "name": "deleted_exports_py",
+      "command": "INSERT",
+      "roles": [
+        "bills_py"
+      ]
+    },
+    {
+      "table": "notifications",
+      "name": "notifications_owner",
+      "command": "ALL",
+      "roles": [
+        "bills_api"
+      ]
+    },
+    {
+      "table": "sessions",
+      "name": "sessions_owner",
+      "command": "ALL",
+      "roles": [
+        "bills_api"
+      ]
+    },
+    {
+      "table": "subscription_log",
+      "name": "subscription_log_read",
+      "command": "SELECT",
+      "roles": [
+        "bills_api"
+      ]
+    },
+    {
+      "table": "tbill_purchases",
+      "name": "tbill_purchases_owner",
+      "command": "ALL",
+      "roles": [
+        "bills_api"
+      ]
+    },
+    {
+      "table": "tbill_purchases",
+      "name": "tbill_purchases_py",
+      "command": "ALL",
+      "roles": [
+        "bills_py"
+      ]
+    },
+    {
+      "table": "telegram_link_codes",
+      "name": "telegram_link_codes_owner",
+      "command": "ALL",
+      "roles": [
+        "bills_api"
+      ]
+    }
+  ],
+  "grants": [
+    {
+      "role": "bills_api",
+      "table": "access_codes",
+      "privilege": "INSERT"
+    },
+    {
+      "role": "bills_api",
+      "table": "access_codes",
+      "privilege": "SELECT"
+    },
+    {
+      "role": "bills_api",
+      "table": "access_codes",
+      "privilege": "UPDATE"
+    },
+    {
+      "role": "bills_api",
+      "table": "accounts",
+      "privilege": "DELETE"
+    },
+    {
+      "role": "bills_api",
+      "table": "accounts",
+      "privilege": "INSERT"
+    },
+    {
+      "role": "bills_api",
+      "table": "accounts",
+      "privilege": "SELECT"
+    },
+    {
+      "role": "bills_api",
+      "table": "accounts",
+      "privilege": "UPDATE"
+    },
+    {
+      "role": "bills_api",
+      "table": "admin_audit",
+      "privilege": "INSERT"
+    },
+    {
+      "role": "bills_api",
+      "table": "admin_audit",
+      "privilege": "SELECT"
+    },
+    {
+      "role": "bills_api",
+      "table": "api_throttle",
+      "privilege": "DELETE"
+    },
+    {
+      "role": "bills_api",
+      "table": "api_throttle",
+      "privilege": "INSERT"
+    },
+    {
+      "role": "bills_api",
+      "table": "api_throttle",
+      "privilege": "SELECT"
+    },
+    {
+      "role": "bills_api",
+      "table": "api_throttle",
+      "privilege": "UPDATE"
+    },
+    {
+      "role": "bills_api",
+      "table": "app_settings",
+      "privilege": "SELECT"
+    },
+    {
+      "role": "bills_api",
+      "table": "auth_throttle",
+      "privilege": "DELETE"
+    },
+    {
+      "role": "bills_api",
+      "table": "auth_throttle",
+      "privilege": "INSERT"
+    },
+    {
+      "role": "bills_api",
+      "table": "auth_throttle",
+      "privilege": "SELECT"
+    },
+    {
+      "role": "bills_api",
+      "table": "auth_throttle",
+      "privilege": "UPDATE"
+    },
+    {
+      "role": "bills_api",
+      "table": "bill_fee_settings",
+      "privilege": "INSERT"
+    },
+    {
+      "role": "bills_api",
+      "table": "bill_fee_settings",
+      "privilege": "SELECT"
+    },
+    {
+      "role": "bills_api",
+      "table": "bill_fee_settings",
+      "privilege": "UPDATE"
+    },
+    {
+      "role": "bills_api",
+      "table": "calc_last_run",
+      "privilege": "INSERT"
+    },
+    {
+      "role": "bills_api",
+      "table": "calc_last_run",
+      "privilege": "SELECT"
+    },
+    {
+      "role": "bills_api",
+      "table": "calc_last_run",
+      "privilege": "UPDATE"
+    },
+    {
+      "role": "bills_api",
+      "table": "cbe_t_bills",
+      "privilege": "SELECT"
+    },
+    {
+      "role": "bills_api",
+      "table": "deleted_bill_exports",
+      "privilege": "DELETE"
+    },
+    {
+      "role": "bills_api",
+      "table": "deleted_bill_exports",
+      "privilege": "INSERT"
+    },
+    {
+      "role": "bills_api",
+      "table": "deleted_bill_exports",
+      "privilege": "SELECT"
+    },
+    {
+      "role": "bills_api",
+      "table": "notifications",
+      "privilege": "INSERT"
+    },
+    {
+      "role": "bills_api",
+      "table": "notifications",
+      "privilege": "SELECT"
+    },
+    {
+      "role": "bills_api",
+      "table": "notifications",
+      "privilege": "UPDATE"
+    },
+    {
+      "role": "bills_api",
+      "table": "sessions",
+      "privilege": "DELETE"
+    },
+    {
+      "role": "bills_api",
+      "table": "sessions",
+      "privilege": "INSERT"
+    },
+    {
+      "role": "bills_api",
+      "table": "sessions",
+      "privilege": "SELECT"
+    },
+    {
+      "role": "bills_api",
+      "table": "sessions",
+      "privilege": "UPDATE"
+    },
+    {
+      "role": "bills_api",
+      "table": "subscription_log",
+      "privilege": "INSERT"
+    },
+    {
+      "role": "bills_api",
+      "table": "subscription_log",
+      "privilege": "SELECT"
+    },
+    {
+      "role": "bills_api",
+      "table": "tbill_purchases",
+      "privilege": "DELETE"
+    },
+    {
+      "role": "bills_api",
+      "table": "tbill_purchases",
+      "privilege": "INSERT"
+    },
+    {
+      "role": "bills_api",
+      "table": "tbill_purchases",
+      "privilege": "SELECT"
+    },
+    {
+      "role": "bills_api",
+      "table": "tbill_purchases",
+      "privilege": "UPDATE"
+    },
+    {
+      "role": "bills_api",
+      "table": "telegram_link_codes",
+      "privilege": "DELETE"
+    },
+    {
+      "role": "bills_api",
+      "table": "telegram_link_codes",
+      "privilege": "INSERT"
+    },
+    {
+      "role": "bills_api",
+      "table": "telegram_link_codes",
+      "privilege": "SELECT"
+    },
+    {
+      "role": "bills_api",
+      "table": "telegram_link_codes",
+      "privilege": "UPDATE"
+    }
+  ],
+  "functions": [
+    {
+      "name": "accounts_guard_privileged_columns",
+      "args": "",
+      "securityDefiner": true
+    },
+    {
+      "name": "admin_client_stats",
+      "args": "",
+      "securityDefiner": true
+    },
+    {
+      "name": "alert_recipients",
+      "args": "",
+      "securityDefiner": true
+    },
+    {
+      "name": "app_account_id",
+      "args": "",
+      "securityDefiner": false
+    },
+    {
+      "name": "app_account_id_by_google_sub",
+      "args": "subject text",
+      "securityDefiner": true
+    },
+    {
+      "name": "app_account_id_by_telegram_code",
+      "args": "link_code_hash text",
+      "securityDefiner": true
+    },
+    {
+      "name": "app_is_admin",
+      "args": "",
+      "securityDefiner": true
+    },
+    {
+      "name": "app_setting",
+      "args": "p_key text",
+      "securityDefiner": true
+    },
+    {
+      "name": "app_telegram_chat_owner",
+      "args": "chat_id text",
+      "securityDefiner": true
+    },
+    {
+      "name": "auction_date_key",
+      "args": "input text",
+      "securityDefiner": false
+    },
+    {
+      "name": "customer_gate_open",
+      "args": "",
+      "securityDefiner": true
+    },
+    {
+      "name": "expire_lapsed_subscriptions",
+      "args": "p_today date, p_grace_days integer",
+      "securityDefiner": true
+    },
+    {
+      "name": "issue_code_for",
+      "args": "p_account uuid, p_hash text, p_ttl_hours integer, p_grant_days integer",
+      "securityDefiner": true
+    },
+    {
+      "name": "log_subscription_change",
+      "args": "",
+      "securityDefiner": true
+    },
+    {
+      "name": "next_bill_id",
+      "args": "",
+      "securityDefiner": true
+    },
+    {
+      "name": "notify_subscription_extended",
+      "args": "p_account uuid, p_until date",
+      "securityDefiner": true
+    },
+    {
+      "name": "notify_subscription_extended_once",
+      "args": "p_account uuid, p_until date",
+      "securityDefiner": true
+    },
+    {
+      "name": "purge_auth_throttle",
+      "args": "p_days integer",
+      "securityDefiner": true
+    },
+    {
+      "name": "purge_expired_bill_exports",
+      "args": "p_days integer",
+      "securityDefiner": true
+    },
+    {
+      "name": "purge_expired_trash",
+      "args": "p_days integer",
+      "securityDefiner": true
+    },
+    {
+      "name": "revoke_account_sessions",
+      "args": "p_account uuid",
+      "securityDefiner": true
+    },
+    {
+      "name": "set_app_setting",
+      "args": "p_key text, p_value text, p_actor uuid",
+      "securityDefiner": true
+    },
+    {
+      "name": "warn_expiring_subscriptions",
+      "args": "p_today date, p_warn_days integer",
+      "securityDefiner": true
+    }
+  ],
+  "roles": [
+    "bills_api"
+  ]
+}

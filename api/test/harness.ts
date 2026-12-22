@@ -75,13 +75,14 @@ export async function migrated(options: { except?: string[] } = {}): Promise<PGl
       );
     }
   }
-  // The Worker's role, as the console grants it: the tables it may touch, and
-  // nothing more. Rows are still governed by the policies in 002 and 004.
-  await db.exec(`
-    grant select, insert, update, delete on all tables in schema public to bills_api;
-    grant usage, select on all sequences in schema public to bills_api;
-    grant execute on all functions in schema public to bills_api;
-  `);
+  // Row 50: nothing is granted here any more.
+  //
+  // This used to grant bills_api everything on every table, sequence and function,
+  // so a migration that forgot a grant was invisible: the suite passed on a schema
+  // the Worker could not actually use, and the gap only showed up in production as
+  // a 500. The grants now come from the migration chain, which is where they belong
+  // (sql/049_api_grants.sql is the explicit list), and a missing one fails a test
+  // here instead of a customer there.
   return db;
 }
 

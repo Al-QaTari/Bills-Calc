@@ -109,7 +109,17 @@ describe('the key carries the rights the body was built under', () => {
   });
 
   it('keeps two accounts on different keys', () => {
-    expect(snapshotKey(USER, '2026-12-15|active|-')).not.toBe(snapshotKey('other', '2026-12-15|active|-'));
+    expect(snapshotKey(USER, '2026-12-15|active|-', '0')).not.toBe(
+      snapshotKey('other', '2026-12-15|active|-', '0'),
+    );
+  });
+
+  it('keeps two generations of one account on different keys', () => {
+    // Row 10: a copy published under the generation a reader started in can never
+    // be found by a reader that started after the write that bumped it.
+    expect(snapshotKey(USER, '2026-12-15|active|-', '4')).not.toBe(
+      snapshotKey(USER, '2026-12-15|active|-', '5'),
+    );
   });
 });
 

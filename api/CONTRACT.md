@@ -54,6 +54,7 @@ Errors:
 | Method | Path | Who | Purpose |
 |---|---|---|---|
 | GET | `/v1/health` | anyone | liveness, no database touch |
+| GET | `/v1/health/db` | anyone | readiness: the same answer plus one real statement against the database |
 | GET | `/v1/feed` | anyone | the public market feed: cacheable (`public, max-age=300`) and limited to 60 requests a minute per address, answered `429 rate_limited` beyond that |
 | POST | `/v1/auth/google` | anyone | exchange Google ID token for a session |
 | POST | `/v1/auth/code` | pending account | claim the one-day code, activate |
@@ -186,7 +187,7 @@ rule as the account block) and, when that client is holding a live code, `codeEx
   "notifications": {
     "telegramStatus": "متوقف", "lastLogin": "9:12 مساءً", "lastLoginAt": "2026-12-10T19:12:00Z",
     "devicesCount": 1, "sessionsCount": 3, "sessionLifetimeDays": 7,
-    "phoneAlertsEnabled": false, "unreadCount": 2,
+    "prefs": {"market": true, "maturity": true}, "unreadCount": 2,
     "items": [{"category": "security", "title": "دخول جديد من جهاز مختلف", "subtitle": "…", "tone": "unread", "linkLabel": "الأجهزة والجلسات"}]
   },
   "admin": null,
@@ -245,14 +246,17 @@ that sets neither, is `400 invalid_input`.
 The same two values also arrive in the snapshot's `notifications.prefs`, so the screen renders the
 switches without a second call. Defaults are `true` for every account.
 
-Enforced at the sender, not at the screen: every account-targeted Telegram message goes through one
-function that refuses to send a `market` or `maturity` message whose switch is off, so a switched-off
-kind makes no Telegram call at all. Both switches are honoured by the senders that exist today, for the account
-that owns them: the scheduled maturity-alert job (scripts/ledger_maturity_alert.py) and the scraper's
-yield-alert sender (update_data.py) each read the stored value before they build or send anything, so a
-switch that is off means no message and no "sent" mark. The per-customer alert sender that would
-deliver to customers does not exist yet; when it lands it must go through the same check, and until
-then these two senders are his own account's.
+Enforced at the sender, not at the screen. In the Worker every account-targeted Telegram message goes
+through `sendAccountAlert` (api/src/telegram.ts), which refuses to send a `market` or `maturity`
+message whose switch is off, so a switched-off kind makes no Telegram call at all.
+
+On the Python side the per-customer sender exists: `alert_fanout.py` reads the recipients from
+`accounts` (one query), skips an account with no linked chat or with that kind switched off, skips
+`suspended`/`blocked`/`pendingApproval` accounts, and keeps the old single-chat behaviour as the
+fallback when `accounts` cannot be read. Both the scheduled maturity-alert job
+(scripts/ledger_maturity_alert.py) and the scraper's yield-alert sender (update_data.py) go through it
+and read the stored value before they build or send anything, so a switch that is off means no message
+and no "sent" mark. A failure for one account does not stop the others and is not marked as sent.
 
 ## Read-only after the grace month (added with patch 3)
 
@@ -355,6 +359,19 @@ The tables stay where they are; three things get added:
 - **10-minute freshness** as main decided, with the snapshot cached on the device so a cold open is instant and then refreshes.
 - **`/v1/health` never touches the database**, so it answers even when Neon is asleep or suspended. That is how we tell "the API is up, the data is not" apart from "everything is down".
 
+### Readiness: `/v1/health/db`
+
+`GET /v1/health/db` is the one health route that opens a connection. It runs a single statement
+(`select 1`) through the same client every handler uses and answers
+`200 {"status":"ok","database":"ok","time":"..."}`, or
+`503 {"status":"error","database":"unreachable","error":"<error class>","time":"..."}`.
+
+It exists because the post-deploy smoke test only called `/v1/health`, so a Worker deployed with a bad
+connection string, a suspended Neon project or a missing migration passed every check. It needs no
+token, returns no data, and never includes the connection string or a driver message: only the error's
+class name. `api/scripts/smoke.mjs` calls it after every deploy and waits up to 30 seconds for the new
+version to answer.
+
 ## 8. Not in v1
 
 Share-as-image, tenor comparison screen data, other instruments, Android push, Telegram (phase 2), and
@@ -413,7 +430,7 @@ Base URL: `https://bills-calc-api.moha2100cgc.workers.dev/v1`
 - All timestamps are RFC 3339 UTC.
 - Money is a JSON number in EGP, already rounded to 2 decimals. Yields are numbers with 3 decimals.
 - Every error is `{"error": {"code": "...", "message": "..."}}`. `code` is stable and branchable; `message` is a short formal Arabic sentence the app may show as-is.
-- Auth: `Authorization: Bearer <sessionToken>` on everything except `/health`, `/auth/google` and `/auth/verify`.
+- Auth: `Authorization: Bearer <sessionToken>` on everything except `/health`, `/health/db`, `/auth/google` and `/telegram/webhook/{secret}` (Telegram's own secret header). `/auth/verify` no longer exists: it was removed before the Worker shipped.
 - After any mutation the response contains a fresh `snapshot` in exactly the same shape as `GET /snapshot`, so the app replaces its state and never merges.
 
 ## Auth
@@ -578,8 +595,11 @@ save the bytes it gets; it does not build the file. Columns, in order: رقم ا
 {
   "telegramStatus": "متوقف",
   "lastLoginAt": "2026-12-10T19:12:00Z",
+  "lastLogin": "21:12",
   "devicesCount": 2,
-  "phoneAlertsEnabled": false,
+  "sessionsCount": 2,
+  "sessionLifetimeDays": 7,
+  "prefs": {"market": true, "maturity": true},
   "unreadCount": 1,
   "items": [
     {"category": "security", "title": "دخول جديد من جهاز مختلف", "subtitle": "...", "tone": "unread", "createdAt": "2026-12-10T19:12:00Z"}
@@ -592,8 +612,14 @@ save the bytes it gets; it does not build the file. Columns, in order: رقم ا
   workflows, a login). The app renders them as they are.
 - `lastLoginAt` is the login before the current one, as an ISO timestamp; the app formats it. It is
   `null` on a first login.
-- `devicesCount` counts sessions seen in the last 7 days.
-- `phoneAlertsEnabled` is `false` until push exists; do not build a toggle for it yet.
+- `devicesCount` counts the distinct devices behind the sessions that are still valid;
+  `sessionsCount` counts the live sign-ins themselves. `sessionLifetimeDays` is how long one lasts, so
+  the screen can say it without hard-coding 7.
+- `prefs` is the same pair `GET /v1/account/notifications/prefs` returns, so the switches render from
+  the snapshot. `lastLogin` is the legacy display string of `lastLoginAt`.
+- There is no `phoneAlertsEnabled`: it used to be sent as a constant `false` with no server-side fact
+  behind it, so it is absent rather than always lying. A client that decodes a missing key as `false`
+  sees what it saw before.
 
 ## `admin` block (null for everyone but him)
 
@@ -603,13 +629,18 @@ save the bytes it gets; it does not build the file. Columns, in order: رقم ا
   "code": {"clientName": "...", "issuedAt": "...", "expiresAt": "..."},
   "clients": [
     {
-      "accountId": "...", "name": "محمد القطري", "state": "active", "isAdmin": true, "isMe": true,
-      "paidUntil": null, "billsCount": 2, "nominal": 750000, "canSuspend": false
+      "accountId": "...", "name": "محمد القطري", "email": "m@example.com", "state": "active",
+      "status": "active", "detail": "أدمن · 750,000 اسمي", "isAdmin": true, "isMe": true,
+      "paidUntil": null, "paidDaysLeft": null, "codeExpiresAt": null, "codeDaysLeft": null,
+      "billsCount": 2, "nominal": 750000, "canSuspend": false
     }
   ]
 }
 ```
 
+- `status` is the older three-value vocabulary (`active`, `codeIssued`, `suspended`) and `state` is
+  the truth; `detail` is the one-line summary the panel renders, and `paidDaysLeft`/`codeDaysLeft`
+  are the countdowns so the app does not subtract timestamps on its own clock.
 - `code` is `null` when nothing is outstanding. **It never contains the digits**: the plain code is
   returned once, by the call that issued it, and only its hash is stored. The app shows the code on
   the screen that generated it and shows "••••••" everywhere else.

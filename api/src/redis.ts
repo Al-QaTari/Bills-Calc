@@ -61,16 +61,51 @@ export async function cacheDelete(env: Env, key: string): Promise<void> {
 }
 
 /**
- * The snapshot key for one account, scoped to the rights it was built under.
+ * The snapshot key for one account, scoped to the rights it was built under and to
+ * the generation of that account's data.
  *
- * The body carries the account's access (`readOnly` or `readWrite`, and the state
- * behind it). A cached copy built before the Cairo midnight that ends a grace
- * month would still say `readWrite` after it, so the key carries the Cairo day,
- * the effective state and the paid date: a new day, a renewal or a suspension is
- * a different key, and the old entry can only expire.
+ * Two things can make a cached copy wrong, and the key answers both:
  *
- * One key per account, never shared.
+ * 1. The body carries the account's access (`readOnly` or `readWrite`, and the state
+ *    behind it). A cached copy built before the Cairo midnight that ends a grace
+ *    month would still say `readWrite` after it, so the key carries the Cairo day,
+ *    the effective state and the paid date: a new day, a renewal or a suspension is
+ *    a different key.
+ * 2. The rows themselves. A reader can start before a write commits, finish after
+ *    it, and publish what it read - a copy older than the write, living for its
+ *    whole lifetime. The generation is bumped once per commit (below), so every
+ *    entry written under the old generation is unreachable the moment the bump
+ *    lands, and can only expire.
+ *
+ * One key per account and generation, never shared.
  */
-export function snapshotKey(accountId: string, rights: string): string {
-  return `bills:snapshot:${accountId}:${rights}`;
+export function snapshotKey(accountId: string, rights: string, generation: string | number): string {
+  return `bills:snapshot:${accountId}:${rights}:${generation}`;
+}
+
+/** The counter a write bumps: one per account, never shared. */
+export function snapshotGenerationKey(accountId: string): string {
+  return `bills:snapshot-generation:${accountId}`;
+}
+
+/** The generation a reader builds and looks up its key under. Missing means zero. */
+export async function cacheGeneration(env: Env, accountId: string): Promise<string> {
+  if (!cacheEnabled(env)) return '0';
+  const value = await cacheGet(env, snapshotGenerationKey(accountId));
+  const trimmed = (value ?? '').trim();
+  return /^\d+$/.test(trimmed) ? trimmed : '0';
+}
+
+/**
+ * A write landed: move the account to the next generation.
+ *
+ * Bumping instead of deleting is what closes the race. A delete can be undone by a
+ * reader that started before the commit and stores its stale copy afterwards; a
+ * bump cannot, because that reader stores under the generation it started in, and
+ * every reader after the commit looks under the next one. The old entries expire
+ * on their own twenty-second TTL.
+ */
+export async function cacheBumpGeneration(env: Env, accountId: string): Promise<void> {
+  if (!cacheEnabled(env)) return;
+  await call(env, `/incr/${encodeURIComponent(snapshotGenerationKey(accountId))}`, { method: 'POST' });
 }

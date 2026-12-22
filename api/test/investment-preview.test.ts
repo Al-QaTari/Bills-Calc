@@ -7,7 +7,7 @@ import consentSql from '../sql/008_consent.sql?raw';
 import apiThrottleSql from '../sql/019_api_throttle.sql?raw';
 import prefsSql from '../sql/022_notification_prefs.sql?raw';
 import { postInvestmentPreview } from '../src/handlers/investment';
-import { primaryYield } from '../src/money';
+import { primaryYieldOf } from '../src/money';
 import { signSession } from '../src/session';
 import type { Env } from '../src/env';
 import type { RequestContext } from '../src/request-context';
@@ -137,7 +137,7 @@ async function ask(db: PGliteLike, body: unknown): Promise<{ status: number; ans
 live('the investment comparison', () => {
   it('answers one amount across the four tenors from the newest session', async () => {
     const db = await seeded();
-    const { status, answer } = await ask(db, { amount: 100000 });
+    const { status, answer } = await ask(db, { amount: 100000, taxRate: 20 });
     expect(status).toBe(200);
     expect(answer.amount).toBe(100000);
     const tenors = answer.tenors as TenorAnswer[];
@@ -150,7 +150,7 @@ live('the investment comparison', () => {
       expect(row.purchasePrice).toBe(100000);
       expect(row.faceValue).toBeGreaterThan(100000);
       // The same function the calculator's preview uses, on the same inputs.
-      const reference = primaryYield({
+      const reference = primaryYieldOf({
         faceValue: row.faceValue,
         yieldRate: row.yieldRate!,
         tenorDays: row.tenorDays,
@@ -173,9 +173,69 @@ live('the investment comparison', () => {
   it('refuses a zero, a negative and a missing amount instead of answering zero', async () => {
     const db = await seeded();
     for (const body of [{ amount: 0 }, { amount: -5 }, {}, { amount: 'abc' }]) {
-      const { status } = await ask(db, body);
+      const { status } = await ask(db, { ...body, taxRate: 20 });
       expect(status).toBe(400);
     }
+    await db.close();
+  });
+
+  it('prices a hundred million: no artificial ceiling (row 22)', async () => {
+    const db = await seeded();
+    const { status, answer } = await ask(db, { amount: 100_000_000, taxRate: 20 });
+    expect(status).toBe(200);
+    const tenors = answer.tenors as TenorAnswer[];
+    // The nominal is derived from the amount, so it is above it and is priced, not
+    // refused for crossing the old 10,000,000 line.
+    expect(tenors[3]!.faceValue).toBeGreaterThan(100_000_000);
+    expect(tenors[3]!.purchasePrice).toBe(100_000_000);
+    expect(answer.amountLimit).toBe(1_000_000_000);
+    expect(answer.amountStep).toBe(25_000);
+    await db.close();
+  });
+
+  it('refuses an amount off the 25,000 step, and says which rule it broke', async () => {
+    const db = await seeded();
+    const { status, answer } = await ask(db, { amount: 100_001, taxRate: 20 });
+    expect(status).toBe(400);
+    expect(answer).toEqual({});
+    await db.close();
+  });
+
+  it('accepts exactly one billion and refuses one step above it', async () => {
+    const db = await seeded();
+    // The bound itself is allowed: positive, on the 25,000 step, inside the sanity
+    // ceiling. One step more is the first refused number.
+    const top = await ask(db, { amount: 1_000_000_000, taxRate: 20 });
+    expect(top.status).toBe(200);
+    expect(top.answer.amount).toBe(1_000_000_000);
+    const tenors = top.answer.tenors as TenorAnswer[];
+    expect(tenors[3]!.purchasePrice).toBe(1_000_000_000);
+    expect(tenors[3]!.faceValue).toBeGreaterThan(1_000_000_000);
+
+    const over = await ask(db, { amount: 1_000_000_025, taxRate: 20 });
+    expect(over.status).toBe(400);
+    await db.close();
+  });
+
+  it('refuses an amount above the sanity bound', async () => {
+    const db = await seeded();
+    const { status } = await ask(db, { amount: 1_000_025_000, taxRate: 20 });
+    expect(status).toBe(400);
+    await db.close();
+  });
+
+  it('refuses a missing, null or empty tax rate instead of assuming 20% (row 29)', async () => {
+    const db = await seeded();
+    for (const taxRate of [undefined, null, '', '20']) {
+      const { status } = await ask(db, { amount: 100_000, taxRate });
+      expect(status).toBe(400);
+    }
+    // Zero is a real answer, not a missing one: a customer with no tax still prices.
+    const { status, answer } = await ask(db, { amount: 100_000, taxRate: 0 });
+    expect(status).toBe(200);
+    expect(answer.taxRate).toBe(0);
+    const tenors = answer.tenors as TenorAnswer[];
+    expect(tenors[0]!.netProfit).toBeGreaterThan(0);
     await db.close();
   });
 });

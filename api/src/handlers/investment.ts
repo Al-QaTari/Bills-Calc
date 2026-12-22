@@ -4,12 +4,14 @@ import { json, readJson } from '../http';
 import { calculateFeeSettings, readFeeSettings } from '../fee-settings';
 import { TENORS, cairoToday } from '../market';
 import {
+  AMOUNT_STEP,
   FACE_VALUE_MAX,
+  assertAmountInput,
   feesTotal,
   maturityDate,
   netAfterFees,
   netAtMaturity,
-  primaryYield,
+  primaryYieldOf,
   round2,
 } from '../money';
 import type { RequestContext } from '../request-context';
@@ -31,10 +33,14 @@ interface Body {
 }
 
 /**
- * Row 22: the preview advertised 100,000,000 while the money functions refuse a
- * nominal above FACE_VALUE_MAX (10,000,000, from constants.py). So the card
- * accepted an amount the calculator below it would not price. One cap, the one
- * the arithmetic already enforces.
+ * Row 22: no artificial ceiling, one rule, said the way it is.
+ *
+ * The card used to advertise 100,000,000 while the money functions refused a nominal
+ * above 10,000,000 - so the advertised limit could never be reached, and the
+ * refusal named a field the customer never typed. His decision (22 December): drop
+ * the artificial ceiling entirely. The rule is the one a treasury bill follows,
+ * positive and a multiple of 25,000, with a single sanity bound at a billion so a
+ * mistyped number cannot produce an absurd answer. A hundred million prices.
  */
 export const AMOUNT_MAX = FACE_VALUE_MAX;
 
@@ -45,23 +51,20 @@ export async function postInvestmentPreview(
 ): Promise<Response> {
   const account = requireReadable(await requireSession(request, env, ctx));
   const body = (await readJson<Body>(request)) ?? {};
-  const amount = Number(body.amount);
-  if (!Number.isFinite(amount) || amount <= 0) {
-    throw new ApiError(400, 'invalid_input', 'أدخل مبلغًا صحيحًا أكبر من صفر.');
-  }
-  // A large amount is not an invalid one: it is above what the preview will price,
-  // and saying "enter an amount greater than zero" to someone who typed 100 million
-  // is the misleading part. The cap gets its own answer, and the message names it.
-  if (amount > AMOUNT_MAX) {
+  // Row 22: positive, a multiple of 25,000, sanity-bounded at a billion. The same
+  // function every other route uses, so the rule cannot differ between screens.
+  const amount = assertAmountInput(typeof body.amount === 'number' ? body.amount : Number(body.amount), 'المبلغ');
+  // Row 29: an empty or missing tax rate is refused, not silently answered with 20%.
+  // A card that says "tax 20%" while the caller never sent one is a number the
+  // customer did not ask for and cannot see the source of, and an empty string
+  // arrived as 0% - two different silent answers from the same mistake.
+  const taxRate = body.taxRate;
+  if (typeof taxRate !== 'number' || !Number.isFinite(taxRate) || taxRate < 0 || taxRate > 100) {
     throw new ApiError(
       400,
-      'amount_above_limit',
-      `أقصى مبلغ للمعاينة ${AMOUNT_MAX.toLocaleString('en-US')} جنيه.`,
+      'tax_rate_required',
+      'أرسل نسبة الضريبة صراحةً (رقم من 0 إلى 100).',
     );
-  }
-  const taxRate = body.taxRate === undefined || body.taxRate === null ? 20 : Number(body.taxRate);
-  if (!Number.isFinite(taxRate) || taxRate < 0 || taxRate > 100) {
-    throw new ApiError(400, 'invalid_input', 'نسبة الضريبة غير صالحة.');
   }
 
   const today = cairoToday();
@@ -86,7 +89,9 @@ export async function postInvestmentPreview(
     // purchase price and gives the tax and the fees from it.
     const denominator = 1 + ((row.yield / 100) * tenorDays) / 365;
     const faceValue = round2(amount * denominator);
-    const result = primaryYield({
+    // The nominal here is derived from a valid amount, not typed: it is priced, not
+    // re-validated against the input rule (row 22).
+    const result = primaryYieldOf({
       faceValue,
       yieldRate: row.yield,
       tenorDays,
@@ -118,6 +123,9 @@ export async function postInvestmentPreview(
 
   return json({
     amount: round2(amount),
+    // The rule, for a screen that prints it instead of a number it was built with.
+    amountLimit: AMOUNT_MAX,
+    amountStep: AMOUNT_STEP,
     taxRate,
     asOf: today,
     tenors,

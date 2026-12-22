@@ -1,4 +1,5 @@
 import { ApiError } from './errors';
+import { groupThousands } from './format';
 
 /**
  * The money formulas, ported from treasury_core/calculations.py and ledger.py.
@@ -11,9 +12,52 @@ import { ApiError } from './errors';
  */
 
 export const DAYS_IN_YEAR = 365;
-/** ح٠٨: the largest nominal the app accepts, from constants.py (MAX = 10,000,000). */
-export const FACE_VALUE_MAX = 10_000_000;
+/**
+ * ح٠٨, and row 22: the largest amount or nominal any route will calculate.
+ *
+ * This used to be 10,000,000, copied from constants.py, and it was the ceiling that
+ * actually blocked: a customer who wanted to price 100 million was refused, and the
+ * preview's own advertised limit could never be reached because the nominal it
+ * derived from that amount was rejected first. His decision on 22 December: no
+ * artificial ceiling. The rule is positive and a multiple of 25,000 (a treasury
+ * bill is issued in those steps), with one sanity bound at a billion so a mistyped
+ * number cannot turn into an absurd answer.
+ */
+export const FACE_VALUE_MAX = 1_000_000_000;
+/** The step every amount and nominal must sit on: bills are issued in 25,000s. */
+export const AMOUNT_STEP = 25_000;
+/** Kept for callers that read it; nothing defaults to it any more (row 29). */
 export const DEFAULT_TAX_RATE = 20;
+
+/**
+ * The one rule for a typed amount or nominal (row 22).
+ *
+ * Positive, a multiple of 25,000, and no higher than the sanity bound. The message
+ * names the rule, because "قيمة غير صالحة" on a field the customer did type is the
+ * answer that made the old ceiling confusing.
+ */
+export function assertAmountInput(value: unknown, field: string): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+    throw new ApiError(400, 'invalid_input', `أدخل ${field} بمبلغ صحيح أكبر من صفر.`);
+  }
+  if (value > FACE_VALUE_MAX) {
+    throw new ApiError(
+      400,
+      'amount_above_limit',
+      `أقصى مبلغ ${groupThousands(FACE_VALUE_MAX)} جنيه.`,
+    );
+  }
+  // In piasters, so a float that is a hair under 25,000.00 is not rounded in.
+  const piasters = Math.round(value * 100);
+  if (piasters % (AMOUNT_STEP * 100) !== 0) {
+    throw new ApiError(
+      400,
+      'amount_step',
+      `المبلغ لازم يكون من مضاعفات ${groupThousands(AMOUNT_STEP)} جنيه، بحد أقصى ${groupThousands(FACE_VALUE_MAX)} جنيه.`,
+    );
+  }
+  return value;
+}
 
 export const PURCHASE_FEE_RATE = 0.000025; // 2.5 per 100,000
 export const PURCHASE_FEE_CAP = 1000;
@@ -106,7 +150,10 @@ function assertNumber(
 
 export function validatePrimaryInput(input: PrimaryInput): PrimaryInput {
   return {
-    // ح٠٨: a ceiling on the nominal, the same 10,000,000 the desktop app allows.
+    // ح٠٨, row 22: positive, and bounded only by the sanity ceiling. The 25,000 step
+    // is an input rule for the routes that take a typed amount (assertAmountInput),
+    // not a property of the arithmetic: the reference tests price odd values, and a
+    // nominal derived from an amount is not a typed one.
     faceValue: assertNumber(input.faceValue, 'faceValue', {
       min: 0,
       exclusiveMin: true,
@@ -118,8 +165,14 @@ export function validatePrimaryInput(input: PrimaryInput): PrimaryInput {
   };
 }
 
-export function primaryYield(raw: PrimaryInput): PrimaryResult {
-  const input = validatePrimaryInput(raw);
+/**
+ * The arithmetic alone, for a nominal this code derived rather than received.
+ *
+ * The investment preview grows a face value out of the amount the customer typed.
+ * That nominal is a consequence of a valid amount, not an input of its own, so it
+ * is priced here without being put through the input rule a second time (row 22).
+ */
+export function primaryYieldOf(input: PrimaryInput): PrimaryResult {
   const denominator = 1 + ((input.yieldRate / 100) * input.tenorDays) / DAYS_IN_YEAR;
   if (denominator <= 0) {
     throw new ApiError(400, 'invalid_input', 'قيمة المقام غير صالحة في حساب سعر الشراء');
@@ -139,6 +192,10 @@ export function primaryYield(raw: PrimaryInput): PrimaryResult {
     totalPayout: input.faceValue,
     realProfitPercent,
   };
+}
+
+export function primaryYield(raw: PrimaryInput): PrimaryResult {
+  return primaryYieldOf(validatePrimaryInput(raw));
 }
 
 /**

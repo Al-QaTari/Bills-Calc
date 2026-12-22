@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  assertAmountInput,
   custodyFee,
   daysBetween,
   maturityDate,
@@ -255,9 +256,21 @@ describe('dates', () => {
   });
 });
 
-describe('ح٠٨: the nominal has a ceiling', () => {
-  it('refuses a nominal above ten million', () => {
-    expect(() => primaryYield({ faceValue: 10_000_001, yieldRate: 25, tenorDays: 91, taxRate: 20 })).toThrow();
-    expect(primaryYield({ faceValue: 10_000_000, yieldRate: 25, tenorDays: 91, taxRate: 20 }).purchasePrice).toBeGreaterThan(0);
+describe('ح٠٨ and row 22: one sanity ceiling, no artificial one', () => {
+  it('prices a hundred million, and refuses only nonsense', () => {
+    // His decision, 22 December: the old 10,000,000 ceiling blocked a real
+    // calculation. It is gone; a billion is the only bound, and it is a sanity one.
+    expect(primaryYield({ faceValue: 100_000_000, yieldRate: 25, tenorDays: 91, taxRate: 20 }).purchasePrice).toBeGreaterThan(0);
+    expect(primaryYield({ faceValue: 1_000_000_000, yieldRate: 25, tenorDays: 91, taxRate: 20 }).purchasePrice).toBeGreaterThan(0);
+    expect(() => primaryYield({ faceValue: 1_000_000_001, yieldRate: 25, tenorDays: 91, taxRate: 20 })).toThrow();
+  });
+
+  it('requires a typed amount to sit on the 25,000 step', () => {
+    expect(assertAmountInput(25_000, 'المبلغ')).toBe(25_000);
+    expect(assertAmountInput(100_000_000, 'المبلغ')).toBe(100_000_000);
+    expect(() => assertAmountInput(30_000, 'المبلغ')).toThrow();
+    expect(() => assertAmountInput(0, 'المبلغ')).toThrow();
+    expect(() => assertAmountInput(-25_000, 'المبلغ')).toThrow();
+    expect(() => assertAmountInput(1_000_025_000, 'المبلغ')).toThrow();
   });
 });

@@ -28,7 +28,7 @@ describe('a bill id from the path', () => {
 });
 
 describe('a database refusal, said plainly', () => {
-  it('names the column that was missing', () => {
+  it('answers a stable code, and keeps the column out of the response (row 56)', () => {
     const error = Object.assign(
       new Error('null value in column "fees_confirmed" of relation "tbill_purchases" violates not-null constraint'),
       { code: '23502', column: 'fees_confirmed' },
@@ -36,8 +36,9 @@ describe('a database refusal, said plainly', () => {
     const mapped = mapDatabaseError(error)!;
     expect(mapped.status).toBe(500);
     expect(mapped.code).toBe('db_not_null');
-    expect(mapped.message).toContain('fees_confirmed');
-    expect(mapped.extra).toEqual({ column: 'fees_confirmed' });
+    // The schema's own names go to the log, never into the answer (row 56).
+    expect(mapped.message).not.toContain('fees_confirmed');
+    expect(mapped.extra).toEqual({});
   });
 
   it('still finds the column when the driver only puts it in the message', () => {
@@ -45,7 +46,8 @@ describe('a database refusal, said plainly', () => {
       code: '23502',
       message: 'null value in column "id" of relation "tbill_purchases" violates not-null constraint',
     })!;
-    expect(mapped.message).toContain('id');
+    expect(mapped.code).toBe('db_not_null');
+    expect(mapped.message).not.toContain('id');
   });
 
   it('reports a duplicate as a conflict, not as a crash', () => {
@@ -56,7 +58,7 @@ describe('a database refusal, said plainly', () => {
     })!;
     expect(mapped.status).toBe(409);
     expect(mapped.code).toBe('db_conflict');
-    expect(mapped.message).toContain('tbill_purchases_pkey');
+    expect(mapped.message).not.toContain('tbill_purchases_pkey');
   });
 
   it('leaves every other error alone', () => {
