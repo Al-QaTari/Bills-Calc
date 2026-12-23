@@ -1,4 +1,4 @@
-import { afterCommit, withAccount, type Sql } from '../db';
+import { withAccount, type Sql } from '../db';
 import type { Env } from '../env';
 import type { RequestContext } from '../request-context';
 import { AUCTION_ROWS_LIMIT, SERIES_POINTS, TENORS, buildMarket, cairoToday, type AuctionRowInput } from '../market';
@@ -9,7 +9,15 @@ import { accountSummary } from '../accounts';
 import type { Account } from '../accounts';
 import { requireReadable, requireWritable, requireAdmin, requireSession } from './auth';
 import { rightsFingerprint } from '../accounts';
-import { cacheBumpGeneration, cacheEnabled, cacheGeneration, cacheDelete, cacheGet, cacheSuspended, cacheSet, snapshotKey } from '../redis';
+import { cacheEnabled, cacheDelete, cacheGet, cacheSet, snapshotKey } from '../redis';
+import {
+  bumpSnapshots,
+  generationRow,
+  readSnapshotGeneration,
+  tolerateMissingGeneration,
+} from '../snapshot-generation';
+
+export { bumpSnapshots, readSnapshotGeneration };
 import { readGate, readGateInTransaction } from '../gate';
 
 /**
@@ -439,17 +447,19 @@ export async function getSnapshot(request: Request, env: Env, ctx: RequestContex
   // The generation this read builds its key under. A write that commits while this
   // request is in flight bumps it, and the copy assembled below is then published
   // under the old generation, where nobody looks any more (row 10).
-  const generation = await cacheGeneration(env, account.id);
-  // `null` is the cache saying it cannot answer, not saying "nothing changed".
-  // A copy is only looked up when the generation is a fact: with Redis unreachable
-  // the answer is built from the database and nothing is published, which is
-  // slower and never wrong. The isolate that failed a bump stops reading the cache
-  // for a minute for the same reason - it knows it could not retire the copies it
-  // was serving.
-  const cacheUsable = generation !== null && !cacheSuspended();
-  const cacheKey = cacheUsable
-    ? snapshotKey(account.id, rightsFingerprint(account), generation)
-    : null;
+  // The generation is the database's answer now, read here and read again inside
+  // the transaction below. It used to be Redis's, bumped after the commit - and a
+  // bump that did not land left the old generation current, so the copy written
+  // under it was served as current until its TTL ran out. Nothing in the Worker
+  // could tell, because the thing that had to record the write was the thing that
+  // had failed. The counter in sql/049 moves in the write's own transaction, so a
+  // committed write cannot leave it behind, and a Redis failure can only miss.
+  const generation = await readSnapshotGeneration(ctx.db(), account.id);
+  // `null`: this database has no generation table yet, so no copy can be proven
+  // current. Nothing is read from the cache and nothing is published into it; the
+  // answer comes from the database until 049 lands.
+  const cacheKey =
+    generation === null ? null : snapshotKey(account.id, rightsFingerprint(account), generation);
   // The customer surface switch, which only the admin block reports. Read here
   // rather than inside the transaction below: a failed statement would abort the
   // whole snapshot, and a switch that cannot be read must never cost a screen.
@@ -469,7 +479,7 @@ export async function getSnapshot(request: Request, env: Env, ctx: RequestContex
   }
 
   // A read, plus one idempotent write (the session touch), so a single retry is safe.
-  const body = await withAccount(
+  const { body, generation: generationAtRead } = await withAccount(
     ctx.db(),
     account.id,
     async (tx) => {
@@ -479,7 +489,13 @@ export async function getSnapshot(request: Request, env: Env, ctx: RequestContex
           where id = $1::uuid and last_seen_at < now() - interval '1 hour'`,
         [session.claims.sid],
       );
-      return assemble(tx, account, { currentSessionId: session.claims.sid, multiAccountEnabled: gateOpen });
+      const body = await assemble(tx, account, { currentSessionId: session.claims.sid, multiAccountEnabled: gateOpen });
+      // Read after the assembly, in the same transaction: a write that committed
+      // while this body was being built has already moved the counter, so this
+      // copy is not published under a generation it no longer belongs to. `null`
+      // is a database that has not run sql/049 yet, and it publishes nothing.
+      const generation = await tolerateMissingGeneration(tx, () => generationRow(tx, account.id));
+      return { body, generation };
     },
     { retry: true },
   );
@@ -493,11 +509,8 @@ export async function getSnapshot(request: Request, env: Env, ctx: RequestContex
   // now bumped the counter, so this body may predate it and must not be stored -
   // it is still the right answer for this caller, because it was read from the
   // database after the request arrived, and the next request builds its own.
-  if (cacheUsable && cacheKey !== null && cacheEnabled(env)) {
-    const after = await cacheGeneration(env, account.id);
-    if (after !== null && after === generation) {
-      await cacheSet(env, cacheKey, JSON.stringify(body), SNAPSHOT_CACHE_SECONDS);
-    }
+  if (cacheKey !== null && cacheEnabled(env) && generationAtRead === generation) {
+    await cacheSet(env, cacheKey, JSON.stringify(body), SNAPSHOT_CACHE_SECONDS);
   }
   return Response.json(body, { headers: { ETag: etag, 'x-cache': 'MISS' } });
 }
@@ -535,33 +548,6 @@ export async function postRefresh(request: Request, env: Env, ctx: RequestContex
   return Response.json(body, { headers: { 'Cache-Control': 'private, no-store, max-age=0' } });
 }
 
-/**
- * Retire the cached snapshots of every account a write changed.
- *
- * Every write path calls this, not only the ones that answer with a snapshot:
- * marking a notification read, switching an alert off, ending a device, linking a
- * chat, and the admin's edits to somebody else's account all change what a
- * snapshot would say, and none of them went through `snapshotAfter`. Those screens
- * then showed the state from before the write until the twenty-second TTL ran out.
- *
- * Queued with `afterCommit`, so a rolled-back transaction retires nothing, and the
- * bump lands after the commit - which is the order the generation depends on. An
- * admin editing a customer passes both ids: the customer's body changed, and the
- * admin's own snapshot carries the client list, the states and the live codes.
- */
-export function bumpSnapshots(
-  tx: Sql,
-  env: Env | undefined,
-  ...accountIds: Array<string | null | undefined>
-): void {
-  if (!env) return;
-  const ids = [...new Set(accountIds.filter((id): id is string => typeof id === 'string' && id !== ''))];
-  if (ids.length === 0) return;
-  afterCommit(tx, async () => {
-    for (const id of ids) await cacheBumpGeneration(env, id);
-  });
-}
-
 /** Used after a mutation, inside the same transaction that made the change. */
 export async function snapshotAfter(
   tx: Sql,
@@ -575,7 +561,7 @@ export async function snapshotAfter(
   // a delete can be undone by a reader that started before the commit and stores
   // its pre-commit copy afterwards, while a bump makes every copy written under
   // the old generation unreachable at once (row 10).
-  bumpSnapshots(tx, env, account.id);
+  await bumpSnapshots(tx, account.id);
   // Only the admin block carries this flag, so a customer's mutation pays nothing
   // for it. In-transaction on purpose: the caller already holds the connection.
   const multiAccountEnabled =

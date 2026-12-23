@@ -51,12 +51,21 @@ describe('recording a sign-in', () => {
     const { sql, statements } = recordingSql();
     await postgresAccounts(sql).recordSession(ACCOUNT, '22222222-2222-2222-2222-222222222222', 'Flutter/3.24');
 
-    expect(statements).toHaveLength(3);
-    expect(statements[0]).toContain('insert into sessions');
-    expect(statements[1]).toContain('update accounts set last_login_at = now()');
+    // The generation bump (sql/049) comes first, in the same transaction, so a
+    // committed sign-in cannot leave the snapshot counter behind. It runs inside a
+    // savepoint: a database that has not run 049 yet must not turn a sign-in into a
+    // 500, and only a savepoint keeps the transaction usable after a failed
+    // statement.
+    expect(statements.slice(0, 3)).toEqual([
+      'savepoint snapshot_generation_guard',
+      expect.stringContaining('snapshot_generation_bump'),
+      'release savepoint snapshot_generation_guard',
+    ]);
+    expect(statements[3]).toContain('insert into sessions');
+    expect(statements[4]).toContain('update accounts set last_login_at = now()');
 
     // The prune is bounded: one account, dead rows only, at most 500 at a time.
-    const prune = statements[2]!;
+    const prune = statements[5]!;
     expect(prune).toContain('delete from sessions');
     expect(prune).toContain("interval '7 days'");
     expect(prune).toContain('revoked_at is not null');
@@ -71,9 +80,12 @@ describe('logging out everywhere', () => {
     const version = await postgresAccounts(sql).bumpSessionVersion(ACCOUNT);
 
     expect(version).toBe(4);
-    expect(statements[0]).toContain('update accounts set session_version = session_version + 1');
-    expect(statements[1]).toContain('update sessions set revoked_at = now()');
-    expect(statements[1]).toContain('revoked_at is null');
+    // The device list and the sign-in count are in the snapshot, so the counter
+    // moves in the same transaction as the version.
+    expect(statements[1]).toContain('snapshot_generation_bump');
+    expect(statements[3]).toContain('update accounts set session_version = session_version + 1');
+    expect(statements[4]).toContain('update sessions set revoked_at = now()');
+    expect(statements[4]).toContain('revoked_at is null');
   });
 });
 

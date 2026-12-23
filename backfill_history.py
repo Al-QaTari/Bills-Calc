@@ -587,9 +587,11 @@ def make_engine(target: str):
     uri = os.environ.get("POSTGRES_URI")
     if not uri:
         raise RuntimeError("POSTGRES_URI غير موجود: مفيش بديل محلي صامت.")
-    uri = db_access.psycopg2_url(uri)
-    engine = create_engine(
-        uri, pool_pre_ping=True, connect_args={"connect_timeout": 10}
+    engine = db_access.connect_engine(
+        uri,
+        purpose="backfill_history",
+        pool_pre_ping=True,
+        connect_args={"connect_timeout": 10},
     )
     return engine, "postgres"
 

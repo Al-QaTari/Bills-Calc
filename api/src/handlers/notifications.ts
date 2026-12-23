@@ -36,7 +36,7 @@ export async function postMarkRead(request: Request, env: Env, ctx: RequestConte
   const updated = await withAccount(ctx.db(), account.id, async (tx) => {
     // The unread count and the tone of every item are part of the snapshot, so a
     // read that lands here has to retire the copies that still say unread.
-    bumpSnapshots(tx, env, account.id);
+    await bumpSnapshots(tx, account.id);
     if (ids !== null && ids.length > 0) {
       return tx.unsafe<{ id: string }[]>(
         `update notifications set read_at = now()
@@ -99,11 +99,11 @@ export async function patchNotificationPrefs(request: Request, env: Env, ctx: Re
     throw new ApiError(400, 'invalid_input', 'أرسل market أو maturity.');
   }
 
-  const rows = await withAccount(ctx.db(), account.id, (tx) => {
+  const rows = await withAccount(ctx.db(), account.id, async (tx) => {
     // The two switches are served inside the snapshot's notifications block, and
     // this route is one of the writes that never bumped the generation: the screen
     // kept drawing the old switch for twenty seconds after it was flipped.
-    bumpSnapshots(tx, env, account.id);
+    await bumpSnapshots(tx, account.id);
     return tx.unsafe<{ notify_market: boolean; notify_maturity: boolean }[]>(
       `update accounts
           set notify_market = coalesce($2::boolean, notify_market),

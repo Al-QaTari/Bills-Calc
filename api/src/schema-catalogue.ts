@@ -15,9 +15,25 @@ import type { Sql } from './db';
  * same against his production database and prints what is missing. Both read only.
  */
 export interface Catalogue {
-  tables: { name: string; rls: boolean; forced: boolean; columns: string[] }[];
-  policies: { table: string; name: string; command: string; roles: string[] }[];
+  tables: {
+    name: string;
+    rls: boolean;
+    forced: boolean;
+    columns: string[];
+    /** Column defaults, as Postgres prints them: the value a row gets when omitted. */
+    defaults: string[];
+    constraints: string[];
+    indexes: string[];
+  }[];
+  /**
+   * `qual` and `check` are the policy's own expressions, as Postgres prints them.
+   * Without them a policy could be replaced by a weaker one with the same name and
+   * the catalogue would call it unchanged - which is the failure that matters here.
+   */
+  policies: { table: string; name: string; command: string; roles: string[]; qual: string | null; check: string | null }[];
   grants: { role: string; table: string; privilege: string }[];
+  /** EXECUTE on the functions, per role: a security-definer function is a door. */
+  functionGrants: { role: string; function: string; args: string }[];
   functions: { name: string; args: string; securityDefiner: boolean }[];
   roles: string[];
 }
@@ -31,7 +47,7 @@ export interface Catalogue {
  * information_schema the way a real server does - and a catalogue that disagrees
  * with itself across engines is worse than one that covers less.
  */
-const ROLES = ['bills_api'];
+const ROLES = ['bills_api', 'bills_py'];
 
 /** The runner's own ledger is not part of the application's schema. */
 const NOT_SCHEMA = ['schema_migrations'];
@@ -46,22 +62,77 @@ export async function catalogue(sql: Sql): Promise<Catalogue> {
       order by c.relname`,
     [NOT_SCHEMA],
   );
-  const columns = await sql.unsafe<{ table_name: string; column_name: string; data_type: string; is_nullable: string }[]>(
-    `select table_name, column_name, data_type, is_nullable
+  const columns = await sql.unsafe<{
+    table_name: string;
+    column_name: string;
+    data_type: string;
+    is_nullable: string;
+    column_default: string | null;
+  }[]>(
+    `select table_name, column_name, data_type, is_nullable, column_default
        from information_schema.columns
       where table_schema = 'public'
       order by table_name, ordinal_position`,
   );
-  const policies = await sql.unsafe<{ tablename: string; policyname: string; cmd: string; roles: string[] }[]>(
-    `select tablename, policyname, cmd, roles::text[] as roles
+  // Constraints and indexes by their own definition text: a unique index that
+  // 045 added is a rule the application depends on, and a catalogue that only
+  // listed columns would not notice it disappearing.
+  const constraints = await sql.unsafe<{ table_name: string; definition: string }[]>(
+    `select c.relname as table_name, pg_get_constraintdef(con.oid) as definition
+       from pg_constraint con join pg_class c on c.oid = con.conrelid
+       join pg_namespace n on n.oid = c.relnamespace
+      where n.nspname = 'public' and c.relname <> all($1::text[])
+        -- Not-null is already in the column list (':notnull'). Whether Postgres
+        -- keeps it as a constraint row differs by version (17 does, 16 does not),
+        -- and a catalogue that differs between two servers of the same schema is
+        -- noise, not a finding.
+        and con.contype <> 'n'
+      order by c.relname, definition`,
+    [NOT_SCHEMA],
+  );
+  const indexes = await sql.unsafe<{ table_name: string; definition: string }[]>(
+    `select tablename as table_name, indexdef as definition
+       from pg_indexes
+      where schemaname = 'public' and tablename <> all($1::text[])
+      order by tablename, indexdef`,
+    [NOT_SCHEMA],
+  );
+  const policies = await sql.unsafe<{
+    tablename: string;
+    policyname: string;
+    cmd: string;
+    roles: string[];
+    qual: string | null;
+    with_check: string | null;
+  }[]>(
+    `select tablename, policyname, cmd, roles::text[] as roles, qual, with_check
        from pg_policies where schemaname = 'public'
       order by tablename, policyname`,
   );
+  // The table ACL itself, not information_schema.role_table_grants: that view is
+  // filtered by what the *current* user may see, and it reported nothing for
+  // bills_py even where the grant exists, which is how a role's privileges went
+  // uncatalogued. aclexplode reads the same ACL Postgres enforces.
   const grants = await sql.unsafe<{ grantee: string; table_name: string; privilege_type: string }[]>(
-    `select grantee, table_name, privilege_type
-       from information_schema.role_table_grants
-      where table_schema = 'public' and grantee = any($1::text[])
-      order by grantee, table_name, privilege_type`,
+    `select r.rolname as grantee, c.relname as table_name, a.privilege_type
+       from pg_class c
+       join pg_namespace n on n.oid = c.relnamespace
+       cross join lateral aclexplode(c.relacl) a
+       join pg_roles r on r.oid = a.grantee
+      where n.nspname = 'public' and c.relkind = 'r'
+        and c.relname <> all($2::text[]) and r.rolname = any($1::text[])
+      order by r.rolname, c.relname, a.privilege_type`,
+    [ROLES, NOT_SCHEMA],
+  );
+  const functionGrants = await sql.unsafe<{ role: string; name: string; args: string }[]>(
+    `select r.rolname as role,
+            p.proname as name,
+            pg_get_function_identity_arguments(p.oid) as args
+       from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+       cross join lateral aclexplode(p.proacl) a
+       join pg_roles r on r.oid = a.grantee
+      where n.nspname = 'public' and r.rolname = any($1::text[]) and a.privilege_type = 'EXECUTE'
+      order by r.rolname, p.proname, args`,
     [ROLES],
   );
   const functions = await sql.unsafe<{ name: string; args: string; secdef: boolean }[]>(
@@ -85,17 +156,31 @@ export async function catalogue(sql: Sql): Promise<Catalogue> {
       columns: columns
         .filter((column) => column.table_name === table.name)
         .map((column) => `${column.column_name}:${column.data_type}${column.is_nullable === 'NO' ? ':notnull' : ''}`),
+      defaults: columns
+        .filter((column) => column.table_name === table.name && column.column_default !== null)
+        .map((column) => `${column.column_name}=${column.column_default}`),
+      constraints: constraints
+        .filter((row) => row.table_name === table.name)
+        .map((row) => row.definition),
+      indexes: indexes.filter((row) => row.table_name === table.name).map((row) => row.definition),
     })),
     policies: policies.map((policy) => ({
       table: policy.tablename,
       name: policy.policyname,
       command: policy.cmd,
       roles: [...(policy.roles ?? [])].sort(),
+      qual: policy.qual ?? null,
+      check: policy.with_check ?? null,
     })),
     grants: grants.map((grant) => ({
       role: grant.grantee,
       table: grant.table_name,
       privilege: grant.privilege_type,
+    })),
+    functionGrants: functionGrants.map((grant) => ({
+      role: grant.role,
+      function: grant.name,
+      args: grant.args,
     })),
     functions: functions.map((fn) => ({ name: fn.name, args: fn.args, securityDefiner: fn.secdef })),
     roles: roles.map((role) => role.rolname),
@@ -106,6 +191,13 @@ export async function catalogue(sql: Sql): Promise<Catalogue> {
 export function catalogueDiff(expected: Catalogue, actual: Catalogue): string[] {
   const out: string[] = [];
   const key = (value: unknown): string => JSON.stringify(value);
+
+  const setDiff = (label: string, expectedList: unknown[], actualList: unknown[], describe: (item: never) => string) => {
+    const have = new Set(actualList.map(key));
+    const want = new Set(expectedList.map(key));
+    for (const item of expectedList) if (!have.has(key(item))) out.push(`missing ${label} ${describe(item as never)}`);
+    for (const item of actualList) if (!want.has(key(item))) out.push(`unexpected ${label} ${describe(item as never)}`);
+  };
 
   const expectedTables = new Map(expected.tables.map((table) => [table.name, table]));
   const actualTables = new Map(actual.tables.map((table) => [table.name, table]));
@@ -123,21 +215,24 @@ export function catalogueDiff(expected: Catalogue, actual: Catalogue): string[] 
     for (const column of have.columns) {
       if (!table.columns.includes(column)) out.push(`table ${name}: unexpected column ${column}`);
     }
+    setDiff(`default on ${name}`, table.defaults, have.defaults, (value: string) => value);
+    setDiff(`constraint on ${name}`, table.constraints, have.constraints, (value: string) => value);
+    setDiff(`index on ${name}`, table.indexes, have.indexes, (value: string) => value);
   }
   for (const name of actualTables.keys()) {
     if (!expectedTables.has(name)) out.push(`unexpected table ${name}`);
   }
 
-  const setDiff = (label: string, expectedList: unknown[], actualList: unknown[], describe: (item: never) => string) => {
-    const have = new Set(actualList.map(key));
-    const want = new Set(expectedList.map(key));
-    for (const item of expectedList) if (!have.has(key(item))) out.push(`missing ${label} ${describe(item as never)}`);
-    for (const item of actualList) if (!want.has(key(item))) out.push(`unexpected ${label} ${describe(item as never)}`);
-  };
 
   setDiff('policy', expected.policies, actual.policies, (policy: { table: string; name: string }) => `${policy.name} on ${policy.table}`);
   setDiff('grant', expected.grants, actual.grants, (grant: { role: string; table: string; privilege: string }) => `${grant.privilege} on ${grant.table} to ${grant.role}`);
   setDiff('function', expected.functions, actual.functions, (fn: { name: string; args: string }) => `${fn.name}(${fn.args})`);
+  setDiff(
+    'function grant',
+    expected.functionGrants,
+    actual.functionGrants,
+    (grant: { role: string; function: string; args: string }) => `EXECUTE on ${grant.function}(${grant.args}) to ${grant.role}`,
+  );
   for (const role of expected.roles) if (!actual.roles.includes(role)) out.push(`missing role ${role}`);
   return out;
 }

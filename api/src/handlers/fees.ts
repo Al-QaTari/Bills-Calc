@@ -77,7 +77,7 @@ export async function postFees(request: Request, env: Env, ctx: RequestContext):
   await withAccount(ctx.db(), session.account.id, async (tx) => {
     // A new fee row changes what every sale preview computes, and the admin's own
     // snapshot is the one that shows the settings it was written from.
-    bumpSnapshots(tx, env, session.account.id);
+    await bumpSnapshots(tx, session.account.id);
     // Correcting today's or a future row replaces it, so a mistyped rate can be
     // fixed; a row whose date has passed is history and is left alone. The
     // audit row says which of the two happened.

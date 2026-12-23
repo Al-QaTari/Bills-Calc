@@ -537,10 +537,13 @@ def _get_engine():
     try:
         eng = _ENGINES.get(uri)
         if eng is None:
-            from sqlalchemy import create_engine
-
-            eng = create_engine(
+            # The one place an engine is built (db_access.connect_engine), so the
+            # RLS check runs here too. This path used to call create_engine itself
+            # and skipped require_rls entirely: the app could run on the owner's
+            # connection and nothing said so.
+            eng = db_access.connect_engine(
                 uri,
+                purpose="ledger",
                 pool_size=2,
                 max_overflow=0,
                 pool_timeout=C.LEDGER_DB_POOL_TIMEOUT,

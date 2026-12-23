@@ -261,7 +261,7 @@ export async function postTelegramWebhook(
                 where id = ${accountId}::uuid`;
       // The chat id is half of what the snapshot's notifications block says about
       // this account, and this write never retired the cached copy.
-      bumpSnapshots(tx, env, accountId);
+      await bumpSnapshots(tx, accountId);
     });
   } catch (error) {
     // A race can still reach the unique index between the check and the update.

@@ -8,7 +8,7 @@ export type WorkerEvent = 'database_rejected' | 'database_disconnected' | 'uncau
   | 'throttle_pruned' | 'throttle_prune_failed'
   | 'bill_exports_purged' | 'bill_exports_purge_failed'
   | 'telegram_path_secret_used'
-  | 'snapshot_generation_bump_failed';
+  | 'snapshot_generation_missing';
 
 export function databaseErrorLog(error: unknown): Record<string, string> {
   const source = (error ?? {}) as { code?: unknown; constraint?: unknown; column?: unknown };

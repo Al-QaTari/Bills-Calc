@@ -71,6 +71,11 @@ function pgliteSql(db: PGliteLike): Sql {
   const scopedTag = (tx: TxLike) => {
     const tag = (strings: TemplateStringsArray, ...values: unknown[]) =>
       run(tx, build(strings, values), values);
+    // `unsafe` is part of the client the Worker uses (postgres.js has it on the
+    // transaction as well as on the connection), and code inside a transaction uses
+    // it - a savepoint, for one. A shim without it fails on the first such call.
+    (tag as unknown as Record<string, unknown>).unsafe = (text: string, values: unknown[] = []) =>
+      run(tx, text, values);
     return tag as unknown as Sql;
   };
 

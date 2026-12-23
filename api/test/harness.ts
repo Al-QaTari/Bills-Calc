@@ -80,9 +80,12 @@ export async function migrated(options: { except?: string[] } = {}): Promise<PGl
   // This used to grant bills_api everything on every table, sequence and function,
   // so a migration that forgot a grant was invisible: the suite passed on a schema
   // the Worker could not actually use, and the gap only showed up in production as
-  // a 500. The grants now come from the migration chain, which is where they belong
-  // (sql/049_api_grants.sql is the explicit list), and a missing one fails a test
-  // here instead of a customer there.
+  // a 500. The grants now come from the migration chain itself - each file grants
+  // what it creates, guarded on the role existing (002, 032, 048, 049 and the rest)
+  // - and `test/schema-catalogue.test.ts` compares the result with the checked-in
+  // catalogue, so a missing grant fails a test here instead of a customer there.
+  // (An earlier comment pointed at a `sql/049_api_grants.sql` that was never
+  // written; 049 is the snapshot generation.)
   return db;
 }
 
