@@ -51,24 +51,43 @@ jobs:
           pg_dump --version | grep -qE '\) 1[7-9]\.' || { echo "::error::pg_dump is not 17+"; exit 1; }
           psql "$POSTGRES_URI" -c "select version()"
 
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: api/package-lock.json
+
+      # The migrations run through the ledger, not through psql.
+      #
+      # psql applies the files and records nothing. tests/conftest.py then finds an
+      # empty ledger on a database that already has the schema, replays from 000, and
+      # 017 dies with 42P13 ("cannot change name of input parameter") because 025
+      # renamed it - so every test in the run errors in setup, not in the test.
+      # One path, the one a real database would use: the runner writes the row for
+      # each file it applies, and conftest finds them all recorded and does nothing.
+      - name: Apply the migrations to the service database
+        working-directory: api
+        run: |
+          npm ci --silent
+          MIGRATIONS_ALLOWED=1 DATABASE_URL="$POSTGRES_URI" node --experimental-strip-types scripts/migrate.mjs
+          recorded=$(psql "$POSTGRES_URI" -Atc 'select count(*) from schema_migrations')
+          files=$(ls sql/*.sql | wc -l)
+          echo "ledger rows: $recorded, migration files: $files"
+          test "$recorded" -eq "$files" || {
+            echo "::error::the ledger has $recorded rows for $files files: a file was applied without being recorded"
+            exit 1
+          }
+
       # Row 50: the schema the migrations produce, checked against the catalogue
       # that is committed beside them. It runs on the service database in this job,
       # never against production: no secret is read, so a fork's pull request gets
       # the same check as a maintainer's push. api-smoke and deploy-api are where a
       # real database is involved, and there the same script is the post-deploy
       # check.
-      - name: Apply the migrations to the service database
-        run: |
-          for f in api/sql/*.sql; do
-            echo "applying $f"
-            psql "$POSTGRES_URI" -v ON_ERROR_STOP=1 -q -f "$f" || { echo "::error::migration $f failed"; exit 1; }
-          done
-
       - name: The database matches the checked-in schema catalogue
         working-directory: api
-        run: |
-          npm ci --silent
-          DATABASE_URL="$POSTGRES_URI" node --experimental-strip-types scripts/schema-check.mjs
+        run: DATABASE_URL="$POSTGRES_URI" node --experimental-strip-types scripts/schema-check.mjs
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0

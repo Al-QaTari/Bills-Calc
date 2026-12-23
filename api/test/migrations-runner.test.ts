@@ -107,4 +107,46 @@ live('applying, re-applying, and refusing a changed file', () => {
     expect(await ledger(db)).toEqual(['001_ok.sql']);
     await db.close();
   });
+
+  // The database built before the ledger existed - Neon. Its schema is there and its
+  // rows for the early files are not, so a replay would start at 000 and stop at 017.
+  it('refuses a schema whose ledger does not start at the first file', async () => {
+    const db = await fresh();
+    const sql = shim(db);
+    await db.exec('create table accounts (id uuid primary key);');
+
+    await expect(applyMigrations(sql, FILES)).rejects.toThrow(/no record of which files ran/);
+    // Nothing moved: not the ledger, and not the files.
+    expect(await ledger(db)).toEqual([]);
+    const one = await db.query("select to_regclass('public.one') as t");
+    expect(one.rows[0]).toEqual({ t: null });
+    await db.close();
+  });
+
+  it('refuses a ledger that skips a file an earlier one ran past', async () => {
+    const db = await fresh();
+    const sql = shim(db);
+    await applyMigrations(sql, FILES);
+    await db.exec('create table accounts (id uuid primary key);');
+    await db.exec("delete from schema_migrations where version = '001_first.sql'");
+
+    await expect(applyMigrations(sql, FILES)).rejects.toThrow(/not a prefix/);
+    expect(await ledger(db)).toEqual(['002_second.sql', '004_fourth.sql']);
+    await db.close();
+  });
+
+  it('a cold database still installs from the first file', async () => {
+    const db = await fresh();
+    const sql = shim(db);
+    const cold = [{ version: '000_baseline.sql', sql: 'create table if not exists accounts (id int primary key);' }, ...FILES];
+    const run = await applyMigrations(sql, cold);
+    expect(run.applied).toHaveLength(4);
+    expect((await ledger(db)).sort()).toEqual([
+      '000_baseline.sql',
+      '001_first.sql',
+      '002_second.sql',
+      '004_fourth.sql',
+    ]);
+    await db.close();
+  });
 });

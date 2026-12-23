@@ -86,6 +86,59 @@ export async function ensureLedger(sql: Sql): Promise<void> {
   );
 }
 
+/**
+ * The one database the runner must not replay: a schema that is already there and a
+ * ledger that does not begin at the first file.
+ *
+ * That is a database built before this ledger existed - Neon is exactly it. 000-047
+ * were applied by hand in the console, so their rows are missing and only the last
+ * few files have one. Replaying from 000 is not the harmless no-op the ledger
+ * assumes: 017 fails with 42P13 because 025 renamed its parameter, and on the way
+ * there 005 - which 010 supersedes - puts the max(id) bill-id function back, so two
+ * accounts allocate the same bill number. A run stops here instead, before anything
+ * moves, and says why.
+ *
+ * A cold database is not this case: it has no accounts table, and the replay is the
+ * only way to build it. Neither is a database whose ledger is a clean prefix and
+ * whose only pending files are the new ones at the end - that is the ordinary case
+ * of adding a migration.
+ */
+export async function refuseUnledgeredSchema(
+  sql: Sql,
+  files: MigrationFile[],
+  plan: MigrationPlan,
+): Promise<void> {
+  if (files.length === 0) return;
+  const [state] = await sql.unsafe<{ schema: boolean; recorded: number }[]>(
+    `select to_regclass('public.accounts') is not null as schema,
+            (select count(*) from ${LEDGER_TABLE})::int as recorded`,
+  );
+  if (!state?.schema) return;
+
+  const pending = new Set(plan.pending.map((file) => file.version));
+  const firstPending = files.findIndex((file) => pending.has(file.version));
+  if (firstPending === -1) return; // nothing to replay
+
+  const first = files[firstPending] as MigrationFile;
+  if (state.recorded === 0) {
+    throw new Error(
+      `this database has a schema but no record of which files ran: ${LEDGER_TABLE} is empty. ` +
+        `Replaying from ${first.version} would stop at 017 (42P13) and would run 005, which 010 ` +
+        'supersedes. Record the files that already ran, or rebuild the database; do not replay.',
+    );
+  }
+
+  const recordedAfter = files.slice(firstPending).find((file) => !pending.has(file.version));
+  if (recordedAfter) {
+    throw new Error(
+      `this database's ledger is not a prefix of api/sql: ${recordedAfter.version} is recorded but ` +
+        `${first.version} is not, so the files before it ran without a row. Replaying ${first.version} ` +
+        'would stop at 017 (42P13) and would run 005, which 010 supersedes. Record the files that ' +
+        'already ran, or rebuild the database; do not replay.',
+    );
+  }
+}
+
 /** What would happen, without doing it. */
 export async function planMigrations(sql: Sql, files: MigrationFile[]): Promise<MigrationPlan> {
   await ensureLedger(sql);
@@ -121,6 +174,7 @@ export async function applyMigrations(
   files: MigrationFile[],
 ): Promise<{ applied: string[]; plan: MigrationPlan }> {
   const plan = await planMigrations(sql, files);
+  await refuseUnledgeredSchema(sql, files, plan);
   if (plan.changed.length > 0) {
     const list = plan.changed.map((item) => item.version).join(', ');
     throw new Error(
