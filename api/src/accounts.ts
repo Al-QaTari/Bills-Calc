@@ -2,6 +2,7 @@ import { ApiError } from './errors';
 import { daysBetweenDates } from './format';
 import { cairoToday } from './market';
 import { withAccount, type Sql } from './db';
+import { bumpSnapshots } from './snapshot-generation';
 import type { Env } from './env';
 import type { GoogleIdentity } from './google';
 
@@ -158,10 +159,15 @@ export function postgresAccounts(sql: Sql): AccountStore {
       return toAccount(row);
     },
     async recordConsent(accountId) {
-      const rows = await withAccount(sql, accountId, (tx) => tx<{ consent_at: string }[]>`
-        update accounts set consent_at = coalesce(consent_at, now())
-        where id = ${accountId}::uuid
-        returning consent_at::text as consent_at`);
+      const rows = await withAccount(sql, accountId, async (tx) => {
+        // The acceptance is in the snapshot, so the generation moves with the
+        // write (sql/049) - in this transaction, not after it.
+        await bumpSnapshots(tx, accountId);
+        return tx<{ consent_at: string }[]>`
+          update accounts set consent_at = coalesce(consent_at, now())
+          where id = ${accountId}::uuid
+          returning consent_at::text as consent_at`;
+      });
       const result = rows[0]?.consent_at;
       if (!result) throw new ApiError(500, 'consent_not_saved', 'تعذّر تسجيل الموافقة.');
       return result;
@@ -171,6 +177,9 @@ export function postgresAccounts(sql: Sql): AccountStore {
       // stamp and the prune. Outside one they were three separate connections,
       // each without the account id the policy needs.
       await withAccount(sql, accountId, async (tx) => {
+        // A sign-in moves the last-login stamp and the device list, both of which
+        // the snapshot shows.
+        await bumpSnapshots(tx, accountId);
         await tx`
           insert into sessions (id, account_id, user_agent, device_id, last_seen_at)
           values (${sessionId}::uuid, ${accountId}::uuid, ${userAgent}, ${deviceId}, now())`;
@@ -192,16 +201,20 @@ export function postgresAccounts(sql: Sql): AccountStore {
     async revokeSession(accountId: string, sessionId: string): Promise<void> {
       // In the account's scope: the sessions policy hides the row from an
       // unscoped update, so the statement would match nothing and report success.
-      await withAccount(sql, accountId, (tx) => tx`
-        update sessions set revoked_at = now()
-        where id = ${sessionId}::uuid and account_id = ${accountId}::uuid
-          and revoked_at is null`);
+      await withAccount(sql, accountId, async (tx) => {
+        await bumpSnapshots(tx, accountId);
+        await tx`
+          update sessions set revoked_at = now()
+          where id = ${sessionId}::uuid and account_id = ${accountId}::uuid
+            and revoked_at is null`;
+      });
     },
     async restampSession(accountId, sessionId, userAgent, deviceId = null) {
       // The version bump above revoked every row, this device's included. This
       // makes that one row live again - same id, fresh clock - so the token signed
       // at the new version has a row behind it and no extra row is created.
       await withAccount(sql, accountId, async (tx) => {
+        await bumpSnapshots(tx, accountId);
         await tx`
           update sessions
              set revoked_at = null, created_at = now(), last_seen_at = now(),
@@ -223,6 +236,7 @@ export function postgresAccounts(sql: Sql): AccountStore {
     },
     async bumpSessionVersion(accountId) {
       return withAccount(sql, accountId, async (tx) => {
+        await bumpSnapshots(tx, accountId);
         const rows = await tx<{ session_version: number }[]>`
           update accounts set session_version = session_version + 1
           where id = ${accountId}::uuid

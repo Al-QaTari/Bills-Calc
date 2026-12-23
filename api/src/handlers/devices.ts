@@ -65,10 +65,10 @@ export async function deleteDevice(
   const wanted = deviceId.trim();
   if (wanted === '') throw new ApiError(400, 'device_required', 'معرّف الجهاز مطلوب.');
 
-  const revoked = await withAccount(ctx.db(), account.id, (tx) => {
+  const revoked = await withAccount(ctx.db(), account.id, async (tx) => {
     // The device count and the sign-in list live in the snapshot's notifications
     // block, so ending a device has to retire the copy that still counts it.
-    bumpSnapshots(tx, env, account.id);
+    await bumpSnapshots(tx, account.id);
     return tx.unsafe<{ id: string }[]>(
       `update sessions set revoked_at = now()
         where account_id = $1::uuid and revoked_at is null

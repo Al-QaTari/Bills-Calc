@@ -313,6 +313,24 @@ rule) when `paidUntil` is within 7 days, once per subscription period, so a rene
 
 Response: `201` with `{"bill": {...}, "snapshot": {...}}`.
 
+**Rules on the numbers the API accepts** (they are enforced on the route, so the app can show the same
+sentence before the call instead of after it):
+
+- **A typed amount or nominal** (`faceValue`, and every amount the routes take as an input) must be
+  positive, a multiple of **25,000**, and no higher than **1,000,000,000**. A bill is issued in 25,000s,
+  and the billion is a sanity bound for a mistyped number, not a product ceiling. A step violation is
+  `400 amount_step` and says the rule in Arabic; a value over the bound is `400 amount_above_limit`.
+  The step applies to what a caller types: a nominal the API derives from an amount is priced as it is,
+  because it is a consequence of a valid amount and not an input of its own.
+- **The tax rate is mandatory.** `taxRate` has to be sent with every preview and every create, and it
+  must be a number from 0 to 100. There is no default: `DEFAULT_TAX_RATE = 20` is kept for callers that
+  read it and nothing falls back to it (row 29). A missing or out-of-range rate is `400 invalid_input`.
+- **`yieldRate` and `tenorDays` are positive numbers**, with no upper bound of their own: the arithmetic
+  is the calculator's, and the calculator is tested against the same cases as `tests/test_calculations.py`
+  and the app's `calculator_test.dart`.
+
+Response: `201` with `{"bill": {...}, "snapshot": {...}}`.
+
 `POST /v1/ledger/bills` also takes an `Idempotency-Key` header, or `idempotencyKey` in the body. Two calls that
 carry the same key are one create: the second inserts nothing and answers with the first bill's id, `201`, and the
 same body, so a double tap or a retry after a timeout cannot leave two bills. The key is kept per account
@@ -374,8 +392,9 @@ version to answer.
 
 ## 8. Not in v1
 
-Share-as-image, tenor comparison screen data, other instruments, Android push, Telegram (phase 2), and
-any admin editing of a customer's bills (he sees aggregates only).
+Share-as-image, tenor comparison screen data, other instruments, Android push, and any admin editing
+of a customer's bills (he sees aggregates only). Telegram is not on this list any more: the link, the
+webhook, the per-account status and the admin test send are all built and are documented in section 9.
 
 **CSV export: decided, and built.** It is a server route, `GET /v1/ledger/export`, not the app building
 a file from `wallet.bills`. The export has to carry the fees, the actuals and the note for every bill,
@@ -410,7 +429,8 @@ Three places where the build settled a detail this document left open:
 1. `wallet.upcoming` is **nullable**: null when nothing is held. The app must render without it.
 2. `wallet.entries` are **structured** (`kind`, `date`, `amount`, `isCredit`, `billId`, `tenorDays`, `faceValue`, `daysLeft`) The client renders the labels and dates; the API does not carry `title` or `subtitle` for ledger movements.
    The bill preview carries `netAfterFees`/`realProfitPercent` and, for the same reason, `netProfitAfterFees`/`profitRatio` with identical values. Admin clients carry `state` and `status`/`detail`. The notifications block carries `lastLoginAt` and `lastLogin`.
-3. `notifications` and `admin` are `null` until the next step, so `AppSnapshot` must tolerate both being null.
+3. `notifications` is always an object; `admin` is an object for the admin account and `null` for every
+   customer. `AppSnapshot` tolerates a null `admin`, which is the only null either field can be.
 
 The exact JSON for every request and response is in the second half of this document.
 
@@ -516,7 +536,9 @@ Things the app must handle:
   maturity date that has not been credited is still `open`. `isHeld` is the same question the wallet
   summary asks, and `saleNet`/`actualCreditDate` are there for the detail screen.
 - `wallet.summary.nominal` counts bills still held (not sold, money not yet received). `expectedNetProfit` is the sum of the expected net on those same bills.
-- **`notifications` and `admin` are `null` for now** and land in the next step. `AppSnapshot` must tolerate both being null.
+- **`notifications` is always present** (status, last login, devices, sessions, prefs, unread count and the
+  items), and **`admin` is `null` for a customer** and an object for the admin: the pending requests, the
+  live code, and one row per client with its state, subscription and code countdown.
 - `dataSource` is `"live"`; when the database is unavailable it becomes `"snapshot"`, `writesEnabled` becomes `false`, and the app shows the paused banner with the timestamp. Nothing else changes shape.
 - `market.quotes` has one entry per tenor that has data (91/182/273/364; a tenor with no rows is simply absent). `change` is against the previous auction of the same tenor. `trend` is the last 7 auctions, oldest first.
 

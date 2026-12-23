@@ -5,6 +5,7 @@ import consentSql from '../sql/008_consent.sql?raw';
 import sessionsSql from '../sql/003_sessions_devices.sql?raw';
 import apiThrottleSql from '../sql/019_api_throttle.sql?raw';
 import prefsSql from '../sql/022_notification_prefs.sql?raw';
+import generationSql from '../sql/049_snapshot_generation.sql?raw';
 import { rightsFingerprint } from '../src/accounts';
 import type { Account } from '../src/accounts';
 import { getSnapshot } from '../src/handlers/snapshot';
@@ -131,6 +132,8 @@ live('a copy from before the cutoff is not served after it', () => {
     await db.exec(sessionsSql);
     await db.exec(apiThrottleSql);
     await db.exec(prefsSql);
+    // 049: the generation counter the snapshot key is built from.
+    await db.exec(generationSql);
   await db.exec(appSettingsSql);
   await db.query(`update app_settings set value = '1' where key = 'multi_account_enabled'`);
     await db.query(

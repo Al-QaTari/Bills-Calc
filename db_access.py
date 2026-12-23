@@ -147,19 +147,11 @@ def apply_account_context(engine, account_id: Optional[str]) -> bool:
     return True
 
 
-def rls_status(engine, table: str = "tbill_purchases") -> dict:
-    """هل RLS بتحمي الاتصال ده فعلًا؟ (row 41)
+_LEDGER_TABLE = "tbill_purchases"
 
-    ثلاثة أشياء بتخلي السياسات بلا معنى، وكلها بتترصد هنا من الكتالوج:
 
-    1. الدور superuser أو عنده BYPASSRLS.
-    2. الدور مالك الجدول - والمالك مستثنى من RLS إلا لو الجدول FORCE.
-    3. RLS نفسها مقفولة على الجدول.
-
-    بيرجع قاموس فيه كل حقيقة و`protected`: True لو مفيش حاجة من التلاتة.
-    """
-    from sqlalchemy import text
-
+def _rls_facts(dbapi_connection, table: str) -> dict:
+    """Inspect the actual PostgreSQL session without checking out a connection."""
     facts = {
         "role": "",
         "superuser": False,
@@ -169,44 +161,75 @@ def rls_status(engine, table: str = "tbill_purchases") -> dict:
         "rls_forced": False,
         "protected": False,
     }
-    if not is_postgres(engine):
+    if dbapi_connection is None:
         return facts
-    with engine.connect() as conn:
-        row = (
-            conn.execute(
-                text(
-                    "select current_user as role,"
-                    " coalesce((select rolsuper from pg_roles where rolname = current_user), false) as superuser,"
-                    " coalesce((select rolbypassrls from pg_roles where rolname = current_user), false) as bypassrls,"
-                    " coalesce((select pg_get_userbyid(relowner) = current_user from pg_class"
-                    "           where oid = to_regclass(:table)), false) as table_owner,"
-                    " coalesce((select relrowsecurity from pg_class where oid = to_regclass(:table)), false) as rls_enabled,"
-                    " coalesce((select relforcerowsecurity from pg_class where oid = to_regclass(:table)), false) as rls_forced"
-                ),
-                {"table": table},
-            )
-            .mappings()
-            .first()
+    cursor = dbapi_connection.cursor()
+    try:
+        cursor.execute(
+            """select current_user, r.rolsuper, r.rolbypassrls,
+                      pg_catalog.pg_has_role(c.relowner, 'USAGE'),
+                      c.relrowsecurity, c.relforcerowsecurity,
+                      pg_catalog.row_security_active(c.oid)
+               from pg_catalog.pg_roles r
+               left join pg_catalog.pg_class c on c.oid = pg_catalog.to_regclass(%s)
+               where r.rolname = current_user""",
+            (table,),
         )
-    if row:
-        facts.update({key: row[key] for key in facts if key in row})
-    facts["protected"] = not (
-        facts["superuser"]
-        or facts["bypassrls"]
-        or (facts["table_owner"] and not facts["rls_forced"])
-        or not facts["rls_enabled"]
-    )
-    return facts
+        row = cursor.fetchone()
+        if row:
+            facts.update(
+                (key, value)
+                for key, value in zip(facts, row, strict=True)
+                if value is not None
+            )
+        return facts
+    finally:
+        try:
+            cursor.close()
+        finally:
+            # The catalog SELECT can start a transaction. Don't hand it to the
+            # caller, even on error. Committed session account settings survive.
+            dbapi_connection.rollback()
 
 
-def require_rls(engine, table: str = "tbill_purchases") -> dict:
+def rls_status(engine, table: str = _LEDGER_TABLE) -> dict:
+    """Report RLS facts for the standalone role verifier."""
+    if not is_postgres(engine):
+        return _rls_facts(None, table)
+    with engine.connect() as conn:
+        return _rls_facts(conn.connection.dbapi_connection, table)
+
+
+def connect_engine(uri: str, *, purpose: str, **kwargs):
+    """Create a lazy engine that checks PostgreSQL RLS before handing out a connection."""
+    from sqlalchemy import create_engine, event
+
+    url = psycopg2_url(uri)
+    engine = create_engine(url, **kwargs)
+    if not is_postgres(engine):
+        logger.info("اتصال غير PostgreSQL (%s): لا توجد سياسات RLS لفحصها.", purpose)
+        return engine
+
+    @event.listens_for(engine, "checkout")
+    def _check_rls_on_checkout(dbapi_connection, _record, _proxy):
+        # Never call engine.connect() here: that would recurse through checkout.
+        facts = _rls_facts(dbapi_connection, _LEDGER_TABLE)
+        _enforce_rls(facts, purpose)
+
+    return engine
+
+
+def require_rls(engine, table: str = _LEDGER_TABLE, purpose: str = "") -> dict:
     """بيسجّل الحقيقة، وبيقف بس لما BILLS_REQUIRE_RLS=1.
 
     القاعدة مقصودة إنها مش قاتلة افتراضيًا: الموقع دلوقتي متصل بالمالك، ولو
     خلّيناها ترفض الإقلاع كان النشر ده هيوقّع الموقع قبل ما حد يحوّل الرابط.
     اللي بيحصل: سطر خطأ واضح في اللوج، والفحص بيقف لما هو يطلب.
     """
-    facts = rls_status(engine, table)
+    return _enforce_rls(rls_status(engine, table), purpose)
+
+
+def _enforce_rls(facts: dict, purpose: str) -> dict:
     if facts["protected"]:
         return facts
     reason = (
@@ -222,14 +245,17 @@ def require_rls(engine, table: str = "tbill_purchases") -> dict:
             )
         )
     )
+    where = f" [{purpose}]" if purpose else ""
     message = (
-        f"RLS لا تحمي اتصال الموقع: الدور {facts['role'] or '?'} ({reason}). "
+        f"RLS لا تحمي اتصال الموقع{where}: الدور {facts['role'] or '?'} ({reason}). "
         "سياسات api/sql لا تُطبَّق على هذا الاتصال، فأي استعلام ناقص الفلترة يرى بيانات حساب آخر. "
         "حوّل POSTGRES_URI إلى دور bills_py ثم نفّذ scripts/verify_python_role.py."
     )
     if _setting(REQUIRE_RLS_ENV).lower() in _TRUE:
         raise SchemaMissing(message)
-    logger.error("❌ " + message)
+    # بصوت عالي: نفس السطر اللي بيتطبع في اللوج هو اللي بيتطبع في التقرير، وله
+    # بادئة ثابتة يقدر أي فحص لوج يدور عليها.
+    logger.error("RLS_UNPROTECTED " + message)
     return facts
 
 

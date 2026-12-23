@@ -78,7 +78,7 @@ async function issueCode(
     // The code, its expiry and the client's state are all in the admin's snapshot,
     // and the customer's own snapshot carries the state the grant produces. Both
     // copies are retired here, in the transaction that made the change.
-    bumpSnapshots(tx, env, accountId, actorId);
+    await bumpSnapshots(tx, accountId, actorId);
     // Serialize reissue per target. The account lock survives until commit,
     // so a second click cannot leave two valid codes.
     const target = await tx`select id from accounts where id = ${accountId}::uuid for update`;
@@ -160,7 +160,7 @@ export async function postReject(request: Request, env: Env, id: string, ctx: Re
     );
     if (rows.length > 0) {
       await audit(tx, session.account.id, 'request_rejected', accountId);
-      bumpSnapshots(tx, env, accountId, session.account.id);
+      await bumpSnapshots(tx, accountId, session.account.id);
     }
     return rows.length > 0;
   });
@@ -224,7 +224,7 @@ export async function postSuspend(request: Request, env: Env, id: string, ctx: R
     if (updated.length > 0) {
       await audit(tx, session.account.id, 'account_suspended', accountId);
       // The customer's state and the admin's client list both changed.
-      bumpSnapshots(tx, env, accountId, session.account.id);
+      await bumpSnapshots(tx, accountId, session.account.id);
     }
     return updated;
   });
@@ -251,7 +251,7 @@ export async function postResume(request: Request, env: Env, id: string, ctx: Re
     );
     if (updated.length > 0) {
       await audit(tx, session.account.id, 'account_resumed', accountId);
-      bumpSnapshots(tx, env, accountId, session.account.id);
+      await bumpSnapshots(tx, accountId, session.account.id);
     }
     return updated;
   });
@@ -310,7 +310,7 @@ export async function patchSubscription(request: Request, env: Env, id: string, 
     );
     if (updated.length > 0) {
       await audit(tx, session.account.id, 'subscription_updated', accountId);
-      bumpSnapshots(tx, env, accountId, session.account.id);
+      await bumpSnapshots(tx, accountId, session.account.id);
       // 037: the customer is told, in the app, that his subscription was extended.
       // Security definer, because this transaction belongs to the admin and the
       // notifications policy is owner-only.
@@ -547,7 +547,7 @@ export async function postGate(request: Request, env: Env, ctx: RequestContext):
     // before the flip would keep showing the old state for its twenty seconds. The
     // bump retires every copy built before this point, including one a concurrent
     // read is about to store - and it runs after the commit, never before it.
-    bumpSnapshots(tx, env, session.account.id);
+    await bumpSnapshots(tx, session.account.id);
     return readGateInTransaction(tx, env);
   });
 

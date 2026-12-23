@@ -14,6 +14,20 @@
         "revoked_at:timestamp with time zone",
         "attempts:integer:notnull",
         "grant_days:integer"
+      ],
+      "defaults": [
+        "id=gen_random_uuid()",
+        "issued_at=now()",
+        "attempts=0"
+      ],
+      "constraints": [
+        "CHECK (((grant_days IS NULL) OR (grant_days = ANY (ARRAY[30, 90, 365]))))",
+        "FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE",
+        "PRIMARY KEY (id)"
+      ],
+      "indexes": [
+        "CREATE INDEX access_codes_account_idx ON public.access_codes USING btree (account_id, issued_at DESC)",
+        "CREATE UNIQUE INDEX access_codes_pkey ON public.access_codes USING btree (id)"
       ]
     },
     {
@@ -37,6 +51,27 @@
         "notify_market:boolean:notnull",
         "notify_maturity:boolean:notnull",
         "renewal_notified_on:date"
+      ],
+      "defaults": [
+        "id=gen_random_uuid()",
+        "state='pendingApproval'::text",
+        "is_admin=false",
+        "blocked=false",
+        "session_version=1",
+        "created_at=now()",
+        "notify_market=true",
+        "notify_maturity=true"
+      ],
+      "constraints": [
+        "CHECK ((state = ANY (ARRAY['pendingApproval'::text, 'active'::text, 'readOnly'::text, 'expired'::text, 'suspended'::text, 'blocked'::text])))",
+        "PRIMARY KEY (id)",
+        "UNIQUE (google_sub)"
+      ],
+      "indexes": [
+        "CREATE INDEX accounts_state_idx ON public.accounts USING btree (state)",
+        "CREATE UNIQUE INDEX accounts_google_sub_key ON public.accounts USING btree (google_sub)",
+        "CREATE UNIQUE INDEX accounts_pkey ON public.accounts USING btree (id)",
+        "CREATE UNIQUE INDEX accounts_telegram_chat_id_key ON public.accounts USING btree (telegram_chat_id) WHERE (telegram_chat_id IS NOT NULL)"
       ]
     },
     {
@@ -49,6 +84,17 @@
         "action:text:notnull",
         "target_id:uuid",
         "happened_at:timestamp with time zone:notnull"
+      ],
+      "defaults": [
+        "happened_at=now()"
+      ],
+      "constraints": [
+        "FOREIGN KEY (actor_id) REFERENCES accounts(id) ON DELETE SET NULL",
+        "FOREIGN KEY (target_id) REFERENCES accounts(id) ON DELETE SET NULL",
+        "PRIMARY KEY (id)"
+      ],
+      "indexes": [
+        "CREATE UNIQUE INDEX admin_audit_pkey ON public.admin_audit USING btree (id)"
       ]
     },
     {
@@ -59,6 +105,17 @@
         "subject:text:notnull",
         "window_started_at:timestamp with time zone:notnull",
         "used:integer:notnull"
+      ],
+      "defaults": [
+        "window_started_at=now()",
+        "used=0"
+      ],
+      "constraints": [
+        "PRIMARY KEY (subject)"
+      ],
+      "indexes": [
+        "CREATE INDEX api_throttle_window_idx ON public.api_throttle USING btree (window_started_at)",
+        "CREATE UNIQUE INDEX api_throttle_pkey ON public.api_throttle USING btree (subject)"
       ]
     },
     {
@@ -70,6 +127,16 @@
         "value:text:notnull",
         "updated_at:timestamp with time zone:notnull",
         "updated_by:uuid"
+      ],
+      "defaults": [
+        "updated_at=now()"
+      ],
+      "constraints": [
+        "FOREIGN KEY (updated_by) REFERENCES accounts(id) ON DELETE SET NULL",
+        "PRIMARY KEY (key)"
+      ],
+      "indexes": [
+        "CREATE UNIQUE INDEX app_settings_pkey ON public.app_settings USING btree (key)"
       ]
     },
     {
@@ -82,6 +149,18 @@
         "first_failed_at:timestamp with time zone:notnull",
         "last_failed_at:timestamp with time zone:notnull",
         "blocked_until:timestamp with time zone"
+      ],
+      "defaults": [
+        "failures=0",
+        "first_failed_at=now()",
+        "last_failed_at=now()"
+      ],
+      "constraints": [
+        "PRIMARY KEY (subject)"
+      ],
+      "indexes": [
+        "CREATE INDEX auth_throttle_blocked_idx ON public.auth_throttle USING btree (blocked_until)",
+        "CREATE UNIQUE INDEX auth_throttle_pkey ON public.auth_throttle USING btree (subject)"
       ]
     },
     {
@@ -98,6 +177,23 @@
         "sale_rate:numeric:notnull",
         "sale_min:numeric:notnull",
         "sale_max:numeric:notnull"
+      ],
+      "defaults": [
+        "sale_rate=0.000025",
+        "sale_min=0",
+        "sale_max=1000"
+      ],
+      "constraints": [
+        "CHECK ((((sale_rate >= (0)::numeric) AND (sale_rate <= (1)::numeric)) AND ((sale_min >= (0)::numeric) AND (sale_min <= (10000000)::numeric)) AND ((sale_max >= (0)::numeric) AND (sale_max <= (10000000)::numeric)) AND (sale_max >= sale_min)))",
+        "CHECK (((custody_annual_rate >= (0)::numeric) AND (custody_annual_rate <= (1)::numeric)))",
+        "CHECK (((purchase_cap >= (0)::numeric) AND (purchase_cap <= (10000000)::numeric)))",
+        "CHECK (((purchase_rate >= (0)::numeric) AND (purchase_rate <= (1)::numeric)))",
+        "CHECK (((redemption_cap >= (0)::numeric) AND (redemption_cap <= (10000000)::numeric)))",
+        "CHECK (((redemption_rate >= (0)::numeric) AND (redemption_rate <= (1)::numeric)))",
+        "PRIMARY KEY (effective_on)"
+      ],
+      "indexes": [
+        "CREATE UNIQUE INDEX bill_fee_settings_pkey ON public.bill_fee_settings USING btree (effective_on)"
       ]
     },
     {
@@ -110,6 +206,17 @@
         "inputs:jsonb:notnull",
         "result:jsonb:notnull",
         "ran_at:timestamp with time zone:notnull"
+      ],
+      "defaults": [
+        "ran_at=now()"
+      ],
+      "constraints": [
+        "CHECK ((kind = ANY (ARRAY['primary'::text, 'secondary'::text])))",
+        "FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE",
+        "PRIMARY KEY (account_id)"
+      ],
+      "indexes": [
+        "CREATE UNIQUE INDEX calc_last_run_pkey ON public.calc_last_run USING btree (account_id)"
       ]
     },
     {
@@ -121,6 +228,15 @@
         "yield:real:notnull",
         "session_date:text:notnull",
         "scrape_date:timestamp with time zone:notnull"
+      ],
+      "defaults": [],
+      "constraints": [
+        "PRIMARY KEY (tenor, session_date)"
+      ],
+      "indexes": [
+        "CREATE INDEX cbe_t_bills_date_key_idx ON public.cbe_t_bills USING btree (auction_date_key(session_date) DESC NULLS LAST, tenor)",
+        "CREATE INDEX cbe_t_bills_tenor_date_key_idx ON public.cbe_t_bills USING btree (tenor, auction_date_key(session_date) DESC NULLS LAST)",
+        "CREATE UNIQUE INDEX cbe_t_bills_pkey ON public.cbe_t_bills USING btree (tenor, session_date)"
       ]
     },
     {
@@ -132,6 +248,16 @@
         "bill_id:integer:notnull",
         "deleted_at:timestamp with time zone:notnull",
         "row_data:jsonb:notnull"
+      ],
+      "defaults": [
+        "deleted_at=now()"
+      ],
+      "constraints": [
+        "FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE",
+        "PRIMARY KEY (account_id, bill_id, deleted_at)"
+      ],
+      "indexes": [
+        "CREATE UNIQUE INDEX deleted_bill_exports_pkey ON public.deleted_bill_exports USING btree (account_id, bill_id, deleted_at)"
       ]
     },
     {
@@ -146,6 +272,19 @@
         "subtitle:text:notnull",
         "created_at:timestamp with time zone:notnull",
         "read_at:timestamp with time zone"
+      ],
+      "defaults": [
+        "id=gen_random_uuid()",
+        "created_at=now()"
+      ],
+      "constraints": [
+        "CHECK ((category = ANY (ARRAY['security'::text, 'market'::text, 'maturity'::text, 'account'::text])))",
+        "FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE",
+        "PRIMARY KEY (id)"
+      ],
+      "indexes": [
+        "CREATE INDEX notifications_account_idx ON public.notifications USING btree (account_id, created_at DESC)",
+        "CREATE UNIQUE INDEX notifications_pkey ON public.notifications USING btree (id)"
       ]
     },
     {
@@ -160,6 +299,41 @@
         "last_seen_at:timestamp with time zone:notnull",
         "revoked_at:timestamp with time zone",
         "device_id:text"
+      ],
+      "defaults": [
+        "created_at=now()",
+        "last_seen_at=now()"
+      ],
+      "constraints": [
+        "FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE",
+        "PRIMARY KEY (id)"
+      ],
+      "indexes": [
+        "CREATE INDEX sessions_account_device_idx ON public.sessions USING btree (account_id, device_id, last_seen_at DESC) WHERE (revoked_at IS NULL)",
+        "CREATE INDEX sessions_account_idx ON public.sessions USING btree (account_id, last_seen_at DESC)",
+        "CREATE INDEX sessions_account_live_idx ON public.sessions USING btree (account_id, created_at DESC) WHERE (revoked_at IS NULL)",
+        "CREATE UNIQUE INDEX sessions_pkey ON public.sessions USING btree (id)"
+      ]
+    },
+    {
+      "name": "snapshot_generation",
+      "rls": false,
+      "forced": false,
+      "columns": [
+        "account_id:uuid:notnull",
+        "version:bigint:notnull",
+        "bumped_at:timestamp with time zone:notnull"
+      ],
+      "defaults": [
+        "version=1",
+        "bumped_at=now()"
+      ],
+      "constraints": [
+        "FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE",
+        "PRIMARY KEY (account_id)"
+      ],
+      "indexes": [
+        "CREATE UNIQUE INDEX snapshot_generation_pkey ON public.snapshot_generation USING btree (account_id)"
       ]
     },
     {
@@ -175,6 +349,19 @@
         "new_paid_until:date",
         "grant_days:integer",
         "created_at:timestamp with time zone:notnull"
+      ],
+      "defaults": [
+        "id=nextval('subscription_log_id_seq'::regclass)",
+        "reason='unspecified'::text",
+        "created_at=now()"
+      ],
+      "constraints": [
+        "FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE",
+        "PRIMARY KEY (id)"
+      ],
+      "indexes": [
+        "CREATE INDEX subscription_log_account_idx ON public.subscription_log USING btree (account_id, created_at DESC)",
+        "CREATE UNIQUE INDEX subscription_log_pkey ON public.subscription_log USING btree (id)"
       ]
     },
     {
@@ -217,6 +404,24 @@
         "applied_fee_settings:jsonb",
         "deleted_at:timestamp with time zone",
         "idempotency_key:text"
+      ],
+      "defaults": [
+        "id=nextval('tbill_purchases_id_seq'::regclass)",
+        "fees_confirmed=false",
+        "version=1",
+        "updated_at=now()"
+      ],
+      "constraints": [
+        "FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE",
+        "PRIMARY KEY (id)"
+      ],
+      "indexes": [
+        "CREATE INDEX tbill_purchases_account_issue_idx ON public.tbill_purchases USING btree (account_id, issue_date DESC)",
+        "CREATE INDEX tbill_purchases_account_maturity_idx ON public.tbill_purchases USING btree (account_id, maturity_date)",
+        "CREATE INDEX tbill_purchases_live_idx ON public.tbill_purchases USING btree (account_id, issue_date DESC) WHERE (deleted_at IS NULL)",
+        "CREATE INDEX tbill_purchases_trash_idx ON public.tbill_purchases USING btree (account_id, deleted_at DESC) WHERE (deleted_at IS NOT NULL)",
+        "CREATE UNIQUE INDEX tbill_purchases_idempotency_idx ON public.tbill_purchases USING btree (account_id, idempotency_key) WHERE ((idempotency_key IS NOT NULL) AND (deleted_at IS NULL))",
+        "CREATE UNIQUE INDEX tbill_purchases_pkey ON public.tbill_purchases USING btree (id)"
       ]
     },
     {
@@ -229,6 +434,16 @@
         "created_at:timestamp with time zone:notnull",
         "used_at:timestamp with time zone",
         "code_hash:text"
+      ],
+      "defaults": [
+        "created_at=now()"
+      ],
+      "constraints": [
+        "FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE"
+      ],
+      "indexes": [
+        "CREATE INDEX telegram_link_codes_account_idx ON public.telegram_link_codes USING btree (account_id, created_at DESC)",
+        "CREATE UNIQUE INDEX telegram_link_codes_hash_idx ON public.telegram_link_codes USING btree (code_hash) WHERE (code_hash IS NOT NULL)"
       ]
     }
   ],
@@ -239,7 +454,9 @@
       "command": "ALL",
       "roles": [
         "bills_api"
-      ]
+      ],
+      "qual": "(account_id = app_account_id())",
+      "check": "(account_id = app_account_id())"
     },
     {
       "table": "accounts",
@@ -247,7 +464,9 @@
       "command": "ALL",
       "roles": [
         "bills_api"
-      ]
+      ],
+      "qual": "((id = app_account_id()) OR app_is_admin())",
+      "check": "((id = app_account_id()) OR app_is_admin())"
     },
     {
       "table": "accounts",
@@ -255,7 +474,9 @@
       "command": "ALL",
       "roles": [
         "bills_py"
-      ]
+      ],
+      "qual": "(id = (NULLIF(current_setting('app.account_id'::text, true), ''::text))::uuid)",
+      "check": "(id = (NULLIF(current_setting('app.account_id'::text, true), ''::text))::uuid)"
     },
     {
       "table": "admin_audit",
@@ -263,7 +484,9 @@
       "command": "INSERT",
       "roles": [
         "bills_api"
-      ]
+      ],
+      "qual": null,
+      "check": "((actor_id = app_account_id()) AND app_is_admin())"
     },
     {
       "table": "admin_audit",
@@ -271,7 +494,9 @@
       "command": "SELECT",
       "roles": [
         "bills_api"
-      ]
+      ],
+      "qual": "app_is_admin()",
+      "check": null
     },
     {
       "table": "app_settings",
@@ -279,7 +504,9 @@
       "command": "SELECT",
       "roles": [
         "bills_api"
-      ]
+      ],
+      "qual": "true",
+      "check": null
     },
     {
       "table": "bill_fee_settings",
@@ -287,7 +514,9 @@
       "command": "SELECT",
       "roles": [
         "bills_api"
-      ]
+      ],
+      "qual": "true",
+      "check": null
     },
     {
       "table": "bill_fee_settings",
@@ -295,7 +524,9 @@
       "command": "UPDATE",
       "roles": [
         "bills_api"
-      ]
+      ],
+      "qual": "app_is_admin()",
+      "check": null
     },
     {
       "table": "bill_fee_settings",
@@ -303,7 +534,9 @@
       "command": "INSERT",
       "roles": [
         "bills_api"
-      ]
+      ],
+      "qual": null,
+      "check": "app_is_admin()"
     },
     {
       "table": "calc_last_run",
@@ -311,7 +544,9 @@
       "command": "ALL",
       "roles": [
         "bills_api"
-      ]
+      ],
+      "qual": "(account_id = app_account_id())",
+      "check": "(account_id = app_account_id())"
     },
     {
       "table": "deleted_bill_exports",
@@ -319,7 +554,9 @@
       "command": "ALL",
       "roles": [
         "bills_api"
-      ]
+      ],
+      "qual": "(account_id = (NULLIF(current_setting('app.account_id'::text, true), ''::text))::uuid)",
+      "check": "(account_id = (NULLIF(current_setting('app.account_id'::text, true), ''::text))::uuid)"
     },
     {
       "table": "deleted_bill_exports",
@@ -327,7 +564,9 @@
       "command": "INSERT",
       "roles": [
         "bills_py"
-      ]
+      ],
+      "qual": null,
+      "check": "(account_id = (NULLIF(current_setting('app.account_id'::text, true), ''::text))::uuid)"
     },
     {
       "table": "notifications",
@@ -335,7 +574,9 @@
       "command": "ALL",
       "roles": [
         "bills_api"
-      ]
+      ],
+      "qual": "(account_id = app_account_id())",
+      "check": "(account_id = app_account_id())"
     },
     {
       "table": "sessions",
@@ -343,7 +584,9 @@
       "command": "ALL",
       "roles": [
         "bills_api"
-      ]
+      ],
+      "qual": "(account_id = app_account_id())",
+      "check": "(account_id = app_account_id())"
     },
     {
       "table": "subscription_log",
@@ -351,7 +594,9 @@
       "command": "SELECT",
       "roles": [
         "bills_api"
-      ]
+      ],
+      "qual": "((account_id = (NULLIF(current_setting('app.account_id'::text, true), ''::text))::uuid) OR app_is_admin())",
+      "check": null
     },
     {
       "table": "tbill_purchases",
@@ -359,7 +604,9 @@
       "command": "ALL",
       "roles": [
         "bills_api"
-      ]
+      ],
+      "qual": "(account_id = (NULLIF(current_setting('app.account_id'::text, true), ''::text))::uuid)",
+      "check": "(account_id = (NULLIF(current_setting('app.account_id'::text, true), ''::text))::uuid)"
     },
     {
       "table": "tbill_purchases",
@@ -367,7 +614,9 @@
       "command": "ALL",
       "roles": [
         "bills_py"
-      ]
+      ],
+      "qual": "(account_id = (NULLIF(current_setting('app.account_id'::text, true), ''::text))::uuid)",
+      "check": "(account_id = (NULLIF(current_setting('app.account_id'::text, true), ''::text))::uuid)"
     },
     {
       "table": "telegram_link_codes",
@@ -375,7 +624,9 @@
       "command": "ALL",
       "roles": [
         "bills_api"
-      ]
+      ],
+      "qual": "(account_id = app_account_id())",
+      "check": "(account_id = app_account_id())"
     }
   ],
   "grants": [
@@ -556,6 +807,21 @@
     },
     {
       "role": "bills_api",
+      "table": "snapshot_generation",
+      "privilege": "INSERT"
+    },
+    {
+      "role": "bills_api",
+      "table": "snapshot_generation",
+      "privilege": "SELECT"
+    },
+    {
+      "role": "bills_api",
+      "table": "snapshot_generation",
+      "privilege": "UPDATE"
+    },
+    {
+      "role": "bills_api",
       "table": "subscription_log",
       "privilege": "INSERT"
     },
@@ -603,6 +869,158 @@
       "role": "bills_api",
       "table": "telegram_link_codes",
       "privilege": "UPDATE"
+    },
+    {
+      "role": "bills_py",
+      "table": "accounts",
+      "privilege": "SELECT"
+    },
+    {
+      "role": "bills_py",
+      "table": "accounts",
+      "privilege": "UPDATE"
+    },
+    {
+      "role": "bills_py",
+      "table": "cbe_t_bills",
+      "privilege": "SELECT"
+    },
+    {
+      "role": "bills_py",
+      "table": "deleted_bill_exports",
+      "privilege": "INSERT"
+    },
+    {
+      "role": "bills_py",
+      "table": "snapshot_generation",
+      "privilege": "INSERT"
+    },
+    {
+      "role": "bills_py",
+      "table": "snapshot_generation",
+      "privilege": "SELECT"
+    },
+    {
+      "role": "bills_py",
+      "table": "snapshot_generation",
+      "privilege": "UPDATE"
+    },
+    {
+      "role": "bills_py",
+      "table": "tbill_purchases",
+      "privilege": "INSERT"
+    },
+    {
+      "role": "bills_py",
+      "table": "tbill_purchases",
+      "privilege": "SELECT"
+    },
+    {
+      "role": "bills_py",
+      "table": "tbill_purchases",
+      "privilege": "UPDATE"
+    }
+  ],
+  "functionGrants": [
+    {
+      "role": "bills_api",
+      "function": "admin_client_stats",
+      "args": ""
+    },
+    {
+      "role": "bills_api",
+      "function": "app_account_id_by_google_sub",
+      "args": "subject text"
+    },
+    {
+      "role": "bills_api",
+      "function": "app_account_id_by_telegram_code",
+      "args": "link_code_hash text"
+    },
+    {
+      "role": "bills_api",
+      "function": "app_setting",
+      "args": "p_key text"
+    },
+    {
+      "role": "bills_api",
+      "function": "app_telegram_chat_owner",
+      "args": "chat_id text"
+    },
+    {
+      "role": "bills_api",
+      "function": "expire_lapsed_subscriptions",
+      "args": "p_today date, p_grace_days integer"
+    },
+    {
+      "role": "bills_api",
+      "function": "issue_code_for",
+      "args": "p_account uuid, p_hash text, p_ttl_hours integer, p_grant_days integer"
+    },
+    {
+      "role": "bills_api",
+      "function": "next_bill_id",
+      "args": ""
+    },
+    {
+      "role": "bills_api",
+      "function": "notify_subscription_extended",
+      "args": "p_account uuid, p_until date"
+    },
+    {
+      "role": "bills_api",
+      "function": "notify_subscription_extended_once",
+      "args": "p_account uuid, p_until date"
+    },
+    {
+      "role": "bills_api",
+      "function": "purge_auth_throttle",
+      "args": "p_days integer"
+    },
+    {
+      "role": "bills_api",
+      "function": "purge_expired_bill_exports",
+      "args": "p_days integer"
+    },
+    {
+      "role": "bills_api",
+      "function": "purge_expired_trash",
+      "args": "p_days integer"
+    },
+    {
+      "role": "bills_api",
+      "function": "revoke_account_sessions",
+      "args": "p_account uuid"
+    },
+    {
+      "role": "bills_api",
+      "function": "set_app_setting",
+      "args": "p_key text, p_value text, p_actor uuid"
+    },
+    {
+      "role": "bills_api",
+      "function": "snapshot_generation_bump",
+      "args": "target uuid"
+    },
+    {
+      "role": "bills_api",
+      "function": "warn_expiring_subscriptions",
+      "args": "p_today date, p_warn_days integer"
+    },
+    {
+      "role": "bills_py",
+      "function": "alert_recipients",
+      "args": ""
+    },
+    {
+      "role": "bills_py",
+      "function": "customer_gate_open",
+      "args": ""
+    },
+    {
+      "role": "bills_py",
+      "function": "snapshot_generation_bump",
+      "args": "target uuid"
     }
   ],
   "functions": [
@@ -717,12 +1135,18 @@
       "securityDefiner": true
     },
     {
+      "name": "snapshot_generation_bump",
+      "args": "target uuid",
+      "securityDefiner": false
+    },
+    {
       "name": "warn_expiring_subscriptions",
       "args": "p_today date, p_warn_days integer",
       "securityDefiner": true
     }
   ],
   "roles": [
-    "bills_api"
+    "bills_api",
+    "bills_py"
   ]
 }

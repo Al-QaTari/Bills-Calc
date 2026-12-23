@@ -7,7 +7,7 @@ import pandas as pd
 import pytz
 import streamlit as st
 from dotenv import load_dotenv
-from sqlalchemy import create_engine, text
+from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
 import constants as C
@@ -56,8 +56,11 @@ def _get_shared_engine(sqlalchemy_uri: str):
     with _ENGINES_LOCK:
         engine = _ENGINES.get(sqlalchemy_uri)
         if engine is None:
-            engine = create_engine(
+            # One factory for every engine (db_access.connect_engine), so the RLS
+            # check is not something a new path can forget.
+            engine = db_access.connect_engine(
                 sqlalchemy_uri,
+                purpose="postgres_manager",
                 pool_size=_env_int("PG_POOL_SIZE", 3, 1),
                 max_overflow=_env_int("PG_MAX_OVERFLOW", 3, 0),
                 pool_timeout=_env_int("PG_POOL_TIMEOUT", 30, 1),
@@ -115,17 +118,6 @@ class PostgresDBManager(HistoricalDataStore):
         except db_access.SchemaMissing as e:
             logger.error(f"❌ {e}")
             raise
-        # row 41: هل الاتصال ده خاضع للسياسات فعلًا؟ المالك وsuperuser مستثنيين من
-        # RLS، وساعتها السياسات بتحمي الـAPI ومش بتحمي الموقع. الفحص بيسجّل الحقيقة،
-        # وبيمنع الإقلاع بس لما BILLS_REQUIRE_RLS=1 (بعد التحويل لدور bills_py).
-        db_access.require_rls(
-            self.engine,
-            (
-                C.LEDGER_TABLE_NAME
-                if hasattr(C, "LEDGER_TABLE_NAME")
-                else "tbill_purchases"
-            ),
-        )
 
     def save_data(self, df: pd.DataFrame) -> None:
         if df.empty:

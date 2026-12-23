@@ -191,14 +191,13 @@ def _app_ensure_issue_column(uri: str) -> None:
     والمزامنة بتقراه. بدل ما نكرر الـDDL، بننادي المهاجرة الإضافية بتاعة التطبيق:
     بتتجاهل العمود لو موجود (idempotent) وبتضيفه لو ناقص.
     """
-    from sqlalchemy import create_engine
 
     if str(PROJECT_DIR) not in sys.path:
         sys.path.insert(0, str(PROJECT_DIR))
     import backfill_history
     import db_access
 
-    engine = create_engine(db_access.psycopg2_url(uri))
+    engine = db_access.connect_engine(uri, purpose="sync_sqlite_copy")
     try:
         backfill_history.ensure_issue_column(engine, "postgres")
     finally:
