@@ -196,6 +196,51 @@ def dedupe_key(base_hash: str, recipient: Recipient) -> str:
     return digest
 
 
+def write_notification(
+    engine,
+    recipient: Recipient,
+    *,
+    category: str,
+    title: str,
+    subtitle: str,
+    key: str,
+) -> bool:
+    """
+    صف واحد في مركز التنبيهات لنفس الحدث اللي بيتبعت في تيليجرام.
+
+    نفس المفتاح اللي في `sent_alerts` بيتحط في `dedupe_key`، والفهرس الفريد في
+    ترحيل 051 بيمنع التكرار: تشغيل تاني للـworkflow بيكتب صفر صفوف، والرسالة
+    مابتتبعتش تاني كمان - الحدث الواحد = صف واحد + رسالة واحدة.
+
+    الكتابة بدالة security definer (`write_notification`) لأن `notifications`
+    عليها RLS وسياستها لصاحب الصف بس، والـfan-out بيكتب لحساب مش الحساب اللي
+    الاتصال مفتوح عليه.
+
+    الفشل هنا مايوقفش الإرسال: صف المركز نقص أهون من رسالة تيليجرام ماتتبعتش.
+    """
+    if engine is None or recipient.account_id is None:
+        return False
+    try:
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "select write_notification("
+                    "cast(:account as uuid), :category, :title, :subtitle, :key)"
+                ),
+                {
+                    "account": recipient.account_id,
+                    "category": category,
+                    "title": title,
+                    "subtitle": subtitle,
+                    "key": key,
+                },
+            )
+        return True
+    except Exception as e:  # noqa: BLE001 - نقص صف مش سبب نفشّل التشغيل
+        logger.warning("تعذر كتابة تنبيه في المركز (%s)", type(e).__name__)
+        return False
+
+
 def summary(people: List[Recipient], kind: str) -> Dict[str, Any]:
     """أرقام للّوج فقط: كام حساب، وكام واحد مفعّل النوع ده. من غير أي معرّف."""
     wanted = [p for p in people if p.wants(kind)]

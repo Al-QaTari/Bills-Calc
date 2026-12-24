@@ -7,7 +7,8 @@
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:all": "node scripts/test-all.mjs"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "5.20261214.1",

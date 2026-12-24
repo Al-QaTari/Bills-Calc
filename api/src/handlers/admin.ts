@@ -137,7 +137,9 @@ export async function postApprove(request: Request, env: Env, id: string, ctx: R
 
   // Approving issues the first code, and that code carries the grant: an account
   // never becomes active without a paid_until. The length is his choice, so it is
-  // read from the body and refused when it is missing rather than assumed.
+  // read from the body and refused when it is missing rather than assumed. The
+  // code's own lifetime is one hour and is not a field any more; a body that still
+  // carries `ttlHours` is read and ignored, so an older app keeps working.
   const body = await readJsonOptional<{ grantDays?: unknown; ttlHours?: unknown }>(request);
   const grantDays = assertGrantDays(body.grantDays);
   const ttlHours = assertCodeTtlHours(body.ttlHours);
@@ -171,10 +173,9 @@ export async function postReject(request: Request, env: Env, id: string, ctx: Re
 /**
  * POST /v1/admin/accounts/{id}/code: reissue a code (the old one dies).
  *
- * Body: `{"ttlHours": 168}`, optional. The unit is hours everywhere; the screen's
- * 1 day, 1 week, 1 month, 3 months, 6 months and 1 year are 24, 168, 720, 2160,
- * 4320 and 8760. Omitted means the default 24. Anything under 1 hour or over a
- * year is refused here with an Arabic error.
+ * Body: `{"grantDays": 90}`, the subscription length, required. A code lives one
+ * hour - his decision, 24 December - so there is no lifetime field any more; an
+ * older app that still sends `ttlHours` is read and ignored rather than refused.
  */
 export async function postIssueCode(request: Request, env: Env, id: string, ctx: RequestContext): Promise<Response> {
   const session = await requireSession(request, env, ctx);
@@ -339,7 +340,26 @@ export async function postRemind(request: Request, env: Env, id: string, ctx: Re
     : 'تذكير من حاسبة أذون الخزانة: لا يوجد تاريخ اشتراك مسجّل لحسابك.';
   // kind 'account': a renewal reminder is never suppressed by a customer's alert
   // preferences, and it goes through the same guarded send as every other message.
-  const sent = await sendAccountAlert(env, target, 'account', text);
+  let sent: { sent: boolean; messageId: number | null };
+  try {
+    sent = await sendAccountAlert(env, target, 'account', text);
+  } catch (error) {
+    // Item 7(d): a reminder that could not be delivered is a problem on that
+    // account, so it leaves a row for the admin to see - once a day, however many
+    // times he presses the button.
+    if (error instanceof ApiError) {
+      const key = `remind-problem:${target.id}:${new Date().toISOString().slice(0, 10)}`;
+      try {
+        await ctx.db().unsafe(
+          `select write_notification($1::uuid, 'account', $2, $3, $4)`,
+          [target.id, 'تعذّر إرسال تذكير تيليجرام', error.message, key],
+        );
+      } catch {
+        /* the row is a note, not the answer */
+      }
+    }
+    throw error;
+  }
   return json({ ok: true, messageId: sent.messageId });
 }
 

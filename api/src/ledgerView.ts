@@ -1,4 +1,4 @@
-import { daysBetween, netAfterFees, netAtMaturity, round2 } from './money';
+import { daysBetween, netAfterFees, netAtMaturity, round2, saleProfit } from './money';
 
 /**
  * The wallet block of the snapshot, built from tbill_purchases rows.
@@ -36,6 +36,11 @@ export interface BillRow {
   salePrice: number | null;
   saleTax: number | null;
   saleNet: number | null;
+  /**
+   * عمولة البيع المسجلة على الإذن (053). null على إذن اتباع قبل الترحيل ده، أو على
+   * إذن لسه ما اتباعش. اختيارية عشان أي صف مبني بإيد في تيست مايلزمهوش يكتبها.
+   */
+  saleFee?: number | null;
   actualProceeds: number | null;
   confirmedFields: string | null;
   version: number;
@@ -221,11 +226,17 @@ function rowFees(row: BillRow) {
 /** Expected net profit, exactly as ledger.py's expected_net(). */
 export function expectedNet(row: BillRow): number {
   if (isSold(row) && row.saleNet !== null) {
-    const fees = (row.purchaseFee ?? 0) + (row.custodyFee ?? 0);
     // saleNet is the after-tax cash from the sale, not a profit: the profit is
-    // that cash minus what the bill cost. Subtracting the fees only made a sold
-    // bill look like 495,400 of profit on a 500,000 bill bought at 477,000.
-    return round2(row.saleNet - row.purchasePrice - fees);
+    // that cash minus what the bill cost - the price paid, the purchase fee, the
+    // custody fee, and the sale commission. One function (money.saleProfit), so
+    // the wallet, the yearly total, the CSV and the sheet cannot disagree.
+    return saleProfit({
+      saleNet: row.saleNet,
+      purchasePrice: row.purchasePrice,
+      purchaseFee: row.purchaseFee,
+      custodyFee: row.custodyFee,
+      saleFee: row.saleFee,
+    });
   }
   // The same function the calculator's preview calls, so a bill shows one
   // expected profit on both screens.

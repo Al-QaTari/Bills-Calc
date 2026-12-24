@@ -61,13 +61,40 @@ export async function postTelegramSend(
 export async function postTelegramSelfTest(request: Request, env: Env, ctx: RequestContext): Promise<Response> {
   const session = await requireSession(request, env, ctx);
   // A test message the person asked for: kind 'account', so no preference stops it.
-  const result = await sendAccountAlert(
-    env,
-    session.account,
-    'account',
-    'تنبيه تجريبي من حاسبة أذون الخزانة: قناة تيليجرام تعمل.',
-  );
-  return json({ ok: true, messageId: result.messageId });
+  try {
+    const result = await sendAccountAlert(
+      env,
+      session.account,
+      'account',
+      'تنبيه تجريبي من حاسبة أذون الخزانة: قناة تيليجرام تعمل.',
+    );
+    return json({ ok: true, messageId: result.messageId });
+  } catch (error) {
+    // Item 7(d): the failure is also a row in the centre, for the account whose
+    // link is broken - the one person who can do something about it. Deduped per
+    // day, so ten taps in a row leave one row, not ten.
+    if (error instanceof ApiError) {
+      await noteTelegramProblem(ctx, session.account.id, error.message);
+    }
+    throw error;
+  }
+}
+
+/**
+ * One row a day per account about a broken Telegram link, written by the
+ * security-definer function so it works whichever role the Worker is on.
+ */
+async function noteTelegramProblem(ctx: RequestContext, accountId: string, message: string): Promise<void> {
+  const key = `telegram-problem:${accountId}:${new Date().toISOString().slice(0, 10)}`;
+  try {
+    await ctx.db().unsafe(
+      `select write_notification($1::uuid, 'account', $2, $3, $4)`,
+      [accountId, 'مشكلة في تنبيهات تيليجرام', message, key],
+    );
+  } catch {
+    // A missing row is not a reason to change the answer the caller gets: the
+    // error they asked about is already on its way.
+  }
 }
 
 /**

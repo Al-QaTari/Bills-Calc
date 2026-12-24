@@ -2,6 +2,7 @@ import { writeFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import accountsSql from '../sql/001_accounts.sql?raw';
 import consentSql from '../sql/008_consent.sql?raw';
+import notificationWritersSql from '../sql/052_notification_writers.sql?raw';
 import sessionsSql from '../sql/003_sessions_devices.sql?raw';
 import marketDatesSql from '../sql/009_market_dates.sql?raw';
 import trashSql from '../sql/014_bill_trash.sql?raw';
@@ -64,6 +65,7 @@ async function migrated(): Promise<PGliteLike> {
   await db.exec(apiThrottleSql);
   await db.exec(prefsSql);
     await db.exec(consentSql);
+  await db.exec(notificationWritersSql);
   await db.exec(sessionsSql);
   await db.exec(deviceIdentitySql);
   await db.exec(`
@@ -97,6 +99,9 @@ async function migrated(): Promise<PGliteLike> {
       sale_price double precision,
       sale_tax double precision,
       sale_net double precision,
+      -- 053: the sale commission, on the row. Read by the wallet's profit and by
+      -- the export, so a hand-built table without it is not the real table.
+      sale_fee double precision,
       actual_proceeds double precision,
       alerted_on date,
       confirmed_fields varchar,
@@ -349,6 +354,41 @@ live('the snapshot, against a real Postgres', () => {
     expect(client.codeDaysLeft).toBe(1);
     const admin = body.admin.clients.find((row) => row.accountId === ADMIN)!;
     expect(admin.codeDaysLeft).toBeNull();
+    await db.close();
+  });
+
+  it('says when a code was last issued and used, so a spent code is not «never issued»', async () => {
+    const db = await seeded();
+    // A client who redeemed a code: nothing is live any more. That is the account
+    // whose card used to read «لم يُصدر لهذا العميل كود بعد» - true of no live
+    // code, false of the client, and the sentence his customer saw after a
+    // successful sign-in.
+    await db.query(
+      `update access_codes
+          set used_at = now() - interval '1 hour',
+              expires_at = now() - interval '1 hour',
+              grant_days = 90
+        where account_id = $1::uuid`,
+      [CLIENT],
+    );
+    const body = (await assemble(shim(db), account())) as {
+      admin: { clients: Record<string, unknown>[] };
+    };
+    const client = body.admin.clients.find((row) => row.accountId === CLIENT)!;
+    expect(client.codeExpiresAt).toBeNull();
+    expect(client.codeDaysLeft).toBeNull();
+    expect(client.lastCodeIssuedAt).toMatch(/Z$/);
+    expect(client.lastCodeUsedAt).toMatch(/Z$/);
+    const codes = client.codes as Record<string, unknown>[];
+    expect(codes).toHaveLength(1);
+    expect(codes[0]).toMatchObject({ grantDays: 90 });
+    expect(codes[0]!.usedAt).toEqual(expect.any(String));
+    expect(codes[0]!.expiresAt).toEqual(expect.any(String));
+    // A client who has genuinely never had one still reads as never.
+    const admin = body.admin.clients.find((row) => row.accountId === ADMIN)!;
+    expect(admin.codes).toEqual([]);
+    expect(admin.lastCodeIssuedAt).toBeNull();
+    expect(admin.lastCodeUsedAt).toBeNull();
     await db.close();
   });
 

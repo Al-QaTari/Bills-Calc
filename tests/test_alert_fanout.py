@@ -650,6 +650,9 @@ def test_a_sale_stores_the_after_tax_cash_not_the_profit():
         sale_price=500_000.0,
         tax_amount=4_600.0,
         net_profit=18_400.0,
+        # عمولة البيع (053): حاسبة السوق الثانوي بترجعها، والبيع بيسجلها على الإذن
+        # عشان ربح الإذن المباع ما يبقاش أعلى من الحقيقة بنفس العمولة.
+        sale_fee=12.5,
     )
     fields = sale_fields(result)
     assert fields["sale_price"] == 500_000.0
@@ -657,6 +660,8 @@ def test_a_sale_stores_the_after_tax_cash_not_the_profit():
     # الكاش بعد الضريبة، مش الربح اللي كان بيتكتب قبل كده
     assert fields["sale_net"] == 495_400.0
     assert fields["sale_net"] != 18_400.0
+    # والعمولة بتتسجل لوحدها، مش مدموجة في الصافي
+    assert fields["sale_fee"] == 12.5
 
 
 # ---------------------------------------------------------------------------

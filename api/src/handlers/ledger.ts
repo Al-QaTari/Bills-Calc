@@ -1,13 +1,13 @@
 import { arabicCount } from '../format';
 import { logWorkerEvent } from '../logging';
-import { calculateFeeSettings, readFeeSettings, type FeeSettings } from '../fee-settings';
+import { calculateFeeSettings, readFeeSettings, saleCommission, type FeeSettings } from '../fee-settings';
 import { withAccount, type Sql } from '../db';
 import { ApiError } from '../errors';
 import { json, readJson } from '../http';
 import type { Env } from '../env';
 import type { RequestContext } from '../request-context';
 import { cairoToday } from '../market';
-import { assertAmountInput, feesFor, feesTotal, maturityDate, netAfterFees, netAtMaturity, primaryYield, round2, secondarySale, type SecondaryInput } from '../money';
+import { assertAmountInput, feesFor, feesTotal, maturityDate, netAfterFees, netAtMaturity, primaryYield, round2, saleNetOf, secondarySale, type SecondaryInput } from '../money';
 import { entriesPage, walletView, WALLET_PAGE_SIZE } from '../ledgerView';
 import { billsCsvBytes } from '../csv';
 import { billsXlsx } from '../xlsx';
@@ -166,6 +166,37 @@ export async function postRestoreBill(request: Request, env: Env, id: string, ct
 }
 
 /**
+ * DELETE /v1/ledger/trash/{id}: out of the trash for good.
+ *
+ * His decision, 23 December: every customer may remove his own trashed bill
+ * permanently; the confirmation in the app says it cannot be undone. The rule that
+ * keeps it safe is in the database, not here: `delete_trashed_bill` only matches a
+ * row that is already trashed and belongs to this account, so a live bill can never
+ * be reached through this route whatever id arrives.
+ *
+ * The recovery copy (`deleted_bill_exports`) goes in the same transaction, exactly
+ * as the restore path does - a hard delete that leaves a readable copy behind is
+ * not a delete.
+ */
+export async function deleteTrashedBill(request: Request, env: Env, id: string, ctx: RequestContext): Promise<Response> {
+  const session = await requireSession(request, env, ctx);
+  const account = requireWritable(session);
+  const billId = parseBillId(id);
+  const result = await withAccount(ctx.db(), account.id, async (tx) => {
+    const removed = await tx.unsafe<{ removed: boolean }[]>(
+      `select delete_trashed_bill($1::uuid, $2::int) as removed`,
+      [account.id, billId],
+    );
+    if (removed[0]?.removed !== true) {
+      throw new ApiError(404, 'bill_not_found', 'هذا الإذن ليس في سلة المحذوفات.');
+    }
+    await tx`delete from deleted_bill_exports where account_id = ${account.id}::uuid and bill_id = ${billId}`;
+    return snapshotAfter(tx, account, null, env);
+  });
+  return json({ snapshot: result });
+}
+
+/**
  * أ٢: deleted bills go after 30 days, run by the daily cron.
  *
  * This used to be an unscoped delete from the Worker. Under the bills_api role
@@ -241,12 +272,11 @@ export async function postSecondaryPreview(request: Request, env: Env, ctx: Requ
     feesTotal: round2(saleFee + custodyFee),
     netProfit: round2(estimate.netProfit),
     // Auditor item A: sale_net is CASH - the price minus the tax on the profit -
-    // which is what sql/028 defines and what the confirm endpoint validates
-    // (price - tax, within 0.01). Netting the fees here made the preview propose a
-    // number its own endpoint refused (39.90 apart on a 500,000 bill), and the
-    // wallet already subtracts the fees from the cash figure (ledgerView), so they
-    // would have been counted twice.
-    saleNet: round2(salePrice - taxAmount),
+    // which is what sql/028 defines and what the confirm endpoint validates.
+    // Netting the fees here made the preview propose a number its own endpoint
+    // refused (39.90 apart on a 500,000 bill). It is derived in one place now
+    // (money.saleNetOf), so the preview, the check and the PATCH cannot drift.
+    saleNet: saleNetOf(salePrice, taxAmount),
     periodYield: estimate.periodYieldPercent,
     remainingDays: input.originalTenorDays - input.holdingDays,
   };
@@ -451,7 +481,7 @@ export function assertSaleAmounts(input: {
     }
   }
   if (input.price === null || input.net === null) return;
-  const expected = round2(input.price - (input.tax ?? 0));
+  const expected = saleNetOf(input.price, input.tax);
   if (Math.abs(expected - input.net) > 0.01) {
     throw new ApiError(400, 'sale_net_mismatch', 'صافي البيع لا يساوي سعر البيع بعد الضريبة. راجع الأرقام.');
   }
@@ -509,6 +539,9 @@ const PATCH_COLUMNS: Record<string, { column: string; kind: 'date' | 'money' | '
   salePrice: { column: 'sale_price', kind: 'money' },
   saleTax: { column: 'sale_tax', kind: 'money' },
   saleNet: { column: 'sale_net', kind: 'money' },
+  // عمولة البيع اللي حاسبة السوق الثانوي حسبتها. اختيارية: تطبيق قديم ما بيبعتهاش،
+  // وساعتها السيرفر بيحسبها من جدول الرسوم السارية يوم البيع ويسجلها (053).
+  saleFee: { column: 'sale_fee', kind: 'money' },
 };
 
 const CONFIRM_COLUMNS: Record<string, string> = {
@@ -597,8 +630,16 @@ export async function patchBill(request: Request, env: Env, id: string, ctx: Req
       }
     }
     if (saleTouched) {
-      const current = await tx.unsafe<{ sale_price: number | null; sale_tax: number | null; sale_net: number | null }[]>(
-        `select sale_price::float8 as sale_price, sale_tax::float8 as sale_tax, sale_net::float8 as sale_net
+      const current = await tx.unsafe<{
+        sale_price: number | null;
+        sale_tax: number | null;
+        sale_net: number | null;
+        sale_fee: number | null;
+        sold_on: string | null;
+        face_value: number;
+      }[]>(
+        `select sale_price::float8 as sale_price, sale_tax::float8 as sale_tax, sale_net::float8 as sale_net,
+                sale_fee::float8 as sale_fee, sold_on::text as sold_on, face_value::float8 as face_value
            from tbill_purchases where id = $1::int and account_id = $2::uuid`,
         [billId, account.id],
       );
@@ -615,12 +656,26 @@ export async function patchBill(request: Request, env: Env, id: string, ctx: Req
       // correction of the net too: the stored net is derived again instead of
       // being compared against the new price and refused.
       if (!('saleNet' in body) && merged.price !== null) {
-        const derived = round2(merged.price - (merged.tax ?? 0));
+        const derived = saleNetOf(merged.price, merged.tax);
         merged.net = derived;
         params.push(derived);
         sets.push(`sale_net = $${params.length}`);
       }
       assertSaleAmounts(merged);
+      // The commission the sale actually costs. The app that records a sale today
+      // sends the price, the tax and the net, and no commission - so the wallet's
+      // profit for a sold bill was missing it, and the card and the wallet showed
+      // two different profits for the same sale. When the app does not send one,
+      // it is read from the fee schedule in force on the sale date and stored, so
+      // the figure is the one the calculator quoted rather than one guessed at
+      // read time from today's schedule.
+      const soldOn = 'soldOn' in body ? optionalIsoDate(body.soldOn, 'soldOn') : row.sold_on;
+      if (!('saleFee' in body) && merged.price !== null && soldOn !== null && row.sale_fee === null) {
+        const settings = await readFeeSettings(tx, soldOn);
+        const commission = saleCommission(row.face_value, settings);
+        params.push(commission);
+        sets.push(`sale_fee = $${params.length}`);
+      }
     }
     params.push(billId, account.id, version);
     const updated = await tx.unsafe<{ id: string }[]>(
@@ -814,6 +869,12 @@ export async function getExport(request: Request, env: Env, ctx: RequestContext)
   const account = requireReadable(session);
 
   const rows = await withAccount(ctx.db(), account.id, (tx) => loadBills(tx, account.id), { retry: true });
+  // An empty ledger is not a file with one line in it. A header-only sheet opens in
+  // a spreadsheet as a document with no rows, which reads as a broken export; the
+  // answer is a sentence, for CSV and XLSX alike, and the app shows it as it is.
+  if (rows.length === 0) {
+    throw new ApiError(409, 'nothing_to_export', 'لا توجد أذون للتصدير.');
+  }
   const today = cairoToday();
   const format = new URL(request.url).searchParams.get('format');
   if (format === 'xlsx') {

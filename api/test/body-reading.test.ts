@@ -12,6 +12,7 @@ import prefsSql from '../sql/022_notification_prefs.sql?raw';
 import deviceIdentitySql from '../sql/034_device_identity.sql?raw';
 import { postLogout, requireSession } from '../src/handlers/auth';
 import { postIssueCode } from '../src/handlers/admin';
+import { CODE_TTL_HOURS } from '../src/codes';
 import { readJson, readJsonOptional } from '../src/http';
 import { signSession } from '../src/session';
 import type { Env } from '../src/env';
@@ -154,7 +155,7 @@ live('the options actually take effect', () => {
     await db.close();
   });
 
-  it('issuing a code honours the ttlHours in the body', async () => {
+  it('issuing a code reads the body, and the lifetime is one hour whatever it says', async () => {
     const db = await seeded();
     const ctx = { db: () => shim(db) } as unknown as RequestContext;
     const { token } = await signSession({ sub: ADMIN, sid: SESSION, sv: 1 }, SECRET);
@@ -167,8 +168,13 @@ live('the options actually take effect', () => {
     const response = await postIssueCode(request, env, ADMIN, ctx);
     expect(response.status).toBe(200);
     const body = (await response.json()) as { ttlHours: number; grantDays: number; code: string };
-    expect(body.ttlHours).toBe(168);
+    // The body is still read: the grant it carries is the grant that is issued.
     expect(body.grantDays).toBe(90);
+    // The lifetime is not the body's to choose any more. A client built before
+    // his decision still sends 168, and it must not be refused, and must not be
+    // obeyed either: one hour, always.
+    expect(body.ttlHours).toBe(CODE_TTL_HOURS);
+    expect(body.ttlHours).toBe(1);
     expect(body.code).toMatch(/^\d{6}$/);
     const audit = await db.query<{ actor_id: string; action: string; target_id: string }>(
       'select actor_id, action, target_id from admin_audit');

@@ -64,8 +64,15 @@ describe('recording a sign-in', () => {
     expect(statements[3]).toContain('insert into sessions');
     expect(statements[4]).toContain('update accounts set last_login_at = now()');
 
+    // Item 7(c): the sign-in itself leaves a security row in the centre, keyed by
+    // the session so a retried sign-in cannot write it twice.
+    const notice = statements[5]!;
+    expect(notice).toContain('insert into notifications');
+    expect(notice).toContain('dedupe_key');
+    expect(notice).toContain('on conflict (account_id, dedupe_key)');
+
     // The prune is bounded: one account, dead rows only, at most 500 at a time.
-    const prune = statements[5]!;
+    const prune = statements[6]!;
     expect(prune).toContain('delete from sessions');
     expect(prune).toContain("interval '7 days'");
     expect(prune).toContain('revoked_at is not null');

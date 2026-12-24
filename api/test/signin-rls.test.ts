@@ -8,6 +8,7 @@ import lookupSql from '../sql/016_auth_lookup.sql?raw';
 import apiThrottleSql from '../sql/019_api_throttle.sql?raw';
 import prefsSql from '../sql/022_notification_prefs.sql?raw';
 import deviceIdentitySql from '../sql/034_device_identity.sql?raw';
+import notificationWritersSql from '../sql/052_notification_writers.sql?raw';
 import { postgresAccounts } from '../src/accounts';
 import type { Sql } from '../src/db';
 
@@ -96,11 +97,13 @@ async function seeded(): Promise<PGliteLike> {
   await db.exec(consentSql);
   await db.exec(deviceSql);
   await db.exec(deviceIdentitySql);
+  await db.exec(notificationWritersSql);
   await db.exec(`
     create role bills_api;
     grant usage on schema public to bills_api;
     grant select, insert, update, delete on accounts to bills_api;
     grant select, insert, update, delete on sessions to bills_api;
+    grant select, insert, update on notifications to bills_api;
   `);
   await db.exec(isolationSql);
   // The sign-in lookup: the one read that cannot run inside an account scope,
