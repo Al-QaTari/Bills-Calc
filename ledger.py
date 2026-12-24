@@ -247,16 +247,21 @@ def expected_net(row: Dict[str, Any]) -> float:
     الربح الصافي المتوقع (تقدير).
     للأذن المحتفظ بيه للاستحقاق: العائد الإجمالي - الضريبة - الرسوم المعروفة.
     للأذن المباع في السوق الثانوي: صافي البيع (بعد الضريبة) - تمن الشراء - رسم
-    الشراء والحفظ المعروفين (رسم الاستحقاق مش بينطبق).
+    الشراء والحفظ وعمولة البيع (رسم الاستحقاق مش بينطبق).
 
     تمن الشراء لازم يتخصم: `sale_net` هو الكاش اللي دخل من البيع بعد الضريبة، مش
     ربح. من غيره الرقم المعروض بيبقى الكاش كله (495,400 في مثال 500,000 اسمية
     اتباعت بـ500,000) بدل الربح الحقيقي (18,400).
+
+    عمولة البيع (053) بتتخصم كمان، مرة واحدة. قبلها كانت بتضيع: البيع بيسجل السعر
+    والضريبة والصافي، ومحدش كان بيسجل العمولة اللي الحاسبة حسبتها، فرقم الدفتر كان
+    أعلى من رقم حاسبة السوق الثانوي بنفس العمولة. نفس القاعدة في
+    `api/src/money.ts` (saleProfit).
     """
     if is_sold(row) and row.get("sale_net") is not None:
         fees = sum(
             float(row[k] or 0)
-            for k in ("purchase_fee", "custody_fee")
+            for k in ("purchase_fee", "custody_fee", "sale_fee")
             if row.get(k) is not None
         )
         return float(row["sale_net"]) - float(row.get("purchase_price") or 0) - fees
@@ -368,6 +373,8 @@ purchases = Table(
     Column("sale_price", Float, nullable=True),
     Column("sale_tax", Float, nullable=True),
     Column("sale_net", Float, nullable=True),
+    # عمولة البيع (053): كانت بتضيع قبل كده، فربح الإذن المباع كان أعلى من الحقيقة.
+    Column("sale_fee", Float, nullable=True),
     Column("actual_proceeds", Float, nullable=True),
     # تاريخ إرسال تنبيه الاستحقاق (مرة واحدة لكل أذن). NULL = لسه ما اتبعتش.
     Column("alerted_on", Date, nullable=True),

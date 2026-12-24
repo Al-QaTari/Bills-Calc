@@ -54,7 +54,9 @@ describe('the ledger as CSV', () => {
     expect(sheet).toContain('أساس الربح');
     expect(sheet).toContain('>=27+1</t>');
     expect(sheet).not.toContain('<f>');
-    expect(sheet).toContain('<c r="C2"><v>500000</v></c>');
+    // The nominal cell carries the money style (s="2"), so the tag has an
+    // attribute between the reference and the value.
+    expect(sheet).toMatch(/<c r="C2" s="\d+"><v>500000<\/v><\/c>/);
   });
   it('writes one header and one line per bill, with the same number of columns', () => {
     const csv = billsCsv([bill(), bill({ id: 'b2' })]);
@@ -96,9 +98,14 @@ describe('the ledger as CSV', () => {
       ]),
     ).slice(1);
 
-    expect(open!.split(',')[13]).toBe('مفتوح');
-    expect(sold!.split(',')[13]).toBe('مباع');
-    expect(settled!.split(',')[13]).toBe('مستلم');
+    // By header, not by position: the sheet gained a column (عمولة البيع, 053) and
+    // a hard-coded index would fail for a reason that has nothing to do with the
+    // status. The column set itself is pinned by CSV_HEADERS above.
+    const status = CSV_HEADERS.indexOf('الحالة');
+    expect(status).toBeGreaterThan(0);
+    expect(open!.split(',')[status]).toBe('مفتوح');
+    expect(sold!.split(',')[status]).toBe('مباع');
+    expect(settled!.split(',')[status]).toBe('مستلم');
   });
 
   it('quotes a note that would break the file, and leaves an ordinary one alone', () => {

@@ -21,7 +21,7 @@
         "attempts=0"
       ],
       "constraints": [
-        "CHECK (((grant_days IS NULL) OR (grant_days = ANY (ARRAY[30, 90, 365]))))",
+        "CHECK (((grant_days IS NULL) OR (grant_days = ANY (ARRAY[30, 60, 90, 120, 180, 240, 300, 365]))))",
         "FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE",
         "PRIMARY KEY (id)"
       ],
@@ -271,7 +271,8 @@
         "title:text:notnull",
         "subtitle:text:notnull",
         "created_at:timestamp with time zone:notnull",
-        "read_at:timestamp with time zone"
+        "read_at:timestamp with time zone",
+        "dedupe_key:text"
       ],
       "defaults": [
         "id=gen_random_uuid()",
@@ -284,6 +285,7 @@
       ],
       "indexes": [
         "CREATE INDEX notifications_account_idx ON public.notifications USING btree (account_id, created_at DESC)",
+        "CREATE UNIQUE INDEX notifications_dedupe_idx ON public.notifications USING btree (account_id, dedupe_key) WHERE (dedupe_key IS NOT NULL)",
         "CREATE UNIQUE INDEX notifications_pkey ON public.notifications USING btree (id)"
       ]
     },
@@ -403,7 +405,8 @@
         "updated_at:timestamp with time zone:notnull",
         "applied_fee_settings:jsonb",
         "deleted_at:timestamp with time zone",
-        "idempotency_key:text"
+        "idempotency_key:text",
+        "sale_fee:double precision"
       ],
       "defaults": [
         "id=nextval('tbill_purchases_id_seq'::regclass)",
@@ -412,6 +415,7 @@
         "updated_at=now()"
       ],
       "constraints": [
+        "CHECK (((sale_fee IS NULL) OR (sale_fee >= (0)::double precision)))",
         "FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE",
         "PRIMARY KEY (id)"
       ],
@@ -949,6 +953,11 @@
     },
     {
       "role": "bills_api",
+      "function": "delete_trashed_bill",
+      "args": "p_account uuid, p_bill_id integer"
+    },
+    {
+      "role": "bills_api",
       "function": "expire_lapsed_subscriptions",
       "args": "p_today date, p_grace_days integer"
     },
@@ -1008,6 +1017,11 @@
       "args": "p_today date, p_warn_days integer"
     },
     {
+      "role": "bills_api",
+      "function": "write_notification",
+      "args": "p_account uuid, p_category text, p_title text, p_subtitle text, p_key text"
+    },
+    {
       "role": "bills_py",
       "function": "alert_recipients",
       "args": ""
@@ -1021,6 +1035,11 @@
       "role": "bills_py",
       "function": "snapshot_generation_bump",
       "args": "target uuid"
+    },
+    {
+      "role": "bills_py",
+      "function": "write_notification",
+      "args": "p_account uuid, p_category text, p_title text, p_subtitle text, p_key text"
     }
   ],
   "functions": [
@@ -1077,6 +1096,11 @@
     {
       "name": "customer_gate_open",
       "args": "",
+      "securityDefiner": true
+    },
+    {
+      "name": "delete_trashed_bill",
+      "args": "p_account uuid, p_bill_id integer",
       "securityDefiner": true
     },
     {
@@ -1142,6 +1166,11 @@
     {
       "name": "warn_expiring_subscriptions",
       "args": "p_today date, p_warn_days integer",
+      "securityDefiner": true
+    },
+    {
+      "name": "write_notification",
+      "args": "p_account uuid, p_category text, p_title text, p_subtitle text, p_key text",
       "securityDefiner": true
     }
   ],

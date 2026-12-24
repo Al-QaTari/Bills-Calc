@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import {
   CODE_MAX_ATTEMPTS,
   CODE_TTL_HOURS,
-  CODE_TTL_MAX_HOURS,
   assertCodeTtlHours,
   claimCode,
   codeState,
@@ -111,43 +110,20 @@ describe('claiming', () => {
   });
 });
 
-describe('how long a code lasts, when he chooses', () => {
-  it('defaults to one day when nothing is asked for', () => {
-    expect(assertCodeTtlHours(undefined)).toBe(CODE_TTL_HOURS);
-    expect(assertCodeTtlHours(null)).toBe(24);
+describe('how long a code lasts: one hour, and no choice', () => {
+  it('is one hour when nothing is asked for', () => {
+    expect(CODE_TTL_HOURS).toBe(1);
+    expect(assertCodeTtlHours(undefined)).toBe(1);
+    expect(assertCodeTtlHours(null)).toBe(1);
   });
 
-  it('takes the choices the screen offers, in hours', () => {
-    // 1 day, 1 week, 1 month, 3 months, 6 months, 1 year.
-    for (const hours of [24, 168, 720, 2160, 4320, 8760]) {
-      expect(assertCodeTtlHours(hours)).toBe(hours);
+  it('ignores whatever an older app asks for, instead of refusing it', () => {
+    // The screen used to offer a day, a week, a month, three, six and a year. An
+    // app built before his decision still sends one of those, and a screen must not
+    // break over a choice that no longer exists - so the value is read and ignored.
+    for (const asked of [24, 168, 720, 2160, 4320, 8760, '168', 0, -5, 1.5, 'abc']) {
+      expect(assertCodeTtlHours(asked)).toBe(1);
     }
-    expect(assertCodeTtlHours(168)).toBe(168);
-    // A numeric string is accepted rather than treated as a client bug.
-    expect(assertCodeTtlHours('168')).toBe(168);
-  });
-
-  it('holds the bounds at each edge', () => {
-    expect(assertCodeTtlHours(1)).toBe(1);
-    // One year is the ceiling, and it is a real choice, not a limit to stay under.
-    expect(CODE_TTL_MAX_HOURS).toBe(8760);
-    expect(assertCodeTtlHours(8760)).toBe(8760);
-    expect(assertCodeTtlHours(CODE_TTL_MAX_HOURS)).toBe(CODE_TTL_MAX_HOURS);
-    // 2160 is three months now: an ordinary choice, nowhere near the ceiling.
-    expect(assertCodeTtlHours(2160)).toBe(2160);
-  });
-
-  it('refuses less than an hour, more than a year, and anything that is not whole hours', () => {
-    expect(() => assertCodeTtlHours(0)).toThrowError(/ساعة واحدة/);
-    expect(() => assertCodeTtlHours(-5)).toThrowError(/ساعة واحدة/);
-    expect(() => assertCodeTtlHours(8761)).toThrowError(/سنة واحدة/);
-    expect(() => assertCodeTtlHours(CODE_TTL_MAX_HOURS + 1)).toThrowError(/سنة واحدة/);
-    // Ten years, which is what a client bug would send.
-    expect(() => assertCodeTtlHours(87600)).toThrowError(/سنة واحدة/);
-    expect(() => assertCodeTtlHours(1.5)).toThrowError(/عددًا صحيحًا/);
-    expect(() => assertCodeTtlHours('two days')).toThrowError(/عددًا صحيحًا/);
-    expect(() => assertCodeTtlHours({ hours: 3 })).toThrowError(/عددًا صحيحًا/);
-    expect(() => assertCodeTtlHours(Number.NaN)).toThrowError(/عددًا صحيحًا/);
   });
 });
 

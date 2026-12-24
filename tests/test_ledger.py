@@ -196,6 +196,29 @@ def test_sold_bill_expected_net_and_realized_with_proceeds():
     assert ledger.realized_net(r) == pytest.approx(2_990_000 - 2_830_000 - 10_000 - 100)
 
 
+def test_sold_bill_expected_net_subtracts_the_sale_commission_once():
+    # عمولة البيع (053): كانت بتضيع، فالربح كان أعلى من ربح حاسبة السوق الثانوي
+    # بنفس العمولة. الأرقام متعمّدة إنها مختلفة (رسم شراء 12.5، حفظ 24.93، عمولة
+    # بيع 100) عشان أي خصم مكرر أو ناقص يبان في الناتج.
+    r = _row(
+        sold_on=date(2026, 10, 1),
+        sale_price=3_024_000.0,
+        sale_tax=34_000.0,
+        sale_net=2_990_000.0,
+        purchase_fee=12.5,
+        custody_fee=24.93,
+        sale_fee=100.0,
+    )
+    assert ledger.expected_net(r) == pytest.approx(
+        2_990_000 - 2_830_000 - 12.5 - 24.93 - 100
+    )
+
+    # An old row that predates the column carries no commission: the same rule, with
+    # zero in that slot, and nothing else moves.
+    r["sale_fee"] = None
+    assert ledger.expected_net(r) == pytest.approx(2_990_000 - 2_830_000 - 12.5 - 24.93)
+
+
 def test_purchase_fee_estimate_capped():
     assert ledger.estimate_purchase_fee(3_000_000) == 75.0
     assert ledger.estimate_purchase_fee(100_000) == 2.5

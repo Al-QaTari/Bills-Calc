@@ -8,6 +8,7 @@ import throttleSql from '../sql/006_auth_throttle.sql?raw';
 import lookupSql from '../sql/016_auth_lookup.sql?raw';
 import apiThrottleSql from '../sql/019_api_throttle.sql?raw';
 import prefsSql from '../sql/022_notification_prefs.sql?raw';
+import notificationWritersSql from '../sql/052_notification_writers.sql?raw';
 import deviceIdentitySql from '../sql/034_device_identity.sql?raw';
 import { postGoogle } from '../src/handlers/auth';
 import { postConsent } from '../src/handlers/account';
@@ -73,6 +74,7 @@ live('the consent route records the acceptance once', () => {
   await db.exec(deviceIdentitySql);
     await db.exec(apiThrottleSql);
     await db.exec(prefsSql);
+  await db.exec(notificationWritersSql);
   await db.exec(appSettingsSql);
   await db.query(`update app_settings set value = '1' where key = 'multi_account_enabled'`);
     await db.query(
@@ -153,7 +155,7 @@ live('Google sign-in consent', () => {
       await db.exec("create role bills_api");
       // 016: sign-in finds the account by subject through the one function
       // allowed outside a scoped transaction.
-      for (const sql of [accountsSql, sessionsSql, deviceIdentitySql, consentSql, throttleSql, lookupSql, apiThrottleSql, prefsSql, appSettingsSql]) await db.exec(sql);
+      for (const sql of [accountsSql, sessionsSql, deviceIdentitySql, consentSql, throttleSql, lookupSql, apiThrottleSql, prefsSql, notificationWritersSql, appSettingsSql]) await db.exec(sql);
   await db.query(`update app_settings set value = '1' where key = 'multi_account_enabled'`);
       const ctx = { db: () => shim(db) } as unknown as RequestContext;
       const envForTest = { ...env, ADMIN_GOOGLE_SUB: 'admin-test' };
@@ -180,7 +182,7 @@ live('private account export and deletion', () => {
     const { getAccountExport, postDeleteAccount } = await import('../src/handlers/account');
     const db = new PGlite!();
     try {
-      for (const sql of [accountsSql, sessionsSql, consentSql, deletedBillsSql, apiThrottleSql, prefsSql, appSettingsSql]) await db.exec(sql);
+      for (const sql of [accountsSql, sessionsSql, consentSql, deletedBillsSql, apiThrottleSql, prefsSql, notificationWritersSql, appSettingsSql]) await db.exec(sql);
   await db.query(`update app_settings set value = '1' where key = 'multi_account_enabled'`);
       await db.exec('create table tbill_purchases (id integer primary key, account_id uuid references accounts(id) on delete cascade, created_on date, note text)');
       const other = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';

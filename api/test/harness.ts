@@ -1,4 +1,5 @@
 import { readdirSync, readFileSync } from 'node:fs';
+import { afterEach } from 'vitest';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Sql } from '../src/db';
@@ -28,6 +29,8 @@ export type TxLike = {
 export type PGliteLike = TxLike & {
   transaction<T>(fn: (tx: TxLike) => Promise<T>): Promise<T>;
   close(): Promise<void>;
+  /** Resolves once the wasm engine is up; absent on a handle that is already open. */
+  waitReady?: Promise<void>;
 };
 
 type PGliteModule = { PGlite: new () => PGliteLike };
@@ -60,11 +63,127 @@ export const MIGRATION_FILES: string[] = readdirSync(SQL_DIR)
  * `except` leaves files out, for a test of a migration that has to start from the
  * state before it: 029 cannot be tested on a database where it already ran, because
  * the column it makes NOT NULL is already NOT NULL.
+ *
+ * One wasm Postgres per test file was the reason the suite could not finish in one
+ * command: starting PGlite costs seconds, running the fifty migrations costs a
+ * fifth of one, and this function was called once per test. There is now one
+ * cluster per process, and each call resets it - `drop schema public cascade` and
+ * the migration chain again - which measured at 100-240 ms against 3.8 s for a new
+ * instance. The roles live in the cluster, not the schema, and every migration
+ * creates them guarded, so a reset leaves them where they belong.
+ *
+ * A test that holds two databases at once still gets a real second cluster: the
+ * handle it already has must not be wiped from under it. `afterEach` clears the
+ * count, so the next test is back on the shared one.
  */
 export async function migrated(options: { except?: string[] } = {}): Promise<PGliteLike> {
   if (!PGlite) throw new Error('pglite is not installed');
+  if (liveHandles > 0) return isolated(options);
+  const db = await repair();
+  await applyMigrations(db, new Set(options.except ?? []));
+  return handle(db);
+}
+
+/**
+ * A cluster of its own, for the tests that must start from a database nothing has
+ * touched: a cold install, a migration runner, a snapshot written from scratch.
+ */
+export async function isolated(options: { except?: string[] } = {}): Promise<PGliteLike> {
+  if (!PGlite) throw new Error('pglite is not installed');
   const db = new PGlite();
-  const skip = new Set(options.except ?? []);
+  await db.waitReady;
+  await pinTimezone(db);
+  await applyMigrations(db, new Set(options.except ?? []));
+  return db;
+}
+
+/**
+ * An empty `public` schema on the shared cluster, for a test that builds its own
+ * schema instead of running the migrations. Same rules as `migrated`: one database
+ * at a time, and a second call inside one test gets a cluster of its own.
+ */
+export async function emptyDatabase(): Promise<PGliteLike> {
+  if (!PGlite) throw new Error('pglite is not installed');
+  if (liveHandles > 0) {
+    const db = new PGlite();
+    await db.waitReady;
+    await pinTimezone(db);
+    return db;
+  }
+  const db = await repair();
+  return handle(db);
+}
+
+/**
+ * The product's calendar is Cairo (CONTRACT.md: every date the app sees is a Cairo
+ * date), and the Worker reads "today" with `cairoToday()`. The database, here and
+ * on Neon, defaults to UTC, so between midnight and 02:00 Cairo `current_date` is
+ * yesterday's date: a test that took its expected date from the database and its
+ * actual date from the handler - or the other way round - was red for two hours
+ * every night. Pinning the session to Cairo makes the two clocks one clock.
+ *
+ * Neon itself is still UTC; that half is a product question, not a test one.
+ */
+export const CAIRO = 'Africa/Cairo';
+
+async function pinTimezone(db: PGliteLike): Promise<void> {
+  await db.exec(`set timezone = '${CAIRO}'`);
+}
+
+let sharedDb: PGliteLike | null = null;
+let liveHandles = 0;
+
+async function shared(): Promise<PGliteLike> {
+  if (sharedDb) return sharedDb;
+  const db = new PGlite!();
+  await db.waitReady;
+  await pinTimezone(db);
+  sharedDb = db;
+  return db;
+}
+
+/**
+ * The shared cluster, reset - or a new one if the old one cannot be reset.
+ *
+ * A test that leaves the session on another role, or a connection in a state only
+ * a restart clears, must not poison every file after it. One retry on a fresh
+ * cluster costs the same as one test file used to cost, and only ever happens
+ * after something already went wrong.
+ */
+async function repair(): Promise<PGliteLike> {
+  const first = await shared();
+  try {
+    await reset(first);
+    return first;
+  } catch {
+    await first.close().catch(() => {});
+    sharedDb = null;
+    const second = await shared();
+    await reset(second);
+    return second;
+  }
+}
+
+async function reset(db: PGliteLike): Promise<void> {
+  // `reset role` first: a test that ran statements as `bills_api` leaves the
+  // session on that role, and dropping the schema then fails with "must be owner
+  // of schema public". The timezone is re-pinned because the reset is the one
+  // place that could otherwise lose it.
+  // A test that ended inside a failed transaction leaves the connection aborted,
+  // where every statement answers "current transaction is aborted" - including
+  // this reset. A bare rollback outside a transaction is only a warning.
+  await db.exec('rollback');
+  // Both, in this order: `reset role` undoes `set local role`, and `reset session
+  // authorization` undoes `set session authorization bills_api`, which a test uses
+  // to behave like the Worker's own role for a whole session.
+  await db.exec('reset session authorization');
+  await db.exec('reset role');
+  await db.exec('drop schema if exists public cascade');
+  await db.exec('create schema public');
+  await db.exec(`set timezone = '${CAIRO}'`);
+}
+
+async function applyMigrations(db: PGliteLike, skip: Set<string>): Promise<void> {
   for (const name of MIGRATION_FILES) {
     if (skip.has(name)) continue;
     try {
@@ -75,19 +194,33 @@ export async function migrated(options: { except?: string[] } = {}): Promise<PGl
       );
     }
   }
-  // Row 50: nothing is granted here any more.
-  //
-  // This used to grant bills_api everything on every table, sequence and function,
-  // so a migration that forgot a grant was invisible: the suite passed on a schema
-  // the Worker could not actually use, and the gap only showed up in production as
-  // a 500. The grants now come from the migration chain itself - each file grants
-  // what it creates, guarded on the role existing (002, 032, 048, 049 and the rest)
-  // - and `test/schema-catalogue.test.ts` compares the result with the checked-in
-  // catalogue, so a missing grant fails a test here instead of a customer there.
-  // (An earlier comment pointed at a `sql/049_api_grants.sql` that was never
-  // written; 049 is the snapshot generation.)
-  return db;
 }
+
+/**
+ * The handle a test is given: the shared cluster, with a `close()` that releases
+ * the count instead of shutting the cluster down. Everything else is the same
+ * object, so no test has to know the difference.
+ */
+function handle(db: PGliteLike): PGliteLike {
+  liveHandles += 1;
+  let released = false;
+  return {
+    exec: (sql: string) => db.exec(sql),
+    query: <T>(sql: string, params?: unknown[]) => db.query<T>(sql, params),
+    transaction: <T>(fn: (tx: TxLike) => Promise<T>) => db.transaction(fn),
+    close: async () => {
+      if (released) return;
+      released = true;
+      liveHandles = Math.max(liveHandles - 1, 0);
+    },
+  };
+}
+
+afterEach(() => {
+  // A test that forgot to close its handle must not push the next one onto a
+  // private cluster: the shared schema is reset on the next call anyway.
+  liveHandles = 0;
+});
 
 /**
  * The postgres.js surface the Worker uses, with every statement running as

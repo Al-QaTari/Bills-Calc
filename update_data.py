@@ -270,6 +270,10 @@ class AlertManager:
         base = self._generate_hash(alert)
         return base if recipient is None else alert_fanout.dedupe_key(base, recipient)
 
+    def alert_key(self, alert: Dict[str, Any], recipient=None) -> str:
+        """The dedupe key for this alert and this account, for the centre's row."""
+        return self._key(alert, recipient)
+
     def is_duplicate(self, alert: Dict[str, Any], recipient=None) -> bool:
         self._cleanup_old_entries()
         h = self._key(alert, recipient)
@@ -323,6 +327,24 @@ def _generate_telegram_message(alert: Dict[str, Any]) -> str:
         f"<b>العائد الحالي:</b> {latest:.3f}% | <b>السابق:</b> {prev:.3f}%\n"
         f"<b>{direction}:</b> {change:.3f}%"
     )
+
+
+def _market_notification_text(alert: Dict[str, Any]) -> str:
+    """سطر مركز التنبيهات لتنبيه السوق: أرقام السوق العامة، من غير أي مبلغ حساب."""
+    tenor = str(alert.get("tenor") or "")
+    direction = str(alert.get("direction") or "").strip()
+    try:
+        latest = float(alert.get("latest_yield") or 0.0)
+    except (ValueError, TypeError):
+        latest = 0.0
+    try:
+        change = abs(float(alert.get("change_percent") or 0.0))
+    except (ValueError, TypeError):
+        change = 0.0
+    parts = [f"أجل {tenor} يوم", f"العائد {latest:.3f}%"]
+    if direction:
+        parts.append(f"{direction} {change:.3f}%")
+    return " · ".join(parts)
 
 
 # ---------------------------
@@ -1151,6 +1173,19 @@ def _check_and_send_telegram_alerts_blocking(db_adapter):
             for person in people:
                 # التكرار بيتحسب لكل حساب: اللي وصله مايوصلهوش تاني، واللي فشل
                 # إرساله مايتعلمش "اتبعت" فيتعاد في التشغيل الجاي.
+                # Item 7(a): the centre's row first, and independently of
+                # Telegram. The in-app notification is a delivery of its own - a
+                # customer with no linked chat still sees the market move - and the
+                # dedupe key is the same one `sent_alerts` uses, so a re-run writes
+                # nothing new on either side.
+                alert_fanout.write_notification(
+                    getattr(db_adapter, "engine", None),
+                    person,
+                    category="market",
+                    title="تغيّر في عائد السوق",
+                    subtitle=_market_notification_text(alert),
+                    key=manager.alert_key(alert, person),
+                )
                 if manager.is_duplicate(alert, person):
                     skipped_count += 1
                     continue

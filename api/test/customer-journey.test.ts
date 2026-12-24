@@ -9,6 +9,7 @@ import { postDeleteAccount } from '../src/handlers/account';
 import { getDevices } from '../src/handlers/devices';
 import { sendAccountAlert } from '../src/telegram';
 import { postgresAccounts } from '../src/accounts';
+import { GRANT_DAYS_CHOICES } from '../src/codes';
 import type { Env } from '../src/env';
 import type { RequestContext } from '../src/request-context';
 
@@ -134,7 +135,7 @@ live('item 35: a stranger signs up, waits, is approved, and gets in', () => {
     expect(approved.status).toBe(200);
     const issued = (await approved.json()) as { code: string; grantDays: number; ttlHours: number };
     expect(issued.code).toMatch(/^\d{6}$/);
-    expect(issued).toMatchObject({ grantDays: 30, ttlHours: 24 });
+    expect(issued).toMatchObject({ grantDays: 30, ttlHours: 1 });
 
     // 4. the customer types it.
     const claimed = await postClaimCode(
@@ -182,8 +183,8 @@ live('item 35: a stranger signs up, waits, is approved, and gets in', () => {
   });
 });
 
-live('item 36: the code grants exactly 30, 90 or 365 days', () => {
-  for (const grantDays of [30, 90, 365] as const) {
+live('item 36: the code grants exactly one of the eight periods he offers', () => {
+  for (const grantDays of GRANT_DAYS_CHOICES) {
     it(`grants ${grantDays} days from the day it is claimed`, async () => {
       const { db, ctx, admin, signIn } = await world();
       const customer = await signIn(`sub-${grantDays}`, `عميل ${grantDays}`);
@@ -201,7 +202,7 @@ live('item 36: the code grants exactly 30, 90 or 365 days', () => {
           ctx,
         )
       ).json()) as { code: string; grantDays: number; ttlHours: number };
-      expect(issued).toMatchObject({ grantDays, ttlHours: 168 });
+      expect(issued).toMatchObject({ grantDays, ttlHours: 1 });
 
       await postClaimCode(apiRequest('/v1/auth/code', { token: customer.token, body: { code: issued.code } }), env, ctx);
       expect(await paidUntil(db, customer.accountId)).toEqual({

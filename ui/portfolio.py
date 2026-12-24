@@ -45,6 +45,9 @@ def sale_fields(result) -> dict:
         "sale_price": price,
         "sale_tax": tax,
         "sale_net": price - tax,
+        # عمولة البيع (053). من غيرها ربح الإذن المباع في الدفتر كان أعلى من ربح
+        # حاسبة السوق الثانوي بنفس العمولة.
+        "sale_fee": float(result.sale_fee),
     }
 
 

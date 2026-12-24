@@ -87,7 +87,15 @@ def _reason(e: BaseException) -> str:
     return f"{type(root).__name__} (chain: {names})"
 
 
-def run(today: date, rows, enabled: bool, sender=send, store=None, prefs=None) -> int:
+def run(
+    today: date,
+    rows,
+    enabled: bool,
+    sender=send,
+    store=None,
+    prefs=None,
+    notify=None,
+) -> int:
     """
     بيرجع عدد التنبيهات المستحقة، أو سالب عدد اللي فشل.
     مفيش علامة "اتبعت" غير بعد نجاح الإرسال، وفي dry-run مفيش علامة خالص.
@@ -117,6 +125,15 @@ def run(today: date, rows, enabled: bool, sender=send, store=None, prefs=None) -
     for a in alerts:
         text = ledger.alert_text(a)
         if sender(text):
+            # Item 7(b): the same alert also becomes a row in the centre. The
+            # callback is handed the alert and its text, and it writes with a
+            # dedupe key of (bill, stage, day) - so tonight's run and a manual
+            # re-run of it produce one row, not two.
+            if notify is not None:
+                try:
+                    notify(a, text)
+                except Exception as e:  # noqa: BLE001 - الصف الناقص مش سبب نفشّل
+                    print(f"notification row failed: {type(e).__name__}")
             if store is not None:
                 try:
                     store.mark_alerted(a["id"], today, a["stage"])
@@ -146,7 +163,9 @@ def _release(engine) -> None:
         pass
 
 
-def fan_out(today, people, enabled, store_for, sender_for, release=None) -> dict:
+def fan_out(
+    today, people, enabled, store_for, sender_for, release=None, notify_for=None
+) -> dict:
     """المرور على الحسابات: كل واحد بياخد تنبيهاته هو، وفشل واحد مايوقفش الباقي.
 
     `store_for(person)` بيرجّع دفتر الحساب ده، و`sender_for(person)` بيرجّع دالة
@@ -169,6 +188,7 @@ def fan_out(today, people, enabled, store_for, sender_for, release=None) -> dict
                 sender=sender_for(person),
                 store=store,
                 prefs={"maturity": True},
+                notify=None if notify_for is None else notify_for(person),
             )
         except Exception as e:  # noqa: BLE001  (من غير تفاصيل اتصال في اللوج)
             # حساب واحد فشل: الباقي بيكمّل، واللي فشل مش بيتعلم "اتبعت" فيتعاد بكره.
@@ -216,6 +236,25 @@ def main() -> int:
             else ledger.LedgerStore(engine=engine, account_id=person.account_id)
         )
 
+    def notify_for(person):
+        """صف المركز لإذن واحد: المفتاح (الإذن، المرحلة، اليوم) لكل حساب."""
+
+        def write(alert, text):
+            key = alert_fanout.dedupe_key(
+                f"maturity|{alert.get('id')}|{alert.get('stage')}|{cairo_now().date()}",
+                person,
+            )
+            alert_fanout.write_notification(
+                engine,
+                person,
+                category="maturity",
+                title="إذن يقترب من الاستحقاق",
+                subtitle=text,
+                key=key,
+            )
+
+        return write
+
     counts = fan_out(
         cairo_now().date(),
         people,
@@ -223,6 +262,7 @@ def main() -> int:
         store_for=store_for,
         sender_for=lambda person: (lambda text: send_to(text, person.chat_id)),
         release=lambda: _release(engine),
+        notify_for=notify_for,
     )
 
     print(

@@ -262,6 +262,43 @@ export function secondarySale(raw: SecondaryInput, settings: SaleFeeSettings = D
   };
 }
 
+/**
+ * صافي البيع - الكاش اللي دخل من البيع بعد الضريبة، ومش الربح.
+ *
+ * واحد في مكان واحد، عن قصد: البريكفيو بيبعته، وفحص الحفظ بيقارن بيه، والـPATCH
+ * بيشتقّه لما السعر أو الضريبة يتغيّروا، والتصدير بيعرضه. قبل كده الحساب ده كان
+ * مكتوب في تلات أماكن، وواحد منهم كان بيخصم العمولة والحفظ كمان، فالبريكفيو كان
+ * بيقترح رقم الـendpoint نفسه بيرفضه. التعريف نفسه هو اللي في ترحيل 028
+ * (`sale_net = sale_price - sale_tax`).
+ */
+export function saleNetOf(price: number, tax: number | null | undefined): number {
+  return round2(price - (tax ?? 0));
+}
+
+/**
+ * ربح الإذن المباع: صافي البيع ناقص اللي الإذن كلّفه.
+ *
+ * التمن، ورسم الشراء، والحفظ، وعمولة البيع - كل واحد مرة واحدة. العمولة كانت
+ * ناقصة من الرقم ده: البيع بيسجل السعر والضريبة والصافي، ومحدش كان بيسجل
+ * العمولة اللي حاسبة السوق الثانوي حسبتها، فربح الواليت كان أعلى من ربح الكارت
+ * بنفس العمولة.
+ */
+export function saleProfit(input: {
+  saleNet: number;
+  purchasePrice: number;
+  purchaseFee?: number | null;
+  custodyFee?: number | null;
+  saleFee?: number | null;
+}): number {
+  return round2(
+    input.saleNet -
+      input.purchasePrice -
+      (input.purchaseFee ?? 0) -
+      (input.custodyFee ?? 0) -
+      (input.saleFee ?? 0),
+  );
+}
+
 /** Estimated fees, same three formulas as ledger.py. */
 export function purchaseFee(faceValue: number): number {
   return round2(Math.min(faceValue * PURCHASE_FEE_RATE, PURCHASE_FEE_CAP));

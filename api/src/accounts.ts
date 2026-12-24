@@ -185,6 +185,22 @@ export function postgresAccounts(sql: Sql): AccountStore {
           values (${sessionId}::uuid, ${accountId}::uuid, ${userAgent}, ${deviceId}, now())`;
         // The account carries the last login as well, so it survives pruning.
         await tx`update accounts set last_login_at = now() where id = ${accountId}::uuid`;
+        // Item 7(c): a row in the centre for every sign-in. His decision, 23
+        // December: every login, not only a first one from a new device - a
+        // session lasts seven days, so the noise is bounded by how often he
+        // actually signs in, and "someone signed in" is the one thing a security
+        // row is for. `dedupe_key` is the session id, so a retried sign-in cannot
+        // write it twice (052).
+        await tx`
+          insert into notifications (account_id, category, title, subtitle, dedupe_key)
+          values (
+            ${accountId}::uuid,
+            'security',
+            'تسجيل دخول جديد',
+            ${loginSubtitle(userAgent, deviceId)},
+            ${`login:${sessionId}`}
+          )
+          on conflict (account_id, dedupe_key) where dedupe_key is not null do nothing`;
         // Prune, bounded and on a write: this account only, at most 500 rows, and
         // only rows that are already dead - past the session lifetime, or revoked
         // more than a day ago. No cron, no scheduled job.
@@ -416,4 +432,18 @@ export function accountSummary(account: Account): Record<string, unknown> {
     // to show instead of dropping the line. Additive: an older build ignores it.
     requestedAt: account.createdAt ?? null,
   };
+}
+
+/**
+ * The line under «تسجيل دخول جديد».
+ *
+ * A user-agent string is long and mostly noise; the row needs enough to recognise
+ * the device and nothing that reads like a fingerprint. Trimmed, and the device id
+ * is named only by its last four characters.
+ */
+function loginSubtitle(userAgent: string | null, deviceId: string | null): string {
+  const agent = (userAgent ?? '').trim();
+  const device = agent.length === 0 ? 'جهاز غير معروف' : agent.slice(0, 80);
+  const tail = (deviceId ?? '').trim();
+  return tail.length > 4 ? `${device} · ${tail.slice(-4)}` : device;
 }

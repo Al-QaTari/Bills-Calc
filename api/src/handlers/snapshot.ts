@@ -55,6 +55,7 @@ const BILL_COLUMNS = `
   sale_price::float8 as sale_price,
   sale_tax::float8 as sale_tax,
   sale_net::float8 as sale_net,
+  sale_fee::float8 as sale_fee,
   actual_proceeds::float8 as actual_proceeds,
   confirmed_fields,
   coalesce(version, 1) as version`;
@@ -86,6 +87,7 @@ interface RawBill {
   sale_price: number | null;
   sale_tax: number | null;
   sale_net: number | null;
+  sale_fee: number | null;
   actual_proceeds: number | null;
   confirmed_fields: string | null;
   version: number;
@@ -119,6 +121,7 @@ export function toBillRow(raw: RawBill): BillRow {
     salePrice: raw.sale_price,
     saleTax: raw.sale_tax,
     saleNet: raw.sale_net,
+    saleFee: raw.sale_fee,
     actualProceeds: raw.actual_proceeds,
     confirmedFields: raw.confirmed_fields,
     version: raw.version,
@@ -317,6 +320,38 @@ async function adminBlock(tx: Sql, account: Account, today: string) {
     if (!codeByAccount.has(row.account_id)) codeByAccount.set(row.account_id, row.expires_at);
   }
 
+  // Every code a client has ever been issued, newest first, five at most. The panel
+  // showed only the live one, so once a customer redeemed it the card read «لم
+  // يُصدر لهذا العميل كود بعد» - true of no live code, false of the account, and
+  // exactly the sentence his customer saw after a successful sign-in. The rows were
+  // always there; nothing read them.
+  type CodeRow = {
+    account_id: string;
+    issued_at: string;
+    used_at: string | null;
+    grant_days: number | null;
+    expires_at: string;
+  };
+  const codeHistory = await tx.unsafe<CodeRow[]>(
+    `select account_id::text as account_id,
+            ${ISO_TIMESTAMP_SQL('issued_at')} as issued_at,
+            ${ISO_TIMESTAMP_SQL('used_at')} as used_at,
+            grant_days,
+            ${ISO_TIMESTAMP_SQL('expires_at')} as expires_at
+       from (
+         select c.*, row_number() over (partition by account_id order by issued_at desc) as rn
+           from access_codes c
+       ) ranked
+      where rn <= 5
+      order by account_id, issued_at desc`,
+  );
+  const historyByAccount = new Map<string, CodeRow[]>();
+  for (const row of codeHistory) {
+    const list = historyByAccount.get(row.account_id) ?? [];
+    list.push(row);
+    historyByAccount.set(row.account_id, list);
+  }
+
   const byId = new Map(stats.map((row) => [row.account_id, row]));
 
   return {
@@ -342,6 +377,7 @@ async function adminBlock(tx: Sql, account: Account, today: string) {
       const billsCount = stats?.bills ?? 0;
       const nominal = stats?.nominal ?? 0;
       const codeExpiresAt = codeByAccount.get(row.id) ?? null;
+      const history = historyByAccount.get(row.id) ?? [];
       // `state` is the truth; `status` is the older client's three-value vocabulary.
       const status =
         row.state === 'active'
@@ -367,6 +403,18 @@ async function adminBlock(tx: Sql, account: Account, today: string) {
         paidDaysLeft: row.paid_until ? daysBetweenDates(today, row.paid_until) : null,
         codeExpiresAt,
         codeDaysLeft: daysLeft(codeExpiresAt),
+        // The two facts the card needs to stop saying "no code was ever issued":
+        // when one was last issued, and when one was last redeemed.
+        lastCodeIssuedAt: history[0]?.issued_at ?? null,
+        lastCodeUsedAt: history.find((entry) => entry.used_at !== null)?.used_at ?? null,
+        // The history itself, so the panel can show what was issued, when, for how
+        // long, and when it was used.
+        codes: history.map((entry) => ({
+          issuedAt: entry.issued_at,
+          usedAt: entry.used_at,
+          grantDays: entry.grant_days,
+          expiresAt: entry.expires_at,
+        })),
         billsCount,
         nominal,
         canSuspend: !row.is_admin && row.state === 'active',

@@ -4,31 +4,35 @@ import { ISO_TIMESTAMP_SQL, arabicCount } from './format';
 import type { Sql } from './db';
 
 /**
- * The one-day access code.
+ * The one-hour access code.
  *
  * Six digits, shown to him once when he issues it, stored only as an HMAC so the
- * database never holds the code itself. Bound to one account, valid one day,
+ * database never holds the code itself. Bound to one account, valid one hour,
  * single use, and five wrong guesses burn it.
+ *
+ * One hour, and not a choice: his decision, 24 December - «و الكود صلاحيته ساعه بس
+ * الغي باقي الاوقات». A code is a door he opens for a customer who is on the phone
+ * with him; an hour is long enough to type six digits and short enough that a code
+ * left in a screenshot is worthless. The screen used to offer a day, a week, a
+ * month, three, six and a year; those are gone.
  */
 
 export const CODE_LENGTH = 6;
-/** The default lifetime, used when the admin does not choose one: one day. */
-export const CODE_TTL_HOURS = 24;
-/**
- * The bounds. He chooses the lifetime, but a client bug must not issue a code for
- * ten years: the ceiling is his longest choice, one year.
- */
-export const CODE_TTL_MIN_HOURS = 1;
-export const CODE_TTL_MAX_HOURS = 365 * 24;
+/** The lifetime, in hours. Fixed: one hour, whatever an older client sends. */
+export const CODE_TTL_HOURS = 1;
 export const CODE_MAX_ATTEMPTS = 5;
 
 /**
- * How long a code grants, in days. His choice, made when he issues it: a month, a
- * quarter or a year. Nothing else is accepted, and nothing is assumed - a code
- * that carries no grant cannot be claimed, because guessing a length here would
- * hand out time he did not grant.
+ * How long a code grants, in days. His choice, made when he issues it: one, two,
+ * four, six, eight or ten months, plus the quarter and the year. Nothing else is
+ * accepted, and nothing is assumed - a code that carries no grant cannot be
+ * claimed, because guessing a length here would hand out time he did not grant.
+ *
+ * His periods, 24 December: «1, 2, 4, 6, 8, 10 months» beside the 30/90/365 that
+ * were already there. Months are 30 days each here, the same arithmetic the rest of
+ * the app uses, so 1 month is 30 and 12 months is 365.
  */
-export const GRANT_DAYS_CHOICES = [30, 90, 365] as const;
+export const GRANT_DAYS_CHOICES = [30, 60, 90, 120, 180, 240, 300, 365] as const;
 export type GrantDays = (typeof GRANT_DAYS_CHOICES)[number];
 
 /** The grant on the code he is issuing, refused in Arabic before the database. */
@@ -37,12 +41,16 @@ export function assertGrantDays(value: unknown): GrantDays {
     throw new ApiError(
       400,
       'grant_days_required',
-      'اختر مدة التجديد: 30 أو 90 أو 365 يومًا. الكود من غير مدة مش بيتصدر.',
+      'اختر مدة التجديد: شهر، شهرين، ٤ أو ٦ أو ٨ أو ١٠ شهور، ٣ شهور، أو سنة. الكود من غير مدة مش بيتصدر.',
     );
   }
   const days = typeof value === 'number' ? value : typeof value === 'string' && /^\d+$/.test(value.trim()) ? Number(value.trim()) : NaN;
   if (!(GRANT_DAYS_CHOICES as readonly number[]).includes(days)) {
-    throw new ApiError(400, 'grant_days_invalid', 'مدة التجديد لازم تكون 30 أو 90 أو 365 يومًا.');
+    throw new ApiError(
+      400,
+      'grant_days_invalid',
+      'مدة التجديد لازم تكون واحدة من: شهر (٣٠ يومًا)، شهرين (٦٠)، ٣ شهور (٩٠)، ٤ شهور (١٢٠)، ٦ شهور (١٨٠)، ٨ شهور (٢٤٠)، ١٠ شهور (٣٠٠)، سنة (٣٦٥).',
+    );
   }
   return days as GrantDays;
 }
@@ -185,36 +193,16 @@ export async function bumpCodeAttempts(tx: Sql, codeId: string): Promise<number>
 }
 
 /**
- * The lifetime, in hours, that the admin asked for.
+ * The lifetime, in hours. One, always.
  *
- * Hours is the unit everywhere: the screen offers 1 day, 1 week, 1 month,
- * 3 months, 6 months and 1 year, which is 24, 168, 720, 2160, 4320 and 8760 hours,
- * and hours is also the only unit that can express the one-hour minimum. Absent
- * means the default; anything outside 1..8760 is refused here, in Arabic, before
- * it can reach the database.
+ * It takes the body's value and ignores it: an app built before his decision still
+ * sends 168 or 720, and refusing those would break a screen over a choice that no
+ * longer exists. The value is not used, so there is nothing for a client bug to
+ * widen - a code cannot live longer than an hour because nothing here can return
+ * anything else.
  */
-export function assertCodeTtlHours(value: unknown): number {
-  if (value === undefined || value === null) return CODE_TTL_HOURS;
-
-  let hours: number;
-  if (typeof value === 'number') {
-    hours = value;
-  } else if (typeof value === 'string' && /^\d+$/.test(value.trim())) {
-    hours = Number(value.trim());
-  } else {
-    throw new ApiError(400, 'code_ttl_invalid', 'مدة الكود يجب أن تكون عددًا صحيحًا من الساعات.');
-  }
-
-  if (!Number.isInteger(hours)) {
-    throw new ApiError(400, 'code_ttl_invalid', 'مدة الكود يجب أن تكون عددًا صحيحًا من الساعات.');
-  }
-  if (hours < CODE_TTL_MIN_HOURS) {
-    throw new ApiError(400, 'code_ttl_too_short', 'أقصر مدة للكود ساعة واحدة.');
-  }
-  if (hours > CODE_TTL_MAX_HOURS) {
-    throw new ApiError(400, 'code_ttl_too_long', 'أطول مدة للكود سنة واحدة (8760 ساعة).');
-  }
-  return hours;
+export function assertCodeTtlHours(_value?: unknown): number {
+  return CODE_TTL_HOURS;
 }
 
 /**
