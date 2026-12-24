@@ -15,10 +15,10 @@ import type { RequestContext } from '../src/request-context';
  * did go through set `state = 'active'` with `paid_until` untouched, so an account
  * could be active with no end date at all.
  *
- * Now the grant lives on the code: he issues 30, 90 or 365 days, and claiming that
- * code extends the subscription by exactly that. A code issued before the grant
- * existed carries none, and claiming it is refused rather than given a length
- * nobody chose.
+ * Now the grant lives on the code: he issues one of eight lengths, from 30 days to
+ * a year, and claiming that code extends the subscription by exactly that. A code
+ * issued before the grant existed carries none, and claiming it is refused rather
+ * than given a length nobody chose.
  */
 const live = PGlite ? describe : describe.skip;
 
@@ -83,6 +83,29 @@ live('the grant on the code', () => {
     await db.close();
   });
 
+  it('a code issued for 180 days is redeemable and lands 180 days out', async () => {
+    // The app offers six months; before the database knew the eight lengths the
+    // server refused the value, so the chip could only ever fail.
+    expect(assertGrantDays(180)).toBe(180);
+    const { db, ctx, token } = await seeded({
+      state: 'pendingApproval',
+      paidUntil: null,
+      grantDays: 180,
+    });
+
+    const response = await postClaimCode(
+      apiRequest('/v1/auth/code', { token, body: { code: CODE } }),
+      env,
+      ctx,
+    );
+    expect(response.status).toBe(200);
+
+    const after = await accountRow(db);
+    expect(after.state).toBe('active');
+    expect(after.paid_until).toBe(await daysFromToday(db, 180));
+    await db.close();
+  });
+
   it('gives a pending account the same grant on its first activation', async () => {
     const { db, ctx, token } = await seeded({ state: 'pendingApproval', paidUntil: null, grantDays: 30 });
 
@@ -142,9 +165,12 @@ live('the grant on the code', () => {
 });
 
 describe('the grant he chooses', () => {
-  it('accepts exactly 30, 90 and 365', () => {
-    expect(assertGrantDays(30)).toBe(30);
-    expect(assertGrantDays(90)).toBe(90);
+  it('accepts his eight lengths: 1, 2, 4, 6, 8 and 10 months, 90 and 365 days', () => {
+    for (const days of [30, 60, 90, 120, 180, 240, 300, 365]) {
+      expect(assertGrantDays(days)).toBe(days);
+    }
+    // A string off a form is the same value, not a second rule.
+    expect(assertGrantDays('180')).toBe(180);
     expect(assertGrantDays('365')).toBe(365);
   });
 

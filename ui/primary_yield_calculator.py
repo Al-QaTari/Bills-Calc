@@ -36,17 +36,24 @@ FACE_VALUE_INC_KEY = "face_value_inc"
 FACE_VALUE_ROW_KEY = "face_value_row"
 
 
-def step_face_value(direction: float) -> None:
+def step_face_value(direction: float, key: str = FACE_VALUE_KEY) -> None:
     """زرار ±: بيحرّك القيمة الاسمية خطوة 25,000 جوه الحدود المسموحة."""
-    current = parse_face_value(st.session_state.get(FACE_VALUE_KEY))
+    current = parse_face_value(st.session_state.get(key))
     if current is None:
         current = float(C.MIN_T_BILL_AMOUNT)
     stepped = current + direction * float(C.T_BILL_AMOUNT_STEP)
     stepped = min(max(stepped, float(C.MIN_T_BILL_AMOUNT)), float(C.MAX_T_BILL_AMOUNT))
-    st.session_state[FACE_VALUE_KEY] = format_face_value(stepped)
+    st.session_state[key] = format_face_value(stepped)
 
 
-def render_face_value_input() -> float:
+def render_face_value_input(
+    key: str = FACE_VALUE_KEY,
+    *,
+    row_key: str = FACE_VALUE_ROW_KEY,
+    dec_key: str = FACE_VALUE_DEC_KEY,
+    inc_key: str = FACE_VALUE_INC_KEY,
+    label: str = "القيمة الاسمية",
+) -> float:
     """حقل القيمة الاسمية: نص بيقبل "25,000" زي ما هو، وزرارين ± بخطوة 25,000.
 
     الحقل نصّي مش حقل أرقام: حقل الأرقام بيعرض 250000 من غير فواصل آلاف، فمش
@@ -54,38 +61,38 @@ def render_face_value_input() -> float:
     بعد كل إدخال صحيح، فشكل الرقم نفسه بيأكد مقداره. بيرجّع NaN لو النص مش
     رقم مفهوم، عشان validate_face_value يقول "غير صحيحة" بدل رسالة الحد الأدنى.
     """
-    if FACE_VALUE_KEY not in st.session_state:
-        st.session_state[FACE_VALUE_KEY] = format_face_value(C.MIN_T_BILL_AMOUNT)
+    if key not in st.session_state:
+        st.session_state[key] = format_face_value(C.MIN_T_BILL_AMOUNT)
     else:
         # إعادة التنسيق لازم تكون قبل رسم الحقل: Streamlit بيرفض تعديل مفتاح
         # ويدجت بعد رسمه في نفس التشغيل.
-        _parsed = parse_face_value(st.session_state.get(FACE_VALUE_KEY))
+        _parsed = parse_face_value(st.session_state.get(key))
         if _parsed is not None and validate_face_value(_parsed) is None:
             _canonical = format_face_value(_parsed)
-            if st.session_state[FACE_VALUE_KEY] != _canonical:
-                st.session_state[FACE_VALUE_KEY] = _canonical
+            if st.session_state[key] != _canonical:
+                st.session_state[key] = _canonical
     # صف أفقي واحد: "−" يمين و"+" شمال زي حقل الأرقام القديم. الحاوية بـ key
     # عشان CSS يخليها صف واحد على الموبايل كمان: أعمدة Streamlit بتتكدس عمودي
     # على الشاشات الضيقة، وكانت بتخلي الزرارين فوق وتحت الحقل.
-    with st.container(key=FACE_VALUE_ROW_KEY):
+    with st.container(key=row_key):
         st.button(
             "\u2212",
-            key=FACE_VALUE_DEC_KEY,
+            key=dec_key,
             on_click=step_face_value,
-            args=(-1,),
+            args=(-1, key),
             width="stretch",
         )
         raw_text = st.text_input(
-            label="القيمة الاسمية",
+            label=label,
             label_visibility="collapsed",
-            key=FACE_VALUE_KEY,
+            key=key,
             placeholder="",
         )
         st.button(
             "+",
-            key=FACE_VALUE_INC_KEY,
+            key=inc_key,
             on_click=step_face_value,
-            args=(1,),
+            args=(1, key),
             width="stretch",
         )
     parsed = parse_face_value(raw_text)
@@ -180,6 +187,8 @@ def render_primary_yield_calculator():
                 value=C.DEFAULT_TAX_RATE_PERCENT,
                 step=0.1,
                 format="%.0f",
+                # مفتاح عشان CSS يعرف إن الحقل ده نسبة مئوية ويحط العلامة جواه
+                key="tax_rate_input",
             )
         # بعد صف الأعمدة الأربعة، أضف خيار استخدام أحدث عائد متاح في منتصف الصفحة
         st.markdown(

@@ -97,11 +97,32 @@ def require_auth(key: str) -> bool:
         notify("error", "محاولات كثيرة خاطئة. انتظر قليلًا ثم أعد المحاولة.")
         return False
 
-    with st.form(f"ledger_login_{key}"):
-        pwd = st.text_input(
-            "🔑 كلمة مرور الدفتر", type="password", key=f"ledger_pwd_{key}"
+    # V15: الحالة المقفولة كانت بتشبه الدفتر الفاضي. البانر ده بيقول إن فيه دفتر
+    # مستخبي وراه كلمة مرور، والحقل والزرار بقوا في سطر واحد (وعلى الموبايل تحت
+    # بعض بعرض القسم)، بدل حقل بعرض الصفحة وزرار صغير تحته.
+    with st.container(key="ledger_lock"):
+        st.markdown(
+            "<div class='ledger-lock-head'>"
+            "<span class='ledger-lock-icon' aria-hidden='true'>🔒</span>"
+            "<div><div class='ledger-lock-title'>الدفتر مقفول</div>"
+            "<div class='ledger-lock-sub'>أذونك وأرقامك مخفية لحد ما تدخل كلمة المرور."
+            "</div></div></div>",
+            unsafe_allow_html=True,
         )
-        submitted = st.form_submit_button("دخول")
+        with st.form(f"ledger_login_{key}"):
+            field_col, button_col = st.columns(
+                [3, 1], vertical_alignment="bottom", gap="small"
+            )
+            with field_col:
+                pwd = st.text_input(
+                    "كلمة مرور الدفتر",
+                    type="password",
+                    label_visibility="collapsed",
+                    placeholder="كلمة مرور الدفتر",
+                    key=f"ledger_pwd_{key}",
+                )
+            with button_col:
+                submitted = st.form_submit_button("دخول", width="stretch")
     if submitted:
         result = site_auth.login(pwd, _engine())
         if result.ok:

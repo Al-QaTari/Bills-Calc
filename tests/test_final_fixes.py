@@ -273,11 +273,17 @@ def test_invalid_layout_context_error_is_a_streamlit_api_exception():
 # ---------- الوضع الغامق الافتراضي (البند 2) ----------
 
 
-def test_dark_default_script_forces_dark_once_per_load():
+def test_dark_default_script_forces_dark_only_when_nothing_was_chosen():
+    """الغامق افتراضي، والفاتح اللي المستخدم اختاره بيفضل فاتح.
+
+    البند V14: السكربت القديم كان بيكتب "Dark" على كل تحميل، فالفاتح ماكانش
+    بيوصل أصلاً. دلوقتي اختيار "Light" صريح بيخرج من السكربت قبل أي كتابة.
+    """
     import utils
 
     js = utils._DARK_DEFAULT_JS
     assert "'stActiveTheme-' + window.location.pathname + '-v2'" in js
+    assert "stored === '\"Light\"'" in js and "return" in js  # الفاتح بيتساب
     assert "'\"Dark\"'" in js
     assert "window.location.reload()" in js
     assert "bcDarkForcedAt" in js and "__bcDarkDefault" in js  # حارس ضد تكرار reload

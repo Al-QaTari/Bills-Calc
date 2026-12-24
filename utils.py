@@ -223,19 +223,27 @@ _THEME_SYNC_JS = """
 """
 
 
-# الوضع الغامق هو الأساس في كل جلسة وكل تحديث للصفحة، حتى لو الموبايل أو المتصفح على الفاتح.
-# Streamlit بيخزن اختيار الثيم في localStorage (القيم: "System" / "Light" / "Dark") ويقراه
-# وقت تحميل الصفحة بس، فلو القيمة مش "Dark" بنكتبها ونعمل reload مرة واحدة.
-# الحارس (sessionStorage) بيمنع تكرار الـ reload، والمستخدم يقدر يختار الفاتح من
-# الإعدادات بعد كده وبيفضل كده لحد ما الصفحة تتحمل من جديد.
+# الوضع الغامق هو الأساس، والفاتح اختيار بيحترم.
+#
+# Streamlit بيقرا الثيم من localStorage ("System" / "Light" / "Dark") وقت تحميل
+# الصفحة بس. قبل كده كنا بنكتب "Dark" على كل تحميل، فمستخدم اختار الفاتح كان
+# بيرجع غامق في أول تحديث للصفحة، والفاتح ماكانش بيوصل أصلاً.
+#
+# دلوقتي: اختيار "Light" صريح بيتساب زي ما هو. أي حاجة تانية (مفيش قيمة، أو
+# "System") معناها إن محدش اختار، فبنكتب "Dark" ونعمل reload مرة واحدة. الحارس
+# (sessionStorage) بيمنع تكرار الـ reload لو التخزين محجوب أو الصفحة اتحملت تاني
+# بسرعة.
 _DARK_DEFAULT_JS = """
 (function () {
   if (window.__bcDarkDefault) { return; }
   window.__bcDarkDefault = true;
   try {
     var key = 'stActiveTheme-' + window.location.pathname + '-v2';
+    var stored = window.localStorage.getItem(key);
+    if (stored === '"Light"') { return; }
+    if (stored === '"Dark"') { return; }
     var last = Number(window.sessionStorage.getItem('bcDarkForcedAt') || 0);
-    if (window.localStorage.getItem(key) !== '"Dark"' && Date.now() - last > 15000) {
+    if (Date.now() - last > 15000) {
       window.localStorage.setItem(key, '"Dark"');
       window.sessionStorage.setItem('bcDarkForcedAt', String(Date.now()));
       window.location.reload();
