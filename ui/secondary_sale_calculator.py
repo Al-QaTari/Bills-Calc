@@ -18,13 +18,12 @@ from tenors import active_tenors, calc_days
 from treasury_core.calculations import analyze_secondary_sale
 from treasury_core.models import SecondarySaleResult
 from ui.portfolio import render_sale_to_ledger
+from ui.primary_yield_calculator import render_face_value_input
 from utils import (
     counted,
     format_currency,
-    format_face_value,
     isolate_ltr,
     notify,
-    parse_face_value,
     prepare_arabic_text,
     validate_face_value,
 )
@@ -144,13 +143,14 @@ def render_secondary_sale_calculator():
         with row1_col1:
             # حقل نصي منسّق زي الحاسبة الأساسية: 25,000 مش 25000، والفاصلة
             # بتتشال عند القراءة قبل أي حساب
-            raw_face = st.text_input(
-                prepare_arabic_text("القيمة الاسمية (جنيه)"),
-                value=format_face_value(C.MIN_T_BILL_AMOUNT),
-                key="sec_face_value",
+            # نفس حقل الحاسبة الأساسية بالظبط: نفس الزرارين ونفس التنسيق.
+            face_value = render_face_value_input(
+                "sec_face_value",
+                row_key="sec_face_row",
+                dec_key="sec_face_dec",
+                inc_key="sec_face_inc",
+                label=prepare_arabic_text("القيمة الاسمية (جنيه)"),
             )
-            parsed_face = parse_face_value(raw_face)
-            face_value = float("nan") if parsed_face is None else parsed_face
         with row1_col3:
             original_tenor = st.selectbox(
                 prepare_arabic_text("أجل الإذن الأصلي"),
@@ -268,6 +268,7 @@ def render_secondary_sale_calculator():
         "تحليل البيع الثانوي 💸",
         type="primary",
         width="stretch",
+        key="sec_analyze",
         disabled=bool(face_value_error or holding_error),
     )
 

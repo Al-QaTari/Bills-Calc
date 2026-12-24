@@ -203,7 +203,7 @@ def test_secondary_holding_days_over_tenor_is_blocked_with_arabic_error(monkeypa
     errors = [text for level, text in notices if level == "error"]
     assert "أيام الاحتفاظ يجب أن تكون أقل من أجل الإذن الأصلي." in errors
     assert not any("less than" in text or "max_value" in text for text in errors)
-    assert at.button[0].disabled is True
+    assert at.button(key="sec_analyze").disabled is True
 
 
 def test_secondary_holding_days_inside_tenor_keeps_analyze_enabled(monkeypatch):
@@ -212,7 +212,7 @@ def test_secondary_holding_days_inside_tenor_keeps_analyze_enabled(monkeypatch):
     at.number_input(key="sec_holding").set_value(30).run()
     assert not at.exception
     assert [n for n in notices if n[0] == "error"] == []
-    assert at.button[0].disabled is False
+    assert at.button(key="sec_analyze").disabled is False
 
 
 def test_secondary_face_value_and_tax_match_primary_format(monkeypatch):
