@@ -85,3 +85,57 @@ describe('sending one Telegram message', () => {
     });
   });
 });
+
+/**
+ * Item C: a 429 with parameters.retry_after is Telegram asking for a pause, not
+ * a broken bot. It used to be the same 502 as a bad token, and the message was
+ * dropped without ever trying again.
+ */
+describe('when Telegram asks for a pause', () => {
+  it('waits what Telegram named and sends once more', async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        reply(
+          { ok: false, error_code: 429, parameters: { retry_after: 1 } },
+          { status: 429 },
+        ),
+      )
+      .mockResolvedValueOnce(reply({ ok: true, result: { message_id: 7 } }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const pending = sendTelegramMessage(env(), '123456', 'نص');
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expect(pending).resolves.toEqual({ messageId: 7 });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    vi.useRealTimers();
+  });
+
+  it('answers 429, not 502, when the wait is still being asked for', async () => {
+    const fetchMock = vi.fn(async () =>
+      reply({ ok: false, error_code: 429, parameters: { retry_after: 30 } }, { status: 429 }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(sendTelegramMessage(env(), '123456', 'نص')).rejects.toMatchObject({
+      status: 429,
+      code: 'telegram_rate_limited',
+    });
+    // 30 seconds is longer than we will sit through, so no retry is made.
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not retry any other rejection', async () => {
+    const fetchMock = vi.fn(async () =>
+      reply({ ok: false, description: 'chat not found' }, { status: 400 }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(sendTelegramMessage(env(), '123456', 'نص')).rejects.toMatchObject({
+      status: 502,
+      code: 'telegram_rejected',
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});

@@ -17,6 +17,8 @@ from scrape_guards import (
     PartialScrapeError,
     alarm_partial_scrape,
     guard_partial_write,
+    kept_issue_dates,
+    restore_issue_dates,
 )
 from tenors import (
     latest_active_rows,
@@ -85,6 +87,10 @@ def dispose_shared_engines() -> None:
 
 
 class PostgresDBManager(HistoricalDataStore):
+    #: The real database. Destructive admin actions are allowed here and only
+    #: here (see secret_admin_panel.destructive_allowed).
+    is_fallback = False
+
     def __init__(self):
         self.conn_uri = os.environ.get("POSTGRES_URI")
         if not self.conn_uri:
@@ -189,6 +195,15 @@ class PostgresDBManager(HistoricalDataStore):
                                 int(tenor_value)
                             )
                         guard_partial_write(stored, incoming)
+                        # تاريخ الإصدار مش جاي من السحب (بيجي من الـ backfill)،
+                        # فبنحفظه قبل الحذف ونرجّعه على الصفوف الجديدة في نفس
+                        # المعاملة. من غيره أي جلسة اتحسبت مرتين تفقده.
+                        kept_issues = kept_issue_dates(
+                            conn,
+                            C.TABLE_NAME,
+                            C.SESSION_DATE_COLUMN_NAME,
+                            C.TENOR_COLUMN_NAME,
+                        )
                         conn.execute(
                             text(
                                 f'DELETE FROM "{C.TABLE_NAME}" WHERE "{C.SESSION_DATE_COLUMN_NAME}" IN :session_dates'
@@ -212,6 +227,13 @@ class PostgresDBManager(HistoricalDataStore):
                                 }
                                 for row in records
                             ],
+                        )
+                        restore_issue_dates(
+                            conn,
+                            C.TABLE_NAME,
+                            C.SESSION_DATE_COLUMN_NAME,
+                            C.TENOR_COLUMN_NAME,
+                            kept_issues,
                         )
                 break
             except PartialScrapeError as e:

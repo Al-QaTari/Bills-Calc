@@ -1,4 +1,6 @@
-import { readdirSync, readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { afterEach } from 'vitest';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -133,11 +135,61 @@ async function pinTimezone(db: PGliteLike): Promise<void> {
 let sharedDb: PGliteLike | null = null;
 let liveHandles = 0;
 
+
+/**
+ * The shared cluster: booted from a dump when one is there.
+ *
+ * Booting the wasm engine measured at 6.6 s and running all fifty-five
+ * migrations at 0.7 s, so the boot was the whole cost of a file's first test and
+ * the reason a single test took fifteen seconds on a loaded machine. A migrated
+ * cluster dumped once and reloaded measures 1.4 s, and the dump is keyed by the
+ * migration files themselves, so a change to any of them invalidates it.
+ *
+ * The dump is an optimisation and nothing more: if it cannot be written or read,
+ * the cluster boots the old way.
+ */
+function dumpPath(): string {
+  const hash = createHash('sha256');
+  hash.update('v1');
+  for (const name of MIGRATION_FILES) {
+    hash.update(name);
+    hash.update(readFileSync(join(SQL_DIR, name)));
+  }
+  return join(tmpdir(), `bills-api-pglite-${hash.digest('hex').slice(0, 16)}.dump`);
+}
+
+type Dumpable = PGliteLike & { dumpDataDir(): Promise<Blob> };
+const Bootable = PGlite as unknown as new (options?: {
+  loadDataDir?: Blob;
+}) => PGliteLike;
+
 async function shared(): Promise<PGliteLike> {
   if (sharedDb) return sharedDb;
-  const db = new PGlite!();
+  const path = dumpPath();
+  if (existsSync(path)) {
+    try {
+      const db = new Bootable({ loadDataDir: new Blob([readFileSync(path)]) });
+      await db.waitReady;
+      await pinTimezone(db);
+      sharedDb = db;
+      return db;
+    } catch {
+      // A stale or unreadable dump: fall through and build the cluster properly.
+    }
+  }
+  const db = new Bootable();
   await db.waitReady;
   await pinTimezone(db);
+  try {
+    await applyMigrations(db, new Set());
+    const dump = await (db as Dumpable).dumpDataDir();
+    const bytes = new Uint8Array(await dump.arrayBuffer());
+    const scratch = `${path}.${process.pid}.tmp`;
+    writeFileSync(scratch, bytes);
+    renameSync(scratch, path);
+  } catch {
+    // No cache this run; the tests still run.
+  }
   sharedDb = db;
   return db;
 }

@@ -1175,7 +1175,21 @@
     }
   ],
   "roles": [
-    "bills_api",
-    "bills_py"
+    {
+      "name": "bills_api",
+      "superuser": false,
+      "bypassRls": false,
+      "createRole": false,
+      "canLogin": true,
+      "inherit": true
+    },
+    {
+      "name": "bills_py",
+      "superuser": false,
+      "bypassRls": false,
+      "createRole": false,
+      "canLogin": false,
+      "inherit": true
+    }
   ]
 }

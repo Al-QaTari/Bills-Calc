@@ -462,6 +462,31 @@ def _get_auth_system(password: str) -> AuthSystem:
     return AuthSystem(password)
 
 
+def database_label(data_store) -> str:
+    """اسم قاعدة البيانات اللي اللوحة شغالة عليها، بشكل صريح للمستخدم."""
+    if getattr(data_store, "is_fallback", False):
+        return "SQLite المحلية (نسخة احتياطية للقراءة فقط)"
+    return "PostgreSQL"
+
+
+def destructive_allowed(data_store):
+    """هل يجوز تشغيل إجراء مدمّر على قاعدة البيانات دي؟
+
+    بيرجع (مسموح, سبب_الرفض). لما التطبيق يكون واقع على نسخة SQLite
+    المحلية، المسح بيتمسح على الملف المحلي القديم بينما قاعدة البيانات
+    الحقيقية زي ما هي، والرسالة بتقول "تم المسح بنجاح!" وهي كذبة.
+    """
+    if getattr(data_store, "is_fallback", False):
+        return (
+            False,
+            "الإجراء متوقف: التطبيق شغال دلوقتي على نسخة SQLite المحلية "
+            "لأن PostgreSQL غير متاح. المسح هنا هيمسح النسخة المحلية بس "
+            "وقاعدة البيانات الحقيقية هتفضل زي ما هي. رجّع الاتصال بـ "
+            "PostgreSQL وجرّب تاني.",
+        )
+    return True, ""
+
+
 class SecretAdminPanel:
     def __init__(self, data_store):
         self.data_store = data_store
@@ -542,6 +567,8 @@ class SecretAdminPanel:
     def _render_tabs(self):
         """عرض تبويبات اللوحة"""
         with st.container(key="admin_panel"):
+            # اللوحة بتقول دايمًا على أي قاعدة بيانات شغالة عليها
+            st.caption(f"قاعدة البيانات: {database_label(self.data_store)}")
             tab1, tab2, tab3, tab4 = st.tabs(
                 [
                     "النظام ⚙️",
@@ -908,6 +935,18 @@ class SecretAdminPanel:
             desc = ""
         return False, f"{response.status_code} {desc}".strip()
 
+    def clear_all_data_guarded(self):
+        """المسح الوحيد المتاح للوحة: يرفض على النسخة المحلية.
+
+        بيرجع (تم, رسالة). لما القاعدة تكون PostgreSQL بينفّذ المسح زي
+        الأول، ولما تكون SQLite احتياطية بيرفض من غير ما يلمس أي بيانات.
+        """
+        allowed, refusal = destructive_allowed(self.data_store)
+        if not allowed:
+            return False, refusal
+        self.db_manager.clear_all_data()
+        return True, "تم المسح بنجاح!"
+
     @st.fragment
     def _render_danger_tab(self):
         """تبويب منطقة الخطر"""
@@ -915,6 +954,12 @@ class SecretAdminPanel:
             return
         self.ui.render_header("العمليات الحساسة", "⚠️")
         self.ui.render_hairline()
+        # اللوحة لازم تقول على أي قاعدة بيانات بتشتغل قبل أي إجراء مدمّر
+        allowed, refusal = destructive_allowed(self.data_store)
+        st.caption(f"قاعدة البيانات: {database_label(self.data_store)}")
+        if not allowed:
+            st.error(refusal)
+            return
         st.warning("⚠️ هذا الإجراء لا يمكن التراجع عنه!")
 
         with st.container(key="admin_danger_card"):
@@ -931,9 +976,10 @@ class SecretAdminPanel:
                     key="admin_clear_all_data",
                 ):
                     try:
-                        self.db_manager.clear_all_data()
-                        notify("success", "تم المسح بنجاح!")
-                        _rerun_here()
+                        done, message = self.clear_all_data_guarded()
+                        notify("success" if done else "error", message)
+                        if done:
+                            _rerun_here()
                     except Exception as e:
                         notify("error", f"❌ خطأ: {str(e)}")
 
