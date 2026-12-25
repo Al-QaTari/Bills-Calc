@@ -7,7 +7,6 @@
 PostgreSQL.
 """
 
-import db_manager
 import postgres_manager
 import secret_admin_panel
 from db_manager import SQLiteDBManager
