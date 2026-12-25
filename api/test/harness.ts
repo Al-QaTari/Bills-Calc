@@ -141,21 +141,36 @@ let liveHandles = 0;
  *
  * Booting the wasm engine measured at 6.6 s and running all fifty-five
  * migrations at 0.7 s, so the boot was the whole cost of a file's first test and
- * the reason a single test took fifteen seconds on a loaded machine. A migrated
- * cluster dumped once and reloaded measures 1.4 s, and the dump is keyed by the
- * migration files themselves, so a change to any of them invalidates it.
+ * the reason a single test took fifteen seconds on a loaded machine. A cluster
+ * dumped once and reloaded measures 1.4 s.
  *
- * The dump is an optimisation and nothing more: if it cannot be written or read,
- * the cluster boots the old way.
+ * What is cached is a **bare** cluster: the engine up, the Cairo timezone set,
+ * no migrations applied. The migrations still run per `migrated()` call, which
+ * is what makes `except` exact - a dump that already carried the schema would
+ * hand back the very migration a test asked to start without, and would carry
+ * the cluster-level roles that migrations create. Only the boot is reused.
+ *
+ * The key covers the PGlite version, this harness's own bytes, and the
+ * timezone pin: a stale dump after an upgrade, a harness change or a timezone
+ * change is exactly the kind of quiet wrongness a cache is good at.
  */
 function dumpPath(): string {
   const hash = createHash('sha256');
-  hash.update('v1');
-  for (const name of MIGRATION_FILES) {
-    hash.update(name);
-    hash.update(readFileSync(join(SQL_DIR, name)));
-  }
+  hash.update('v2');
+  hash.update(pgliteVersion());
+  hash.update(readFileSync(fileURLToPath(import.meta.url)));
+  hash.update(CAIRO);
   return join(tmpdir(), `bills-api-pglite-${hash.digest('hex').slice(0, 16)}.dump`);
+}
+
+/** The engine's version, read from the installed package rather than assumed. */
+function pgliteVersion(): string {
+  try {
+    const pkg = join(dirname(fileURLToPath(import.meta.url)), '..', 'node_modules', PGLITE, 'package.json');
+    return String((JSON.parse(readFileSync(pkg, 'utf8')) as { version?: string }).version ?? 'unknown');
+  } catch {
+    return 'unknown';
+  }
 }
 
 type Dumpable = PGliteLike & { dumpDataDir(): Promise<Blob> };
@@ -181,7 +196,7 @@ async function shared(): Promise<PGliteLike> {
   await db.waitReady;
   await pinTimezone(db);
   try {
-    await applyMigrations(db, new Set());
+    // A bare cluster, not a migrated one: the migrations belong to each call.
     const dump = await (db as Dumpable).dumpDataDir();
     const bytes = new Uint8Array(await dump.arrayBuffer());
     const scratch = `${path}.${process.pid}.tmp`;
