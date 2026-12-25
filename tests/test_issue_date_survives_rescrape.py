@@ -9,10 +9,7 @@ issue_date (ده بيجي من backfill_history.py). فكل تحديث للعو�
 جديد، وتتأكد إن العائد اتحدّث وتاريخ الإصدار فضل زي ما هو.
 """
 
-from datetime import datetime
-
 import pandas as pd
-import pytest
 from sqlalchemy import text
 
 import constants as C
