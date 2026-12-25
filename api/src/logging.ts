@@ -1,7 +1,7 @@
 /** Only fixed event codes and known SQL metadata belong in Worker logs. */
 export type WorkerEvent = 'database_rejected' | 'database_disconnected' | 'uncaught_error'
   | 'code_counter_failed' | 'code_attempt_not_counted'
-  | 'bill_replayed' | 'telegram_unreachable' | 'telegram_rejected'
+  | 'bill_replayed' | 'telegram_unreachable' | 'telegram_rejected' | 'telegram_rate_limited'
   | 'trash_purged' | 'trash_purge_failed'
   | 'subscriptions_expired' | 'subscriptions_expiring_warned' | 'subscription_sweep_failed'
   | 'api_throttle_pruned' | 'api_throttle_prune_failed'

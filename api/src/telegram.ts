@@ -18,6 +18,23 @@ import type { Account } from './accounts';
 const TELEGRAM_API = 'https://api.telegram.org';
 const TIMEOUT_MS = 10_000;
 
+/** The longest pause we will sit through before answering the caller. */
+const RETRY_AFTER_MAX_SECONDS = 5;
+
+interface TelegramBody {
+  ok?: boolean;
+  result?: { message_id?: number };
+  parameters?: { retry_after?: number };
+}
+
+/** The pause Telegram asked for, in whole seconds, or null when it named none. */
+function retryAfterSeconds(body: TelegramBody): number | null {
+  const raw = body.parameters?.retry_after;
+  return typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 ? Math.ceil(raw) : null;
+}
+
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
 export interface TelegramSendResult {
   messageId: number | null;
 }
@@ -36,35 +53,56 @@ export async function sendTelegramMessage(
     throw new ApiError(409, 'telegram_not_linked', 'لا يوجد حساب تيليجرام مرتبط بهذا الحساب.');
   }
 
-  let response: Response;
-  try {
-    response = await fetch(`${TELEGRAM_API}/bot${token}/sendMessage`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        chat_id: target,
-        text,
-        disable_web_page_preview: true,
-      }),
-      signal: AbortSignal.timeout(TIMEOUT_MS),
-    });
-  } catch {
-    // Timeout, DNS, TLS, a body that never arrives: all one answer for the app.
-    logWorkerError('telegram_unreachable');
-    throw new ApiError(502, 'telegram_unreachable', 'تعذّر الوصول إلى تيليجرام. حاول مرة أخرى.');
-  }
-
-  let body: unknown = null;
-  try {
-    body = await response.json();
-  } catch {
-    body = null;
-  }
-
-  const record = (typeof body === 'object' && body !== null ? body : {}) as {
-    ok?: boolean;
-    result?: { message_id?: number };
+  const attempt = async (): Promise<{ response: Response; record: TelegramBody }> => {
+    let response: Response;
+    try {
+      response = await fetch(`${TELEGRAM_API}/bot${token}/sendMessage`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          chat_id: target,
+          text,
+          disable_web_page_preview: true,
+        }),
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+      });
+    } catch {
+      // Timeout, DNS, TLS, a body that never arrives: all one answer for the app.
+      logWorkerError('telegram_unreachable');
+      throw new ApiError(502, 'telegram_unreachable', 'تعذّر الوصول إلى تيليجرام. حاول مرة أخرى.');
+    }
+    let body: unknown = null;
+    try {
+      body = await response.json();
+    } catch {
+      body = null;
+    }
+    const record = (typeof body === 'object' && body !== null ? body : {}) as TelegramBody;
+    return { response, record };
   };
+
+  let { response, record } = await attempt();
+
+  // 429 is not a broken bot: it is Telegram asking for a pause, and it says how
+  // long. It used to be reported as the same 502 as a bad token, which told the
+  // admin to check settings that were fine and dropped the message. One retry,
+  // inside the wait Telegram named and inside a bound of our own, and nothing
+  // else is retried.
+  if (response.status === 429) {
+    const wait = retryAfterSeconds(record);
+    if (wait !== null && wait <= RETRY_AFTER_MAX_SECONDS) {
+      await sleep(wait * 1000);
+      ({ response, record } = await attempt());
+    }
+    if (response.status === 429) {
+      logWorkerError('telegram_rate_limited');
+      throw new ApiError(
+        429,
+        'telegram_rate_limited',
+        'تيليجرام طلب الانتظار قبل إرسال رسالة أخرى. حاول بعد قليل.',
+      );
+    }
+  }
 
   if (!response.ok || record.ok !== true) {
     logWorkerError('telegram_rejected');

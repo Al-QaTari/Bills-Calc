@@ -75,14 +75,20 @@ async function issueCode(
   const code = generateCode();
   const hash = await hashCode(code, accountId, requireCodeSecret(env));
   const row = await withAccount(ctx.db(), actorId, async (tx) => {
+    // Serialize reissue per target. The account lock survives until commit,
+    // so a second click cannot leave two valid codes.
+    //
+    // The lock comes first and the snapshot bump second, in this order and in
+    // every other admin path: reject, suspend, resume and the subscription edit
+    // all lock the accounts row before they bump. Bumping first here meant two
+    // admin calls on one account took the same two locks in opposite orders and
+    // deadlocked (40P01), which the Worker surfaces as a 500.
+    const target = await tx`select id from accounts where id = ${accountId}::uuid for update`;
+    if (target.length === 0) throw new ApiError(404, 'account_not_found', 'الحساب غير موجود.');
     // The code, its expiry and the client's state are all in the admin's snapshot,
     // and the customer's own snapshot carries the state the grant produces. Both
     // copies are retired here, in the transaction that made the change.
     await bumpSnapshots(tx, accountId, actorId);
-    // Serialize reissue per target. The account lock survives until commit,
-    // so a second click cannot leave two valid codes.
-    const target = await tx`select id from accounts where id = ${accountId}::uuid for update`;
-    if (target.length === 0) throw new ApiError(404, 'account_not_found', 'الحساب غير موجود.');
     const rows = await tx.unsafe<{ id: string; expires_at: string }[]>(
       `select id, expires_at from issue_code_for($1::uuid, $2, $3::int, $4::int)`,
       [accountId, hash, ttlHours, grantDays],

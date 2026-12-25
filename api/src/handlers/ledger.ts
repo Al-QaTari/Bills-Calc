@@ -19,6 +19,28 @@ import { snapshotAfter, loadBills } from './snapshot';
 const NOTE_MAX = 500;
 const BILLS_MAX = 20000;
 
+/**
+ * The tax rate the customer typed, or a refusal.
+ *
+ * `Number("")` is 0, and 0 is a valid rate, so a blank field was stored as a 0%
+ * bill: the profit on screen came out with no tax taken at all, and the row said
+ * the bank had charged nothing. A blank field means "not entered", which is a
+ * different thing from "no tax", and the app never sends one - its calculator
+ * falls back to DEFAULT_TAX_RATE before it calls (lib/features/calculator/
+ * calculator_screen.dart, _taxRateValue). An explicit 0 is still accepted,
+ * because a rate of zero is a real instruction.
+ */
+export function readTaxRate(value: unknown): number {
+  if (value === undefined || value === null || (typeof value === 'string' && value.trim() === '')) {
+    throw new ApiError(
+      400,
+      'tax_rate_required',
+      'أدخل نسبة الضريبة. الحقل الفاضي مش معناه صفر، ولو النسبة صفر اكتبها.',
+    );
+  }
+  return Number(value);
+}
+
 export interface BillInput {
   faceValue?: number;
   yieldRate?: number;
@@ -85,7 +107,7 @@ export function computeBill(input: BillInput, settings?: FeeSettings) {
     faceValue,
     yieldRate: Number(input.yieldRate),
     tenorDays,
-    taxRate: Number(input.taxRate),
+    taxRate: readTaxRate(input.taxRate),
   });
   const fees = settings === undefined ? feesFor(Number(input.faceValue), tenorDays) : calculateFeeSettings(Number(input.faceValue), tenorDays, settings);
   // The rounded figures are the ones that get stored, and the wallet rebuilds

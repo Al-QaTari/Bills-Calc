@@ -35,7 +35,20 @@ export interface Catalogue {
   /** EXECUTE on the functions, per role: a security-definer function is a door. */
   functionGrants: { role: string; function: string; args: string }[];
   functions: { name: string; args: string; securityDefiner: boolean }[];
-  roles: string[];
+  /**
+   * The role's name and the attributes that widen what it can do. A name alone
+   * hid the worst change there is: a role flipped to BYPASSRLS reads every
+   * account's rows whatever the policies say, and SUPERUSER skips them
+   * outright - both left the catalogue, and its diff, untouched.
+   */
+  roles: {
+    name: string;
+    superuser: boolean;
+    bypassRls: boolean;
+    createRole: boolean;
+    canLogin: boolean;
+    inherit: boolean;
+  }[];
 }
 
 /**
@@ -114,25 +127,33 @@ export async function catalogue(sql: Sql): Promise<Catalogue> {
   // bills_py even where the grant exists, which is how a role's privileges went
   // uncatalogued. aclexplode reads the same ACL Postgres enforces.
   const grants = await sql.unsafe<{ grantee: string; table_name: string; privilege_type: string }[]>(
-    `select r.rolname as grantee, c.relname as table_name, a.privilege_type
+    // PUBLIC is a grantee with oid 0 and no row in pg_roles, so an inner join
+    // dropped it: a table open to everyone read as a table open to nobody, which
+    // is exactly the shape of the hole this catalogue exists to catch. It is
+    // named 'PUBLIC' here, the way Postgres writes it in a GRANT.
+    `select coalesce(r.rolname, 'PUBLIC') as grantee, c.relname as table_name, a.privilege_type
        from pg_class c
        join pg_namespace n on n.oid = c.relnamespace
        cross join lateral aclexplode(c.relacl) a
-       join pg_roles r on r.oid = a.grantee
+       left join pg_roles r on r.oid = a.grantee
       where n.nspname = 'public' and c.relkind = 'r'
-        and c.relname <> all($2::text[]) and r.rolname = any($1::text[])
-      order by r.rolname, c.relname, a.privilege_type`,
+        and c.relname <> all($2::text[])
+        and (r.rolname = any($1::text[]) or a.grantee = 0)
+      order by coalesce(r.rolname, 'PUBLIC'), c.relname, a.privilege_type`,
     [ROLES, NOT_SCHEMA],
   );
   const functionGrants = await sql.unsafe<{ role: string; name: string; args: string }[]>(
-    `select r.rolname as role,
+    // Same for functions: a security-definer function granted to PUBLIC is the
+    // widest door in the schema, and it used to be invisible here.
+    `select coalesce(r.rolname, 'PUBLIC') as role,
             p.proname as name,
             pg_get_function_identity_arguments(p.oid) as args
        from pg_proc p join pg_namespace n on n.oid = p.pronamespace
        cross join lateral aclexplode(p.proacl) a
-       join pg_roles r on r.oid = a.grantee
-      where n.nspname = 'public' and r.rolname = any($1::text[]) and a.privilege_type = 'EXECUTE'
-      order by r.rolname, p.proname, args`,
+       left join pg_roles r on r.oid = a.grantee
+      where n.nspname = 'public' and a.privilege_type = 'EXECUTE'
+        and (r.rolname = any($1::text[]) or a.grantee = 0)
+      order by coalesce(r.rolname, 'PUBLIC'), p.proname, args`,
     [ROLES],
   );
   const functions = await sql.unsafe<{ name: string; args: string; secdef: boolean }[]>(
@@ -143,8 +164,18 @@ export async function catalogue(sql: Sql): Promise<Catalogue> {
       where n.nspname = 'public'
       order by p.proname, args`,
   );
-  const roles = await sql.unsafe<{ rolname: string }[]>(
-    `select rolname from pg_roles where rolname = any($1::text[]) order by rolname`,
+  const roles = await sql.unsafe<
+    {
+      rolname: string;
+      rolsuper: boolean;
+      rolbypassrls: boolean;
+      rolcreaterole: boolean;
+      rolcanlogin: boolean;
+      rolinherit: boolean;
+    }[]
+  >(
+    `select rolname, rolsuper, rolbypassrls, rolcreaterole, rolcanlogin, rolinherit
+       from pg_roles where rolname = any($1::text[]) order by rolname`,
     [ROLES],
   );
 
@@ -183,7 +214,14 @@ export async function catalogue(sql: Sql): Promise<Catalogue> {
       args: grant.args,
     })),
     functions: functions.map((fn) => ({ name: fn.name, args: fn.args, securityDefiner: fn.secdef })),
-    roles: roles.map((role) => role.rolname),
+    roles: roles.map((role) => ({
+      name: role.rolname,
+      superuser: role.rolsuper,
+      bypassRls: role.rolbypassrls,
+      createRole: role.rolcreaterole,
+      canLogin: role.rolcanlogin,
+      inherit: role.rolinherit,
+    })),
   };
 }
 
@@ -233,6 +271,22 @@ export function catalogueDiff(expected: Catalogue, actual: Catalogue): string[] 
     actual.functionGrants,
     (grant: { role: string; function: string; args: string }) => `EXECUTE on ${grant.function}(${grant.args}) to ${grant.role}`,
   );
-  for (const role of expected.roles) if (!actual.roles.includes(role)) out.push(`missing role ${role}`);
+  // Roles by name, then their attributes. A role that gained BYPASSRLS or
+  // SUPERUSER is a different database even though every name is unchanged, so
+  // the diff has to say it.
+  const expectedRoles = new Map(expected.roles.map((role) => [role.name, role]));
+  const actualRoles = new Map(actual.roles.map((role) => [role.name, role]));
+  for (const [name, role] of expectedRoles) {
+    const now = actualRoles.get(name);
+    if (!now) {
+      out.push(`missing role ${name}`);
+      continue;
+    }
+    for (const attribute of ['superuser', 'bypassRls', 'createRole', 'canLogin', 'inherit'] as const) {
+      if (role[attribute] !== now[attribute]) {
+        out.push(`role ${name}: ${attribute} ${String(role[attribute])} -> ${String(now[attribute])}`);
+      }
+    }
+  }
   return out;
 }

@@ -15,6 +15,8 @@ from scrape_guards import (
     PartialScrapeError,
     alarm_partial_scrape,
     guard_partial_write,
+    kept_issue_dates,
+    restore_issue_dates,
 )
 from tenors import (
     latest_active_rows,
@@ -44,6 +46,11 @@ if not os.path.exists(DATA_DIR):
 
 
 class SQLiteDBManager(HistoricalDataStore):
+    #: True when this is the local copy the app falls back to while PostgreSQL
+    #: is unreachable. A destructive admin action must not run against it: it
+    #: would empty a stale local file and report success while Neon is untouched.
+    is_fallback = True
+
     def __init__(self, db_filename: str = C.DB_FILENAME):
         self.db_filename = db_filename
 
@@ -179,6 +186,14 @@ class SQLiteDBManager(HistoricalDataStore):
                 for session_value, tenor_value in rows:
                     stored.setdefault(str(session_value), set()).add(int(tenor_value))
                 guard_partial_write(stored, incoming)
+                # نفس قاعدة PostgreSQL: تاريخ الإصدار بيتحفظ قبل الحذف ويترجع
+                # على الصفوف الجديدة في نفس المعاملة.
+                kept_issues = kept_issue_dates(
+                    conn,
+                    C.TABLE_NAME,
+                    C.SESSION_DATE_COLUMN_NAME,
+                    C.TENOR_COLUMN_NAME,
+                )
                 # حذف الصفوف القديمة لكل session_date (باستخدام placeholders مسماة)
                 placeholders = ",".join(
                     [f":session_date_{i}" for i in range(len(session_dates))]
@@ -198,6 +213,13 @@ class SQLiteDBManager(HistoricalDataStore):
                         VALUES (:tenor, :yield, :session_date, :scrape_date)
                         """),
                     records,
+                )
+                restore_issue_dates(
+                    conn,
+                    C.TABLE_NAME,
+                    C.SESSION_DATE_COLUMN_NAME,
+                    C.TENOR_COLUMN_NAME,
+                    kept_issues,
                 )
 
             logger.info(f"💾 {len(df_to_save)} سجل تم حفظه في SQLite.")

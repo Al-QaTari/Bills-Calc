@@ -36,3 +36,51 @@ live('the schema catalogue', () => {
     await db.close();
   });
 });
+
+/**
+ * Item 5: a PUBLIC grant read as no grant.
+ *
+ * The catalogue joined grantees to pg_roles, and PUBLIC is grantee oid 0 with no
+ * row there, so `grant select on x to public` disappeared from the catalogue
+ * entirely - the exact shape of the hole that shipped once already. It is
+ * reported now, and a revoke takes it away again.
+ */
+live('a PUBLIC grant is in the catalogue, and its revoke takes it out', () => {
+  it('shows the grant while it stands and not after it is revoked', async () => {
+    const db = await migrated();
+    const sql = pgliteSql(db);
+
+    await db.exec('grant select on accounts to public');
+    const open = await catalogue(sql);
+    const publicRows = open.grants.filter((grant) => grant.role === 'PUBLIC');
+    expect(publicRows.map((grant) => `${grant.privilege} on ${grant.table}`)).toContain(
+      'SELECT on accounts',
+    );
+
+    await db.exec('revoke select on accounts from public');
+    const closed = await catalogue(sql);
+    expect(closed.grants.filter((grant) => grant.role === 'PUBLIC')).toEqual([]);
+    await db.close();
+  });
+});
+
+/**
+ * Item B: a role flipped to BYPASSRLS or SUPERUSER left the catalogue, and its
+ * diff, unchanged. The names were all that was recorded.
+ */
+live('a role attribute that widens what a role can do is reported', () => {
+  it('differs on bypassRls, and the change is named', async () => {
+    const db = await migrated();
+    const sql = pgliteSql(db);
+    const before = await catalogue(sql);
+    // pglite runs as a superuser, so the attribute is granted here rather than
+    // assumed: the test is about the catalogue noticing it.
+    await db.exec('alter role bills_api bypassrls');
+    const after = await catalogue(sql);
+
+    const api = after.roles.find((role) => role.name === 'bills_api');
+    expect(api?.bypassRls).toBe(true);
+    expect(catalogueDiff(before, after)).toContain('role bills_api: bypassRls false -> true');
+    await db.close();
+  });
+});

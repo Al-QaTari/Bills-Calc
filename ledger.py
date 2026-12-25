@@ -45,6 +45,19 @@ import db_access
 logger = logging.getLogger(__name__)
 
 
+def _generation_schema_missing(error) -> bool:
+    """True لو الخطأ معناه إن 049 لسه ما اتنفذتش (جدول أو دالة مش موجودين).
+
+    42P01 = الجدول مش موجود، 42883 = الدالة مش موجودة. أي كود تاني (42501
+    صلاحية مرفوضة مثلًا) مش تخطي: الكتابة بترجع معاه.
+    """
+    code = getattr(error, "pgcode", None) or getattr(error, "sqlstate", None)
+    if code is None:
+        orig = getattr(error, "orig", None)
+        code = getattr(orig, "pgcode", None) or getattr(orig, "sqlstate", None)
+    return code in ("42P01", "42883")
+
+
 # ---------------------------------------------------------------------------
 # تنسيق نصوص محلي (بدون utils)
 # الملف ده بيتشغّل كمان في workflow خفيف (ledger_alerts.yml) بـ sparse checkout
@@ -648,16 +661,55 @@ class LedgerStore:
             raise LedgerReadOnly(message)
 
     def _run_write(self, work):
-        """ينفّذ كتابة، ولو القاعدة نفسها بترفض الكتابة بيرفع رسالة وضع القراءة."""
+        """ينفّذ كتابة، ولو القاعدة نفسها بترفض الكتابة بيرفع رسالة وضع القراءة.
+
+        الكتابة وزيادة رقم نسخة السنابشوت (049) في نفس المعاملة: لو الكتابة
+        اترجعت الزيادة بترجع معاها، ولو اتعملت commit الزيادة بتبقى جزء منها.
+        قبل كده كتابة من الموقع كانت بتسيب كاش الـ API قديم، والسنابشوت يفضل
+        بيقول بيانات قديمة لحد ما كتابة تانية من الـ API تصحّحه بالصدفة.
+        """
         self._guard_write()
         try:
-            return work()
+            with self.engine.begin() as conn:
+                result = work(conn)
+                self._bump_snapshot(conn)
+                return result
         except LedgerUnavailable:
             raise
         except Exception as e:  # noqa: BLE001
             if db_access.looks_read_only(e):
                 raise LedgerReadOnly(db_access.READ_ONLY_MESSAGE) from e
             raise
+
+    def _bump_snapshot(self, conn) -> None:
+        """زيادة رقم نسخة سنابشوت صاحب الدفتر بعد الكتابة، في نفس المعاملة.
+
+        الرقم ده هو اللي بيقول للـ API إن الكاش اللي في Redis بايت (049).
+        الجدول والدالة بيتعملوا بترحيل 049، والترحيلات بتتنفّذ بإيد: قاعدة لسه
+        ماعندهاش 049 معناها الـ API مش بيستخدم كاش أصلًا، فالتخطي هنا مسموح -
+        نفس قاعدة tolerateMissingGeneration في api/src/snapshot-generation.ts.
+        أي خطأ تاني (صلاحية مرفوضة مثلًا) بيرجع يترفع: كتابة من غير زيادتها هي
+        السنابشوت القديم اللي الميكانيزم ده موجود عشان يمنعه.
+        """
+        if self.account_id is None:
+            return
+        if getattr(getattr(self.engine, "dialect", None), "name", "") != "postgresql":
+            # SQLite المحلية (نسخة القراءة الاحتياطية) ماعندهاش الجدول أصلًا.
+            return
+        try:
+            # savepoint: من غيره أي خطأ جوه المعاملة بيلغيها كلها في PostgreSQL
+            with conn.begin_nested():
+                conn.execute(
+                    text("select snapshot_generation_bump(cast(:id as uuid))"),
+                    {"id": self.account_id},
+                )
+        except Exception as e:  # noqa: BLE001
+            if not _generation_schema_missing(e):
+                raise
+            logger.warning(
+                "ترحيل 049 مش منفّذ على القاعدة: الكتابة اتحفظت من غير زيادة "
+                "رقم نسخة السنابشوت."
+            )
 
     def _scoped(self, stmt):
         """
@@ -693,16 +745,15 @@ class LedgerStore:
         values["version"] = 1
         values["updated_at"] = func.now()
 
-        def _insert():
-            with self.engine.begin() as conn:
-                # سقف أمان ضد النمو بلا حدود: بيمنع الإضافة الجديدة بس، ومابيمسحش ولا بيعدّل أي صف قديم
-                total = conn.execute(
-                    self._scoped(select(func.count()).select_from(purchases))
-                ).scalar()
-                if int(total or 0) >= C.LEDGER_MAX_ROWS:
-                    raise ValueError("LEDGER_MAX_ROWS reached")
-                res = conn.execute(insert(purchases).values(**values))
-                return int(res.inserted_primary_key[0])
+        def _insert(conn):
+            # سقف أمان ضد النمو بلا حدود: بيمنع الإضافة الجديدة بس، ومابيمسحش ولا بيعدّل أي صف قديم
+            total = conn.execute(
+                self._scoped(select(func.count()).select_from(purchases))
+            ).scalar()
+            if int(total or 0) >= C.LEDGER_MAX_ROWS:
+                raise ValueError("LEDGER_MAX_ROWS reached")
+            res = conn.execute(insert(purchases).values(**values))
+            return int(res.inserted_primary_key[0])
 
         return self._run_write(_insert)
 
@@ -794,27 +845,26 @@ class LedgerStore:
         values["version"] = purchases.c.version + 1
         values["updated_at"] = func.now()
 
-        def _update():
-            with self.engine.begin() as conn:
-                stmt = update(purchases).where(purchases.c.id == row_id)
-                if expected is not None:
-                    stmt = stmt.where(purchases.c.version == int(expected))
-                result = conn.execute(self._scoped(stmt).values(**values))
-                # صف مش موجود (اتمسح أو الرقم غلط) كان بيرجع بنجاح من غير ما
-                # يلمس حاجة، والنداء اللي فوقه بيعتبر ده نجاح - وmark_alerted
-                # راكبة على نفس الاستدعاء. دلوقتي بنرفع استثناء.
-                if result.rowcount == 0:
-                    still_there = conn.execute(
-                        self._scoped(
-                            select(purchases.c.id).where(purchases.c.id == row_id)
-                        )
-                    ).first()
-                    if still_there is not None and expected is not None:
-                        raise VersionConflict(
-                            "الإذن اتعدّل بعد ما الشاشة قرأته. حدّث الصفحة وشوف "
-                            "القيمة الجديدة قبل ما تحفظ تاني."
-                        )
-                    raise RowNotFound(f"الصف {row_id} مش موجود، فمفيش حاجة اتعدّلت.")
+        def _update(conn):
+            stmt = update(purchases).where(purchases.c.id == row_id)
+            if expected is not None:
+                stmt = stmt.where(purchases.c.version == int(expected))
+            result = conn.execute(self._scoped(stmt).values(**values))
+            # صف مش موجود (اتمسح أو الرقم غلط) كان بيرجع بنجاح من غير ما
+            # يلمس حاجة، والنداء اللي فوقه بيعتبر ده نجاح - وmark_alerted
+            # راكبة على نفس الاستدعاء. دلوقتي بنرفع استثناء.
+            if result.rowcount == 0:
+                still_there = conn.execute(
+                    self._scoped(
+                        select(purchases.c.id).where(purchases.c.id == row_id)
+                    )
+                ).first()
+                if still_there is not None and expected is not None:
+                    raise VersionConflict(
+                        "الإذن اتعدّل بعد ما الشاشة قرأته. حدّث الصفحة وشوف "
+                        "القيمة الجديدة قبل ما تحفظ تاني."
+                    )
+                raise RowNotFound(f"الصف {row_id} مش موجود، فمفيش حاجة اتعدّلت.")
 
         self._run_write(_update)
 
@@ -827,18 +877,17 @@ class LedgerStore:
         """
         c = purchases.c
 
-        def _soft_delete():
-            with self.engine.begin() as conn:
-                result = conn.execute(
-                    self._scoped(update(purchases).where(c.id == row_id)).values(
-                        deleted_at=func.now(),
-                        version=c.version + 1,
-                        updated_at=func.now(),
-                    )
+        def _soft_delete(conn):
+            result = conn.execute(
+                self._scoped(update(purchases).where(c.id == row_id)).values(
+                    deleted_at=func.now(),
+                    version=c.version + 1,
+                    updated_at=func.now(),
                 )
-                if not result.rowcount:
-                    raise LedgerUnavailable("الإذن مش موجود أو مش من حقك.")
-                self._export_deleted(conn, row_id)
+            )
+            if not result.rowcount:
+                raise LedgerUnavailable("الإذن مش موجود أو مش من حقك.")
+            self._export_deleted(conn, row_id)
 
         self._run_write(_soft_delete)
 
