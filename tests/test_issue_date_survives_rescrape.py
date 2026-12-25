@@ -46,11 +46,12 @@ def _add_issue_column(db):
     يقيس ضياع القيمة نفسها، مش وجود العمود."""
     with db.engine.begin() as conn:
         columns = {
-            row[1]
-            for row in conn.execute(text(f'PRAGMA table_info("{C.TABLE_NAME}")'))
+            row[1] for row in conn.execute(text(f'PRAGMA table_info("{C.TABLE_NAME}")'))
         }
         if "issue_date" not in columns:
-            conn.execute(text(f'ALTER TABLE "{C.TABLE_NAME}" ADD COLUMN "issue_date" TEXT'))
+            conn.execute(
+                text(f'ALTER TABLE "{C.TABLE_NAME}" ADD COLUMN "issue_date" TEXT')
+            )
 
 
 def test_resaving_a_session_keeps_its_issue_date(tmp_path):
@@ -70,7 +71,9 @@ def test_resaving_a_session_keeps_its_issue_date(tmp_path):
     db.save_data(_rows([(91, 24.7, "01/11/2026", "2026-01-08")]))
 
     stored = _issue_dates(db)
-    assert stored[(91, "01/11/2026")] == "2025-12-30", "تاريخ الإصدار ضاع مع إعادة الحفظ"
+    assert (
+        stored[(91, "01/11/2026")] == "2025-12-30"
+    ), "تاريخ الإصدار ضاع مع إعادة الحفظ"
     with db.engine.connect() as conn:
         new_yield = conn.execute(
             text(
@@ -114,9 +117,12 @@ def test_kept_dates_survive_a_table_without_the_column(tmp_path):
     from scrape_guards import kept_issue_dates
 
     with db.engine.connect() as conn:
-        assert kept_issue_dates(
-            conn, C.TABLE_NAME, C.SESSION_DATE_COLUMN_NAME, C.TENOR_COLUMN_NAME
-        ) == {}
+        assert (
+            kept_issue_dates(
+                conn, C.TABLE_NAME, C.SESSION_DATE_COLUMN_NAME, C.TENOR_COLUMN_NAME
+            )
+            == {}
+        )
         value = conn.execute(
             text(f'SELECT "{C.YIELD_COLUMN_NAME}" FROM "{C.TABLE_NAME}"')
         ).scalar()

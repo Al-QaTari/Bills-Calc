@@ -55,7 +55,9 @@ def table_has_issue_date(conn, table: str) -> bool:
     from sqlalchemy import inspect
 
     try:
-        return ISSUE_DATE_COLUMN in {c["name"] for c in inspect(conn).get_columns(table)}
+        return ISSUE_DATE_COLUMN in {
+            c["name"] for c in inspect(conn).get_columns(table)
+        }
     except Exception as e:  # noqa: BLE001
         logger.warning("تعذر فحص عمود %s: %s", ISSUE_DATE_COLUMN, type(e).__name__)
         return False
