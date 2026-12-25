@@ -58,7 +58,12 @@ class _FakeConn:
     def execute(self, stmt, params=None):
         sql = stmt if isinstance(stmt, str) else str(stmt)
         self.engine.calls.append(
-            {"kind": "execute", "sql": sql, "params": params, "in_tx": self.engine.in_tx}
+            {
+                "kind": "execute",
+                "sql": sql,
+                "params": params,
+                "in_tx": self.engine.in_tx,
+            }
         )
         if "snapshot_generation_bump" in sql and self.engine.bump_error is not None:
             raise self.engine.bump_error
@@ -103,7 +108,9 @@ def _ledger(engine):
 
 
 def _bump_calls(engine):
-    return [c for c in engine.calls if "snapshot_generation_bump" in (c.get("sql") or "")]
+    return [
+        c for c in engine.calls if "snapshot_generation_bump" in (c.get("sql") or "")
+    ]
 
 
 def test_a_ledger_write_bumps_the_snapshot_generation_in_the_same_transaction():

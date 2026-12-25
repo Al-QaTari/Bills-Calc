@@ -855,9 +855,7 @@ class LedgerStore:
             # راكبة على نفس الاستدعاء. دلوقتي بنرفع استثناء.
             if result.rowcount == 0:
                 still_there = conn.execute(
-                    self._scoped(
-                        select(purchases.c.id).where(purchases.c.id == row_id)
-                    )
+                    self._scoped(select(purchases.c.id).where(purchases.c.id == row_id))
                 ).first()
                 if still_there is not None and expected is not None:
                     raise VersionConflict(
