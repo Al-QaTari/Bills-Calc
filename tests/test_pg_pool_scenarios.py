@@ -20,7 +20,8 @@ from tests import support  # noqa: E402
 def pg():
     d = tempfile.mkdtemp(prefix="pgpool_")
     srv = pgserver.get_server(d)
-    support.ensure_cbe_table(srv.get_uri())
+    setup_engine = support.ensure_cbe_table(srv.get_uri())
+    setup_engine.dispose()
     yield srv, d
     srv.cleanup()
 
