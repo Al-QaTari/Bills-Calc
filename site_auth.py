@@ -379,11 +379,14 @@ def reset_store() -> None:
 
 
 def login(candidate: str, engine=None, now: Optional[float] = None) -> LoginResult:
-    auth = store(engine)
     now = time.time() if now is None else now
     if not is_configured():
         return LoginResult(False, None, "دفتر المحفظة مغلق: لم تُضبط كلمة المرور.")
     try:
+        # البند 46: بناء المخزن نفسه كان بره الـtry. أي فشل فيه (رابط قاعدة غلط،
+        # صلاحية مرفوضة) كان بيطلع لستريملت، وستريملت بيعرض نص الاستثناء للزائر.
+        # مسار الفشل ده هو نفس الباب المقفول، فبيتقال بنفس الصياغة المصححة.
+        auth = store(engine)
         if auth.locked(now):
             return LoginResult(
                 False, None, "محاولات كثيرة خاطئة. انتظر قليلًا ثم أعد المحاولة."
@@ -398,6 +401,13 @@ def login(candidate: str, engine=None, now: Optional[float] = None) -> LoginResu
     except AuthUnavailable as error:
         logger.error("site auth unavailable: %s", error.detail or error)
         return LoginResult(False, None, str(error))
+    except Exception as error:  # noqa: BLE001
+        # أي فشل تاني في المسار ده (اتصال، صلاحية، جدول ناقص) بيوصل لنفس الشاشة
+        # العامة، فبيتقال بنفس الصياغة. التفصيل في اللوج بس.
+        logger.error("site auth store unavailable: %s", type(error).__name__)
+        return LoginResult(
+            False, None, "دفتر المحفظة مغلق: تعذّر الاتصال بقاعدة البيانات."
+        )
 
 
 def principal(session_id: Optional[str], engine=None) -> Optional[str]:

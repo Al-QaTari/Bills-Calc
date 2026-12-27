@@ -28,7 +28,13 @@ import {
 import { getSnapshot, postRefresh } from './handlers/snapshot';
 import { postScrape } from './handlers/scrape';
 import { postInvestmentPreview } from './handlers/investment';
-import { postTelegramLink, postTelegramSelfTest, postTelegramSend, postTelegramWebhook } from './handlers/telegram';
+import {
+  deleteTelegramLink,
+  postTelegramLink,
+  postTelegramSelfTest,
+  postTelegramSend,
+  postTelegramWebhook,
+} from './handlers/telegram';
 import { getAccountExport, postConsent, postDeleteAccount } from './handlers/account';
 import { getNotificationPrefs, patchNotificationPrefs, postMarkRead } from './handlers/notifications';
 import {
@@ -146,6 +152,11 @@ export const routes: Route[] = [
   { method: 'POST', pattern: /^\/v1\/account\/telegram\/link$/, handler: (r, env, _p, ctx) => postTelegramLink(r, env, ctx) },
   { method: 'POST', pattern: /^\/v1\/telegram\/webhook\/([^/]+)$/, handler: (r, env, p, ctx) => postTelegramWebhook(r, env, p.id ?? '', ctx) },
   { method: 'POST', pattern: /^\/v1\/account\/telegram\/test$/, handler: (r, env, _p, ctx) => postTelegramSelfTest(r, env, ctx) },
+  {
+    method: 'DELETE',
+    pattern: /^\/v1\/account\/telegram\/link$/,
+    handler: (r, env, _p, ctx) => deleteTelegramLink(r, env, ctx),
+  },
   { method: 'GET', pattern: /^\/v1\/admin\/db$/, handler: (r, env, _p, ctx) => getDbDiagnostics(r, env, ctx) },
   { method: 'GET', pattern: /^\/v1\/admin\/gate$/, handler: (r, env, _p, ctx) => getGate(r, env, ctx) },
   { method: 'POST', pattern: /^\/v1\/admin\/gate$/, handler: (r, env, _p, ctx) => postGate(r, env, ctx) },

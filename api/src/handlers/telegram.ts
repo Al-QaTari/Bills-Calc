@@ -367,3 +367,39 @@ export async function postTelegramWebhook(
 
   return json({ ok: true });
 }
+
+/**
+ * DELETE /v1/account/telegram/link
+ *
+ * Unlinks this account's Telegram chat. A customer who linked the wrong Telegram
+ * account had no way back: the app could link a chat and send a test message,
+ * never unlink, so the wrong chat kept receiving his alerts until an admin
+ * changed the row by hand.
+ *
+ * The chat id is the only column that moves. 040's guard lets a customer's own
+ * transaction change it when the transaction says it may (`app.telegram_link`),
+ * which is the flag the webhook sets after proving a one-time code; here the
+ * proof is the session, and the value written is NULL.
+ *
+ * Nothing is deleted and nothing else changes: the alerts simply have no chat to
+ * go to until he links again. The snapshot is bumped because its notifications
+ * block carries the chat id.
+ */
+export async function deleteTelegramLink(request: Request, env: Env, ctx: RequestContext): Promise<Response> {
+  const session = await requireSession(request, env, ctx);
+  const unlinked = await withAccount(ctx.db(), session.account.id, async (tx) => {
+    await tx`select set_config('app.telegram_link', 'on', true)`;
+    const rows = await tx.unsafe<{ id: string }[]>(
+      `update accounts set telegram_chat_id = null
+        where id = $1::uuid and telegram_chat_id is not null
+        returning id::text as id`,
+      [session.account.id],
+    );
+    if (rows.length === 0) return false;
+    await bumpSnapshots(tx, session.account.id);
+    return true;
+  });
+  // Not an error when there was nothing to unlink: the caller asked for the chat
+  // to be gone, and it is. The body says whether anything moved.
+  return json({ ok: true, unlinked });
+}

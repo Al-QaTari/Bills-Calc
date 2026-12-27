@@ -135,3 +135,37 @@ def test_the_lockout_still_bites_after_a_success(engine, password):
     for _ in range(site_auth.MAX_ATTEMPTS):
         store.record_failure(after + 1)
     assert store.locked(after + 2) is True
+
+
+def test_a_failing_store_is_the_closed_door_not_a_traceback(password, monkeypatch):
+    """البند 46، المسار الأخير: بناء المخزن كان بره الـtry.
+
+    `store(engine)` بيتصل بالقاعدة أول ما بيتنادى. لو الاتصال فشل، الاستثناء كان
+    بيطلع لستريملت، وستريملت بيعرض نصه للزائر — وده بالظبط اللي البند عايز يمنعه.
+    """
+
+    def boom(_engine=None):
+        raise RuntimeError(
+            "psycopg2.OperationalError: relation site_sessions does not exist"
+        )
+
+    monkeypatch.setattr(site_auth, "store", boom)
+    result = site_auth.login("أي-كلمة")
+    assert result.ok is False
+    assert result.session_id is None
+    assert "site_sessions" not in result.message
+    assert "psycopg2" not in result.message
+    assert "RuntimeError" not in result.message
+    assert "دفتر المحفظة مغلق" in result.message
+
+
+def test_the_unavailable_error_keeps_its_own_sentence(password, monkeypatch):
+    """AuthUnavailable نصه مصحح أصلًا، فبيوصل زي ما هو مش بالرسالة العامة."""
+
+    def boom(_engine=None):
+        raise site_auth.AuthUnavailable("دفتر المحفظة مغلق: تعذّر حفظ الجلسة.")
+
+    monkeypatch.setattr(site_auth, "store", boom)
+    result = site_auth.login("أي-كلمة")
+    assert result.ok is False
+    assert result.message == "دفتر المحفظة مغلق: تعذّر حفظ الجلسة."
