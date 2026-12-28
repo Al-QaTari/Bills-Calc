@@ -26,7 +26,7 @@ const BILLS_MAX = 20000;
  * bill: the profit on screen came out with no tax taken at all, and the row said
  * the bank had charged nothing. A blank field means "not entered", which is a
  * different thing from "no tax", and the app never sends one - its calculator
- * falls back to DEFAULT_TAX_RATE before it calls (lib/features/calculator/
+ * falls back to its own default rate before it calls (lib/features/calculator/
  * calculator_screen.dart, _taxRateValue). An explicit 0 is still accepted,
  * because a rate of zero is a real instruction.
  */

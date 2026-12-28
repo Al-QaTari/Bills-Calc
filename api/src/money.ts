@@ -26,8 +26,6 @@ export const DAYS_IN_YEAR = 365;
 export const FACE_VALUE_MAX = 1_000_000_000;
 /** The step every amount and nominal must sit on: bills are issued in 25,000s. */
 export const AMOUNT_STEP = 25_000;
-/** Kept for callers that read it; nothing defaults to it any more (row 29). */
-export const DEFAULT_TAX_RATE = 20;
 
 /**
  * The one rule for a typed amount or nominal (row 22).

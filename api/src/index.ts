@@ -38,7 +38,13 @@ import {
   postTelegramWebhook,
 } from './handlers/telegram';
 import { getAccountExport, postConsent, postDeleteAccount } from './handlers/account';
-import { getNotificationPrefs, patchNotificationPrefs, postMarkRead } from './handlers/notifications';
+import {
+  getNotificationPrefs,
+  patchNotificationPrefs,
+  postClear,
+  postMarkRead,
+  postPhoneAlertTested,
+} from './handlers/notifications';
 import {
   deleteBill,
   wipeBills,
@@ -96,6 +102,12 @@ export const routes: Route[] = [
   { method: 'POST', pattern: /^\/v1\/account\/delete$/, handler: (r, env, _p, ctx) => postDeleteAccount(r, env, ctx) },
   { method: 'POST', pattern: /^\/v1\/account\/consent$/, handler: (r, env, _p, ctx) => postConsent(r, env, ctx) },
   { method: 'POST', pattern: /^\/v1\/notifications\/read$/, handler: (r, env, _p, ctx) => postMarkRead(r, env, ctx) },
+  { method: 'POST', pattern: /^\/v1\/notifications\/clear$/, handler: (r, env, _p, ctx) => postClear(r, env, ctx) },
+  {
+    method: 'POST',
+    pattern: /^\/v1\/account\/phone-alerts\/tested$/,
+    handler: (r, env, _p, ctx) => postPhoneAlertTested(r, env, ctx),
+  },
   { method: 'GET', pattern: /^\/v1\/account\/notifications\/prefs$/, handler: (r, env, _p, ctx) => getNotificationPrefs(r, env, ctx) },
   { method: 'PATCH', pattern: /^\/v1\/account\/notifications\/prefs$/, handler: (r, env, _p, ctx) => patchNotificationPrefs(r, env, ctx) },
   { method: 'GET', pattern: /^\/v1\/snapshot$/, handler: (r, env, _p, ctx) => getSnapshot(r, env, ctx) },

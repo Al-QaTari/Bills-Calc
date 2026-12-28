@@ -51,7 +51,8 @@
         "notify_market:boolean:notnull",
         "notify_maturity:boolean:notnull",
         "renewal_notified_on:date",
-        "expiry_alerted_on:date"
+        "expiry_alerted_on:date",
+        "phone_alert_test_ok_at:timestamp with time zone"
       ],
       "defaults": [
         "id=gen_random_uuid()",

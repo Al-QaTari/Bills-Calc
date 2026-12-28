@@ -180,6 +180,7 @@ export interface SnapshotBody {
 }
 
 interface RawNotification {
+  id: string;
   category: string;
   title: string;
   subtitle: string;
@@ -195,8 +196,18 @@ interface RawSession {
 }
 
 async function notificationsBlock(tx: Sql, account: Account, currentSessionId: string | null) {
+  // «جرّب الآن» is a first-run confirmation (sql/060): once the phone has taken a
+  // test notification the control is not shown again, and the app reads that
+  // from here rather than from its own storage, so a reinstall does not bring it
+  // back. Read on its own so the account row shape stays what it was.
+  const testRows = await tx.unsafe<{ phone_alert_test_ok_at: string | null }[]>(
+    `select ${ISO_TIMESTAMP_SQL('phone_alert_test_ok_at')} as phone_alert_test_ok_at
+       from accounts where id = $1::uuid limit 1`,
+    [account.id],
+  );
+  const phoneAlertTestedAt = testRows[0]?.phone_alert_test_ok_at ?? null;
   const rows = await tx.unsafe<RawNotification[]>(
-    `select category, title, subtitle,
+    `select id::text as id, category, title, subtitle,
             ${ISO_TIMESTAMP_SQL('created_at')} as created_at,
             ${ISO_TIMESTAMP_SQL('read_at')} as read_at
        from notifications
@@ -230,7 +241,10 @@ async function notificationsBlock(tx: Sql, account: Account, currentSessionId: s
     { currentSessionId },
   );
 
+  // `id` is what lets the panel dismiss one row: «مسح» on a single notification
+  // needs something to name, and title+createdAt is not unique.
   const items = rows.map((row) => ({
+    id: row.id,
     category: row.category,
     title: row.title,
     subtitle: row.subtitle,
@@ -261,6 +275,8 @@ async function notificationsBlock(tx: Sql, account: Account, currentSessionId: s
     // The two switchable kinds (sql/022), so the screen renders the switches
     // without a second call. Security and account messages are always sent.
     prefs: { market: account.notifyMarket, maturity: account.notifyMaturity },
+    // Null until a test notification has been accepted on some device.
+    phoneAlertTestedAt,
     unreadCount: items.filter((item) => item.tone === 'unread').length,
     items,
   };
@@ -520,7 +536,14 @@ export async function getSnapshot(request: Request, env: Env, ctx: RequestContex
   // The customer surface switch, which only the admin block reports. Read here
   // rather than inside the transaction below: a failed statement would abort the
   // whole snapshot, and a switch that cannot be read must never cost a screen.
-  const gateOpen = account.isAdmin ? (await readGate(ctx.db(), env)).open : false;
+  // The whole state, not only the boolean: the admin screen's «سطح العملاء» card
+  // needs `open`, `source` and `updatedAt`, and it used to fetch them from
+  // GET /v1/admin/gate after this snapshot had already arrived - a second round
+  // trip that the card could not render without (item 5, 28 December). The
+  // switch now rides in the admin block, so the card draws from the snapshot the
+  // app already has and the surface stops waiting behind a call of its own.
+  const gate = account.isAdmin ? await readGate(ctx.db(), env) : null;
+  const gateOpen = gate?.open ?? false;
   const cached = cacheKey === null ? null : await cacheGet(env, cacheKey);
   if (cacheKey !== null && cached !== null) {
     try {
@@ -547,6 +570,9 @@ export async function getSnapshot(request: Request, env: Env, ctx: RequestContex
         [session.claims.sid],
       );
       const body = await assemble(tx, account, { currentSessionId: session.claims.sid, multiAccountEnabled: gateOpen });
+      if (body.admin !== null && gate !== null) {
+        (body.admin as unknown as Record<string, unknown>).gate = gate;
+      }
       // Read after the assembly, in the same transaction: a write that committed
       // while this body was being built has already moved the counter, so this
       // copy is not published under a generation it no longer belongs to. `null`

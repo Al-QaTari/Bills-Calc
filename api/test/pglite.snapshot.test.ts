@@ -1,6 +1,7 @@
 import { writeFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import accountsSql from '../sql/001_accounts.sql?raw';
+import phoneAlertTestSql from '../sql/060_phone_alert_test.sql?raw';
 import consentSql from '../sql/008_consent.sql?raw';
 import notificationWritersSql from '../sql/052_notification_writers.sql?raw';
 import sessionsSql from '../sql/003_sessions_devices.sql?raw';
@@ -61,6 +62,7 @@ async function migrated(): Promise<PGliteLike> {
   if (!PGlite) throw new Error('pglite is not installed');
   const db = new PGlite();
   await db.exec(accountsSql);
+  await db.exec(phoneAlertTestSql);
   await db.exec(codeGrantDaysSql);
   await db.exec(apiThrottleSql);
   await db.exec(prefsSql);
@@ -310,6 +312,9 @@ live('the snapshot, against a real Postgres', () => {
     // here, and the old rule would have answered with the second-newest of them.
     expect(body.notifications.lastLoginAt).toBe('2026-12-11T09:00:00Z');
     expect(body.notifications.lastLogin).toMatch(/\d/);
+    // «جرّب الآن» is a first-run confirmation (sql/060): never tested on this
+    // account, so the app still offers it, and the field is null not absent.
+    expect(body.notifications.phoneAlertTestedAt).toBeNull();
     await db.close();
   });
 

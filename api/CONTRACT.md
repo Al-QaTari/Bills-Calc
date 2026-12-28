@@ -74,6 +74,7 @@ Errors:
 | POST | `/v1/account/telegram/link` | active account | returns a one-time deep-link code |
 | GET | `/v1/account/notifications/prefs` | active account | the two switchable alert kinds |
 | PATCH | `/v1/account/notifications/prefs` | active account | `{"market": false}` and/or `{"maturity": true}` |
+| POST | `/v1/notifications/clear` | active account | delete your own notifications; `{"ids": [...]}` optional |
 | POST | `/v1/telegram/webhook/{secret}` | Telegram | bot updates, the secret in the path (checked) |
 | POST | `/v1/admin/refresh` | admin | «تحديث سريع»: re-read the database, return a fresh snapshot |
 | POST | `/v1/admin/scrape` | admin | start the full scrape; body `{"force": true}` optional |
@@ -246,6 +247,14 @@ that sets neither, is `400 invalid_input`.
 The same two values also arrive in the snapshot's `notifications.prefs`, so the screen renders the
 switches without a second call. Defaults are `true` for every account.
 
+`POST /v1/notifications/clear` deletes the rows themselves, not a flag: `{}` clears every notification
+of the calling account, `{"ids": [...]}` clears exactly those. The answer is `{"ok": true, "deleted": n}`
+with the number of rows that actually went, so an id belonging to another account deletes nothing and is
+not counted. `ids` that is not a non-empty array of UUIDs is `400 invalid_input`. The statement carries
+`account_id = <the session's account>` and the table's policy is owner-only (sql/026), so the delete
+cannot reach another customer's rows. `POST /v1/notifications/read` stays what it was: it sets `read_at`
+and the row remains in the list.
+
 Enforced at the sender, not at the screen. In the Worker every account-targeted Telegram message goes
 through `sendAccountAlert` (api/src/telegram.ts), which refuses to send a `market` or `maturity`
 message whose switch is off, so a switched-off kind makes no Telegram call at all.
@@ -323,8 +332,8 @@ sentence before the call instead of after it):
   The step applies to what a caller types: a nominal the API derives from an amount is priced as it is,
   because it is a consequence of a valid amount and not an input of its own.
 - **The tax rate is mandatory.** `taxRate` has to be sent with every preview and every create, and it
-  must be a number from 0 to 100. There is no default: `DEFAULT_TAX_RATE = 20` is kept for callers that
-  read it and nothing falls back to it (row 29). A missing or out-of-range rate is `400 invalid_input`.
+  must be a number from 0 to 100. There is no default anywhere: nothing falls back to a rate, and a
+  caller that leaves it out is refused (row 29). A missing or out-of-range rate is `400 invalid_input`.
 - **`yieldRate` and `tenorDays` are positive numbers**, with no upper bound of their own: the arithmetic
   is the calculator's, and the calculator is tested against the same cases as `tests/test_calculations.py`
   and the app's `calculator_test.dart`.
