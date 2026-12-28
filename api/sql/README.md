@@ -19,6 +19,22 @@ DATABASE_URL=postgres://... node --experimental-strip-types scripts/migrate.mjs 
 DATABASE_URL=postgres://... node --experimental-strip-types scripts/migrate.mjs             # run it
 ```
 
+In production there is no node and no psql: the files are pasted into the Neon SQL
+Editor, one at a time, from `api/docs/operations/apply-NNN-neon.sql`. Each of those
+files is the migration plus its ledger row in one transaction, with a guard that
+raises instead of overwriting a checksum already recorded for that version. Pasting
+a raw file from this directory instead runs its statements and records nothing, so
+the ledger stops being the record of what ran - which is why
+`.github/workflows/schema-drift.yml` checks both: the ledger against this directory,
+and the objects themselves against the database, once a day and on every change
+here.
+
+056 is the one that matters when the site's own role (`bills_py`) changes hands: it
+grants that role the live fee row it reads, the market table the admin full update
+writes, and the settings the alert fan-out reads. Without it a switch of
+`POSTGRES_URI` looks like it worked - the site loads and the fee settings quietly
+fall back to the hardcoded constants.
+
 Three rules, tested in `test/migrations-runner.test.ts`:
 
 1. A file that has already been recorded is never run twice.

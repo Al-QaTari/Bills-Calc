@@ -1,0 +1,184 @@
+name: Schema drift
+
+# The database is the one place in this project where the running thing and the
+# repository can disagree without anyone noticing. Migrations are applied by hand in
+# the Neon SQL Editor (api/docs/operations/apply-NNN-neon.sql), so nothing applies
+# them for you and nothing said when six files had been written and none of them
+# recorded. This job says it, once a day and on every change under api/sql.
+#
+# Two questions, both read-only, and only one of them is an alarm:
+#
+#   1. What does the ledger say? `migrate.mjs --dry-run` compares api/sql with
+#      schema_migrations and prints what is pending, without MIGRATIONS_ALLOWED in
+#      the environment, so it cannot apply anything even if it wanted to. It is a
+#      REPORT, not a failure: 050-055 were pasted into the Neon editor by hand, so
+#      they will never appear in the ledger, and production is correct anyway. A
+#      ledger row records how a change got there, not that it is there.
+#   2. Are the objects actually in the database? This is the authority. The schema
+#      is checked directly, so a migration that ran and never recorded itself reads
+#      as done, and one that was recorded and never ran reads as missing.
+#
+# The row-level-security step is the same idea for isolation: the API's policies
+# only mean something if `bills_api` exists, does not own the tables it is filtered
+# on, and cannot bypass RLS. Which role the Worker actually connects with is a
+# Cloudflare setting (the Hyperdrive origin user) and is reported live by
+# GET /v1/admin/db in the app; this job checks the database half of that.
+#
+# It reads POSTGRES_URI, the owner credential the backup already uses, because
+# `schema_migrations` and `pg_policies` are not granted to the API role.
+on:
+  schedule:
+    # 05:45 Cairo, after the 04:00 backup dispatch and before the working day.
+    - cron: '45 5 * * *'
+      timezone: 'Africa/Cairo'
+  push:
+    branches: [main]
+    paths:
+      - 'api/sql/**'
+      - 'api/docs/operations/**'
+      - '.github/workflows/schema-drift.yml'
+  workflow_dispatch:
+
+permissions: {}
+concurrency: { group: schema-drift, cancel-in-progress: false }
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      DATABASE_URL: ${{ secrets.POSTGRES_URI }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: api/package-lock.json
+
+      - name: Install
+        working-directory: api
+        run: npm ci --silent
+
+      # Read-only: --dry-run is allowed without MIGRATIONS_ALLOWED, and that flag is
+      # deliberately absent here so this job cannot become the thing that applies a
+      # migration to production because a file happened to be on a path.
+      #
+      # Reported, not enforced. A pending file is normal here: 050-055 were pasted
+      # into the editor, so no ledger row exists for them and none ever will, while
+      # the objects are in production. The step below decides.
+      - name: What the ledger says (reported, not enforced)
+        working-directory: api
+        run: |
+          set -o pipefail
+          node --experimental-strip-types scripts/migrate.mjs --dry-run | tee /tmp/plan.txt
+          pending=$(sed -n 's/^pending: //p' /tmp/plan.txt)
+          changed=$(sed -n 's/^changed since applied: //p' /tmp/plan.txt)
+          if [ "$pending" != "(none)" ]; then
+            echo "::notice::the ledger has no row for: $pending. That is expected for a file pasted by hand; the object check below decides whether it is live."
+          fi
+          if [ -n "$changed" ]; then
+            echo "::error::a file changed after it was applied: $changed. Add a new migration; never edit an applied one."
+            exit 1
+          fi
+
+      # The other direction: a file pasted into the editor runs its statements and
+      # records nothing, so the ledger can say "pending" for a change that is already
+      # live. Checking the objects answers "is the schema there?" rather than "did the
+      # ledger hear about it?".
+      # The authority. Every object 050-055 create must be here, whatever the ledger
+      # believes; his own count on production came back 1,1,1,1,1,0 - the five objects
+      # present, and no PUBLIC grant on write_notification.
+      - name: The objects the newest migrations create exist (the authority)
+        run: |
+          out=$(psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -At <<'SQL'
+          with checks(item, ok) as (
+            values
+              ('053 sale_fee on tbill_purchases',
+                exists (select 1 from information_schema.columns
+                         where table_schema = 'public'
+                           and table_name = 'tbill_purchases' and column_name = 'sale_fee')),
+              ('052 dedupe_key on notifications',
+                exists (select 1 from information_schema.columns
+                         where table_schema = 'public'
+                           and table_name = 'notifications' and column_name = 'dedupe_key')),
+              ('052 write_notification(uuid,text,text,text,text)',
+                to_regprocedure('write_notification(uuid,text,text,text,text)') is not null),
+              ('051 delete_trashed_bill(uuid,integer)',
+                to_regprocedure('delete_trashed_bill(uuid,integer)') is not null),
+              ('054 access_codes_grant_days_check allows 300',
+                exists (select 1 from pg_constraint
+                         where conname = 'access_codes_grant_days_check'
+                           and position('300' in pg_get_constraintdef(oid)) > 0)),
+              ('055 PUBLIC cannot execute write_notification',
+                case when to_regprocedure('write_notification(uuid,text,text,text,text)') is null then true
+                     else not has_function_privilege('public', 'write_notification(uuid,text,text,text,text)', 'execute') end),
+              ('055 PUBLIC cannot execute admin_client_stats',
+                case when to_regprocedure('admin_client_stats()') is null then true
+                     else not has_function_privilege('public', 'admin_client_stats()', 'execute') end),
+              ('056 bills_py can read bill_fee_settings',
+                case when not exists (select 1 from pg_roles where rolname = 'bills_py') then false
+                     else has_table_privilege('bills_py', 'bill_fee_settings', 'select') end),
+              ('056 a bills_py read policy on bill_fee_settings',
+                exists (select 1 from pg_policies
+                         where tablename = 'bill_fee_settings' and 'bills_py' = any(roles))),
+              ('056 bills_py can insert into cbe_t_bills',
+                case when not exists (select 1 from pg_roles where rolname = 'bills_py') then false
+                     else has_table_privilege('bills_py', 'cbe_t_bills', 'insert') end),
+              ('056 bills_py can read app_settings',
+                case when not exists (select 1 from pg_roles where rolname = 'bills_py') then false
+                     else has_table_privilege('bills_py', 'app_settings', 'select') end)
+          )
+          select 'MISSING ' || item from checks where not ok;
+          SQL
+          )
+          if [ -n "$out" ]; then
+            echo "$out"
+            echo "::error::the database is missing objects that api/sql creates; apply the matching apply-NNN-neon.sql"
+            exit 1
+          fi
+          echo "every object the newest migrations create is present, and PUBLIC holds no execute grant on write_notification"
+
+      - name: Row-level security protects the API role
+        run: |
+          out=$(psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -At <<'SQL'
+          with t(name) as (values ('accounts'), ('sessions'), ('access_codes'), ('notifications'), ('tbill_purchases'))
+          select 'RLS OFF ' || c.relname
+            from pg_class c join t on t.name = c.relname
+           where not c.relrowsecurity
+          union all
+          select 'NO POLICY FOR bills_api ' || t.name
+            from t
+           where not exists (select 1 from pg_policies p
+                              where p.tablename = t.name and 'bills_api' = any(p.roles))
+          union all
+          select 'OWNED BY bills_api ' || c.relname
+            from pg_class c join t on t.name = c.relname
+            join pg_roles r on r.oid = c.relowner
+           where r.rolname = 'bills_api'
+          union all
+          select 'bills_api role is missing'
+           where not exists (select 1 from pg_roles where rolname = 'bills_api')
+          union all
+          select 'bills_api is superuser or bypassrls'
+            from pg_roles
+           where rolname = 'bills_api' and (rolsuper or rolbypassrls);
+          SQL
+          )
+          if [ -n "$out" ]; then
+            echo "$out"
+            echo "::error::the API role is not filtered by row-level security"
+            exit 1
+          fi
+          echo "RLS on for all five tables, a bills_api policy on each, and bills_api owns none of them"
+
+      - name: Alert on failure
+        if: failure()
+        env:
+          T: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          C: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          curl -sS -m 20 "https://api.telegram.org/bot$T/sendMessage" \
+            -d chat_id="$C" \
+            --data-urlencode text="Schema drift check failed for Bills-Calc. The database and api/sql disagree; open the Actions tab." \
+            >/dev/null

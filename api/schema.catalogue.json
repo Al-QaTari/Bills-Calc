@@ -513,11 +513,31 @@
       "check": null
     },
     {
+      "table": "app_settings",
+      "name": "app_settings_read_py",
+      "command": "SELECT",
+      "roles": [
+        "bills_py"
+      ],
+      "qual": "true",
+      "check": null
+    },
+    {
       "table": "bill_fee_settings",
       "name": "fees_read",
       "command": "SELECT",
       "roles": [
         "bills_api"
+      ],
+      "qual": "true",
+      "check": null
+    },
+    {
+      "table": "bill_fee_settings",
+      "name": "fees_read_py",
+      "command": "SELECT",
+      "roles": [
+        "bills_py"
       ],
       "qual": "true",
       "check": null
@@ -886,8 +906,28 @@
     },
     {
       "role": "bills_py",
+      "table": "app_settings",
+      "privilege": "SELECT"
+    },
+    {
+      "role": "bills_py",
+      "table": "bill_fee_settings",
+      "privilege": "SELECT"
+    },
+    {
+      "role": "bills_py",
+      "table": "cbe_t_bills",
+      "privilege": "INSERT"
+    },
+    {
+      "role": "bills_py",
       "table": "cbe_t_bills",
       "privilege": "SELECT"
+    },
+    {
+      "role": "bills_py",
+      "table": "cbe_t_bills",
+      "privilege": "UPDATE"
     },
     {
       "role": "bills_py",
