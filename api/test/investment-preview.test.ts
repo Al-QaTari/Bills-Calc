@@ -7,7 +7,7 @@ import consentSql from '../sql/008_consent.sql?raw';
 import apiThrottleSql from '../sql/019_api_throttle.sql?raw';
 import prefsSql from '../sql/022_notification_prefs.sql?raw';
 import { postInvestmentPreview } from '../src/handlers/investment';
-import { primaryYieldOf } from '../src/money';
+import { primaryYield } from '../src/money';
 import { signSession } from '../src/session';
 import type { Env } from '../src/env';
 import type { RequestContext } from '../src/request-context';
@@ -103,6 +103,8 @@ interface TenorAnswer {
   yieldRate: number | null;
   purchasePrice: number;
   faceValue: number;
+  grossReturn: number;
+  taxAmount: number;
   netProfit: number;
   netAtMaturity: number;
   fees: { purchase: number; redemption: number; custody: number; total: number };
@@ -137,32 +139,48 @@ async function ask(db: PGliteLike, body: unknown): Promise<{ status: number; ans
 live('the investment comparison', () => {
   it('answers one amount across the four tenors from the newest session', async () => {
     const db = await seeded();
-    const { status, answer } = await ask(db, { amount: 100000, taxRate: 20 });
+    const { status, answer } = await ask(db, { amount: 500000, taxRate: 20 });
     expect(status).toBe(200);
-    expect(answer.amount).toBe(100000);
+    expect(answer.amount).toBe(500000);
     const tenors = answer.tenors as TenorAnswer[];
     expect(tenors.map((row) => row.tenorDays)).toEqual([91, 182, 273, 364]);
     // The newest session per tenor, not the 06/12 one.
     expect(tenors.map((row) => row.yieldRate)).toEqual([25.123, 25.74, 26.285, 26.56]);
 
-    for (const row of tenors) {
-      // What he pays is the amount he typed: the face value is grown from it.
-      expect(row.purchasePrice).toBe(100000);
-      expect(row.faceValue).toBeGreaterThan(100000);
-      // The same function the calculator's preview uses, on the same inputs.
-      const reference = primaryYieldOf({
-        faceValue: row.faceValue,
-        yieldRate: row.yieldRate!,
-        tenorDays: row.tenorDays,
-        taxRate: 20,
-      });
-      expect(row.netProfit).toBeLessThan(Math.round(reference.netReturn * 100) / 100 + 0.01);
+    // The amount he types is the bill's nominal, exactly as in the calculator:
+    // 500,000 buys a 500,000 bill and the price it costs is derived from it.
+    // These are the figures for 500,000 at 20% tax on the seeded yields, and
+    // they are the calculator's own numbers, not a second opinion.
+    const expected = [
+      { tenorDays: 91, purchasePrice: 470528.26, grossReturn: 29471.74, taxAmount: 5894.35, netProfit: 23039.96, netAtMaturity: 493580.72 },
+      { tenorDays: 182, purchasePrice: 443125.94, grossReturn: 56874.06, taxAmount: 11374.81, netProfit: 44936.89, netAtMaturity: 488075.33 },
+      { tenorDays: 273, purchasePrice: 417851.49, grossReturn: 82148.51, taxAmount: 16429.7, netProfit: 65131.52, netAtMaturity: 482995.51 },
+      { tenorDays: 364, purchasePrice: 395296.81, grossReturn: 104703.19, taxAmount: 20940.64, netProfit: 83150.32, netAtMaturity: 478459.63 },
+    ];
+    for (const want of expected) {
+      const row = tenors.find((r) => r.tenorDays === want.tenorDays)!;
+      expect(row.faceValue).toBe(500000);
+      expect(row.purchasePrice).toBe(want.purchasePrice);
+      expect(row.grossReturn).toBe(want.grossReturn);
+      expect(row.taxAmount).toBe(want.taxAmount);
+      expect(row.netProfit).toBe(want.netProfit);
+      expect(row.netAtMaturity).toBe(want.netAtMaturity);
       // The three fees are all present and the custody fee is not zero.
       expect(row.fees.purchase).toBeGreaterThan(0);
       expect(row.fees.redemption).toBeGreaterThan(0);
       expect(row.fees.custody).toBeGreaterThan(0);
       expect(row.fees.total).toBeGreaterThan(0);
-      expect(row.netAtMaturity).toBeGreaterThan(0);
+    }
+    // And the same function the ledger calls, on the same nominal: the two
+    // screens cannot drift apart again without this failing.
+    for (const row of tenors) {
+      const reference = primaryYield({
+        faceValue: 500000,
+        yieldRate: row.yieldRate!,
+        tenorDays: row.tenorDays,
+        taxRate: 20,
+      });
+      expect(row.purchasePrice).toBe(Math.round(reference.purchasePrice * 100) / 100);
     }
     // The card is a comparison, so the tenors must order: longer pays more.
     const profits = tenors.map((row) => row.netProfit);
@@ -184,10 +202,12 @@ live('the investment comparison', () => {
     const { status, answer } = await ask(db, { amount: 100_000_000, taxRate: 20 });
     expect(status).toBe(200);
     const tenors = answer.tenors as TenorAnswer[];
-    // The nominal is derived from the amount, so it is above it and is priced, not
-    // refused for crossing the old 10,000,000 line.
-    expect(tenors[3]!.faceValue).toBeGreaterThan(100_000_000);
-    expect(tenors[3]!.purchasePrice).toBe(100_000_000);
+    // The amount is the nominal now, so it prices as a hundred-million bill
+    // rather than being refused for crossing the old 10,000,000 line, and what
+    // it costs is below it.
+    expect(tenors[3]!.faceValue).toBe(100_000_000);
+    expect(tenors[3]!.purchasePrice).toBeLessThan(100_000_000);
+    expect(tenors[3]!.purchasePrice).toBeGreaterThan(0);
     expect(answer.amountLimit).toBe(1_000_000_000);
     expect(answer.amountStep).toBe(25_000);
     await db.close();
@@ -209,8 +229,10 @@ live('the investment comparison', () => {
     expect(top.status).toBe(200);
     expect(top.answer.amount).toBe(1_000_000_000);
     const tenors = top.answer.tenors as TenorAnswer[];
-    expect(tenors[3]!.purchasePrice).toBe(1_000_000_000);
-    expect(tenors[3]!.faceValue).toBeGreaterThan(1_000_000_000);
+    // The bound is on the nominal, so a billion is a billion bill, priced below
+    // it - the same reading the calculator uses.
+    expect(tenors[3]!.faceValue).toBe(1_000_000_000);
+    expect(tenors[3]!.purchasePrice).toBe(790593625.35);
 
     const over = await ask(db, { amount: 1_000_000_025, taxRate: 20 });
     expect(over.status).toBe(400);

@@ -11,7 +11,7 @@ import {
   maturityDate,
   netAfterFees,
   netAtMaturity,
-  primaryYieldOf,
+  primaryYield,
   round2,
 } from '../money';
 import type { RequestContext } from '../request-context';
@@ -84,14 +84,14 @@ export async function postInvestmentPreview(
     if (!row) {
       return { tenorDays, yieldRate: null, available: false };
     }
-    // The amount is what leaves his pocket, so the face value is the amount
-    // grown by the discount factor; primaryYield then works back to the same
-    // purchase price and gives the tax and the fees from it.
-    const denominator = 1 + ((row.yield / 100) * tenorDays) / 365;
-    const faceValue = round2(amount * denominator);
-    // The nominal here is derived from a valid amount, not typed: it is priced, not
-    // re-validated against the input rule (row 22).
-    const result = primaryYieldOf({
+    // The posted amount is the bill's nominal, exactly as the ledger route reads
+    // the number the customer types: 500,000 means a 500,000 bill, and what it
+    // costs is derived from it. This route used to read the amount as cash out
+    // and grow a face value from it, so the same 500,000 bought 531,114.52 of
+    // nominal here and 500,000 in the calculator - two answers to one question.
+    // It now calls the same function the ledger calls, with the same meaning.
+    const faceValue = amount;
+    const result = primaryYield({
       faceValue,
       yieldRate: row.yield,
       tenorDays,
@@ -116,12 +116,16 @@ export async function postInvestmentPreview(
         total: feesTotal(fees),
       },
       netProfit: netAfterFees(grossReturn, taxAmount, fees),
-      netAtMaturity: netAtMaturity(faceValue, taxAmount, fees),
+      // The same call the ledger makes for a stored bill, on the same payout.
+      netAtMaturity: netAtMaturity(result.totalPayout, taxAmount, fees),
       maturityDate: maturityDate(today, tenorDays),
     };
   });
 
   return json({
+    // The field keeps its name and changes its meaning: it is the bill's
+    // nominal now, not the cash that leaves his pocket. What it costs is each
+    // tenor's purchasePrice.
     amount: round2(amount),
     // The rule, for a screen that prints it instead of a number it was built with.
     amountLimit: AMOUNT_MAX,
