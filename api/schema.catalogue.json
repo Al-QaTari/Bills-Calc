@@ -799,6 +799,11 @@
     {
       "role": "bills_api",
       "table": "notifications",
+      "privilege": "DELETE"
+    },
+    {
+      "role": "bills_api",
+      "table": "notifications",
       "privilege": "INSERT"
     },
     {
