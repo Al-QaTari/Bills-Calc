@@ -127,7 +127,21 @@ jobs:
                      else has_table_privilege('bills_py', 'cbe_t_bills', 'insert') end),
               ('056 bills_py can read app_settings',
                 case when not exists (select 1 from pg_roles where rolname = 'bills_py') then false
-                     else has_table_privilege('bills_py', 'app_settings', 'select') end)
+                     else has_table_privilege('bills_py', 'app_settings', 'select') end),
+              ('057 bills_py can read and write site_login_attempts',
+                case when not exists (select 1 from pg_roles where rolname = 'bills_py') then false
+                     when to_regclass('public.site_login_attempts') is null then false
+                     else has_table_privilege('bills_py', 'site_login_attempts', 'select')
+                      and has_table_privilege('bills_py', 'site_login_attempts', 'insert')
+                      and has_table_privilege('bills_py', 'site_login_attempts', 'update')
+                      and has_table_privilege('bills_py', 'site_login_attempts', 'delete') end),
+              ('057 bills_py can read and write site_sessions',
+                case when not exists (select 1 from pg_roles where rolname = 'bills_py') then false
+                     when to_regclass('public.site_sessions') is null then false
+                     else has_table_privilege('bills_py', 'site_sessions', 'select')
+                      and has_table_privilege('bills_py', 'site_sessions', 'insert')
+                      and has_table_privilege('bills_py', 'site_sessions', 'update')
+                      and has_table_privilege('bills_py', 'site_sessions', 'delete') end)
           )
           select 'MISSING ' || item from checks where not ok;
           SQL

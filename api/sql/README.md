@@ -50,16 +50,27 @@ here; the files that need them guard their grants with `if exists`.
 ## Where the site tables' grants live
 
 The Python site's two tables, `site_sessions` and `site_login_attempts`, are created
-by the owner script `scripts/sql/python_side_tables.sql`, and that same script grants
-them to `bills_py`. Their grants are deliberately not in any file here.
+by the owner script `scripts/sql/python_side_tables.sql`, and on a cold rollout that
+same script grants them to `bills_py`. That is still the path: creating the tables and
+granting on them has to be one step, and the owner script is that step.
 
-A grant in this directory can only be written `if exists`, and on a cold rollout the
-owner script has not run yet when the migrations do: the guard sees no table, skips
-the grant, and the migration still records itself as applied. The site then cannot
-write a session - nobody can log in - and nothing in the migration output says why.
-Creating the tables and granting on them has to be one step, so it is the owner
-script's step. `test/python-role.test.ts` asserts the other side of it: after these
-migrations, `bills_py` has no access to either table.
+A grant here is the repair path, not the install path. 057 grants the same four
+privileges on the same two tables, guarded on the role and on both tables existing, so
+it does nothing on a cold install and the owner script still does the granting. It
+exists because a database can reach the state where `bills_py` is the role the site
+connects as, both tables are there, and the grant is not: the owner step was skipped,
+or it ran before the role existed - the script's `ELSE` branch only raises a NOTICE
+and nothing re-runs it. The site then reads `site_login_attempts` for its lockout
+counter and gets "permission denied", which reaches the page as a portfolio that
+cannot load. `apply-057-neon.sql` is what fixes that database.
+
+A grant in this directory written `if exists` on the tables alone is still the wrong
+shape, and that is what 057 is not: on a cold rollout the migrations run before the
+owner script, the guard would see no table, skip the grant, and the migration would
+still record itself as applied - nobody can log in to the site and nothing in the
+migration output says why. `test/apply-057-site-tables.test.ts` holds both halves:
+the grant works when the tables are there, and the counter's own statement fails
+without it.
 
 There is no row-level security on those two tables. The site is single-account today,
 so every row belongs to the one account that exists and a policy would be ceremony -

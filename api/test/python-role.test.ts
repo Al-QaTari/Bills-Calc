@@ -158,27 +158,6 @@ live('the Python role', () => {
     await db.close();
   });
 
-  it('is granted nothing on the site tables by this migration chain', async () => {
-    // The site's two tables (site_sessions, site_login_attempts) are created by the
-    // owner script scripts/sql/python_side_tables.sql, and that script grants them to
-    // bills_py in the same step. They are deliberately NOT granted here: a grant in
-    // the migration chain can only fire `if exists`, and on a cold rollout the owner
-    // script has not run yet, so the guard skipped it and the migration still
-    // reported success - nobody could log in to the site and nothing said why.
-    // This test is the lock on that: the API's chain must leave bills_py with no
-    // access to these tables, so the grant can only ever come from the creating step.
-    const db = await seeded();
-    await db.exec(
-      `create table if not exists site_sessions (id text primary key, account_id uuid, created_at timestamptz default now())`,
-    );
-    await expect(
-      asPython(db, HIS, (tx) =>
-        tx.query(`insert into site_sessions (id, account_id) values ('s1', $1::uuid)`, [HIS]),
-      ),
-    ).rejects.toThrow(/permission denied/i);
-    await db.close();
-  });
-
   it('cannot read a table it was not granted', async () => {
     const db = await seeded();
     await expect(
