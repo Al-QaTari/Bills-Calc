@@ -513,3 +513,22 @@ export function expiryAlertText(alert: ExpiringSubscription): string {
     'بعد فترة السماح (شهر) يصبح حسابه للقراءة فقط حتى التجديد.'
   );
 }
+
+/**
+ * 059: the same warning, written where he will see it when there is no chat to send
+ * it to.
+ *
+ * The function marks the period itself: writing the row IS the report, so a second
+ * sweep does not repeat it. Returns how many notices were written - one per admin
+ * account, which is one today.
+ */
+export async function notifyAdminExpiry(
+  sql: Sql,
+  alert: ExpiringSubscription,
+): Promise<number> {
+  const rows = await sql.unsafe<{ written: number }[]>(
+    'select admin_expiry_notice($1::uuid, $2::date, $3::int) as written',
+    [alert.accountId, alert.paidUntil, alert.daysLeft],
+  );
+  return Number(rows[0]?.written ?? 0);
+}

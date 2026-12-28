@@ -64,6 +64,7 @@ import {
   expiryAlertText,
   expiringSubscriptions,
   markExpiryAlerted,
+  notifyAdminExpiry,
   warnExpiringSubscriptions,
 } from './accounts';
 import { sendTelegramMessage } from './telegram';
@@ -315,15 +316,22 @@ export default {
       // marked only after the message goes out, so a failed send is retried by the
       // next sweep instead of being lost.
       const chat = await adminTelegramChat(db);
-      if (chat !== null) {
-        const expiring = await expiringSubscriptions(db, cairoToday());
-        for (const alert of expiring) {
-          try {
+      const expiring = await expiringSubscriptions(db, cairoToday());
+      // 059: no chat is not "nothing to do". It is a warning that would vanish, so
+      // it says so once per sweep and goes into the app instead.
+      if (expiring.length > 0 && chat === null) {
+        logWorkerEvent('expiry_alert_no_chat', { pending: expiring.length });
+      }
+      for (const alert of expiring) {
+        try {
+          if (chat !== null) {
             await sendTelegramMessage(env, chat, expiryAlertText(alert));
             await markExpiryAlerted(db, alert.accountId, alert.paidUntil);
-          } catch {
-            logWorkerError('expiry_alert_failed');
+          } else {
+            await notifyAdminExpiry(db, alert);
           }
+        } catch {
+          logWorkerError('expiry_alert_failed');
         }
       }
     } catch {

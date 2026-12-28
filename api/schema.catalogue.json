@@ -974,6 +974,11 @@
     },
     {
       "role": "bills_api",
+      "function": "admin_expiry_notice",
+      "args": "p_account uuid, p_paid_until date, p_days_left integer"
+    },
+    {
+      "role": "bills_api",
       "function": "admin_telegram_chat",
       "args": ""
     },
@@ -1107,6 +1112,11 @@
     {
       "name": "admin_client_stats",
       "args": "",
+      "securityDefiner": true
+    },
+    {
+      "name": "admin_expiry_notice",
+      "args": "p_account uuid, p_paid_until date, p_days_left integer",
       "securityDefiner": true
     },
     {

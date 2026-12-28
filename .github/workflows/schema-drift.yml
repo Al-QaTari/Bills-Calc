@@ -141,6 +141,8 @@ jobs:
                            and table_name = 'accounts' and column_name = 'expiry_alerted_on')),
               ('058 expiring_subscriptions(date,integer)',
                 to_regprocedure('expiring_subscriptions(date,integer)') is not null),
+              ('059 admin_expiry_notice(uuid,date,integer)',
+                to_regprocedure('admin_expiry_notice(uuid,date,integer)') is not null),
               ('058 admin_telegram_chat()',
                 to_regprocedure('admin_telegram_chat()') is not null),
               ('057 bills_py can read and write site_sessions',
