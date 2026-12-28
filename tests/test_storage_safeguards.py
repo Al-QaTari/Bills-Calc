@@ -499,8 +499,15 @@ def test_two_writers_of_the_same_new_session_both_succeed(tmp_path, monkeypatch)
 
     pgserver = pytest.importorskip("pgserver")
     srv = pgserver.get_server(tmp_path / "pg", cleanup_mode="stop")
-    monkeypatch.setenv("POSTGRES_URI", srv.get_uri())
-    support.ensure_cbe_table(create_engine(db_access.psycopg2_url(srv.get_uri())))
+    # A server that did not start used to leave this test proving nothing: the
+    # body below is the only place the two writers meet. It is asserted here,
+    # so a cluster that is not there fails loudly instead of reporting a green
+    # race that never ran.
+    uri = srv.get_uri()
+    with create_engine(db_access.psycopg2_url(uri)).connect() as conn:
+        assert conn.execute(text("SELECT 1")).scalar() == 1, "pgserver is not up"
+    monkeypatch.setenv("POSTGRES_URI", uri)
+    support.ensure_cbe_table(create_engine(db_access.psycopg2_url(uri)))
     import postgres_manager as pm
 
     pm.dispose_shared_engines()
@@ -516,8 +523,19 @@ def test_two_writers_of_the_same_new_session_both_succeed(tmp_path, monkeypatch)
             }
         )
 
+    # Both writers have to be inside the DELETE at the same moment, or the test
+    # proves nothing: two sequential writes always agree with each other. The
+    # barrier makes the overlap a fact the test can assert.
+    together = threading.Barrier(2, timeout=10)
+    overlapped = []
+
     def slow(conn, cursor, statement, parameters, context, executemany):
         if statement.lstrip().upper().startswith("DELETE"):
+            try:
+                together.wait()
+                overlapped.append(True)
+            except threading.BrokenBarrierError:
+                pass
             time.sleep(1.5)
 
     event.listen(store.engine, "before_cursor_execute", slow)
@@ -545,6 +563,7 @@ def test_two_writers_of_the_same_new_session_both_succeed(tmp_path, monkeypatch)
         pm.dispose_shared_engines()
         srv.cleanup()
 
+    assert overlapped == [True, True], "the two writers never overlapped"
     assert errors == []
     assert len(rows) == 4
     assert len({r[0] for r in rows}) == 1

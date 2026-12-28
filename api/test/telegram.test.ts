@@ -60,6 +60,45 @@ describe('sending one Telegram message', () => {
     expect(logged).toHaveBeenCalled();
   });
 
+  it('says the bot token is the problem on a 401, and keeps the reason out', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => reply({ ok: false, description: 'Unauthorized' }, { status: 401 })),
+    );
+
+    const error = await sendTelegramMessage(env(), '123456', 'نص').catch(
+      (e: unknown) => e as { status: number; code: string; message: string },
+    );
+
+    expect(error).toMatchObject({ status: 503, code: 'telegram_token_rejected' });
+    expect((error as { message: string }).message).toContain('رمز بوت تيليجرام');
+    // This one is the bot's own credential, so pointing at the bot settings is
+    // the right instruction - it is the 403 that must not say that.
+    expect((error as { message: string }).message).toContain('إعدادات البوت');
+    expect((error as { message: string }).message).not.toContain('Unauthorized');
+    expect(logged).toHaveBeenCalled();
+  });
+
+  it('says the customer blocked the bot on a 403, not that the bot is misconfigured', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        reply({ ok: false, description: 'Forbidden: bot was blocked by the user' }, { status: 403 }),
+      ),
+    );
+
+    const error = await sendTelegramMessage(env(), '123456', 'نص').catch(
+      (e: unknown) => e as { status: number; code: string; message: string },
+    );
+
+    expect(error).toMatchObject({ status: 409, code: 'telegram_blocked' });
+    expect((error as { message: string }).message).toContain('أوقف المستخدم استقبال رسائل البوت');
+    expect((error as { message: string }).message).not.toContain('إعدادات البوت');
+    expect(logged).toHaveBeenCalled();
+  });
+
   it('answers 502 when Telegram answers with something that is not JSON', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     vi.stubGlobal('fetch', vi.fn(async () => new Response('<html>gateway</html>', { status: 200 })));

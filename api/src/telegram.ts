@@ -105,6 +105,27 @@ export async function sendTelegramMessage(
   }
 
   if (!response.ok || record.ok !== true) {
+    // 401 and 403 are two different problems and used to read as one.
+    // 401 is the bot's own credential - revoked, rotated or mistyped - and
+    // only whoever runs the bot can fix it. 403 is the customer's side: they
+    // blocked the bot or removed it from the chat, so nothing in the bot's
+    // settings will change it. Everything else stays the generic rejection.
+    if (response.status === 401) {
+      logWorkerError('telegram_token_rejected');
+      throw new ApiError(
+        503,
+        'telegram_token_rejected',
+        'تعذّر إرسال الرسالة: رمز بوت تيليجرام غير صالح أو تم إلغاؤه. يرجى مراجعة إعدادات البوت.',
+      );
+    }
+    if (response.status === 403) {
+      logWorkerError('telegram_blocked');
+      throw new ApiError(
+        409,
+        'telegram_blocked',
+        'تعذّر إرسال الرسالة: أوقف المستخدم استقبال رسائل البوت أو أزاله من المحادثة، ويتعيّن عليه بدء المحادثة مع البوت من جديد.',
+      );
+    }
     logWorkerError('telegram_rejected');
     throw new ApiError(502, 'telegram_rejected', 'رفض تيليجرام الرسالة. تحقّق من إعدادات البوت.');
   }
