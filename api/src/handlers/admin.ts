@@ -266,6 +266,92 @@ export async function postResume(request: Request, env: Env, id: string, ctx: Re
   return json({ ok: true });
 }
 
+/**
+ * POST /v1/admin/accounts/{id}/block: the permanent one.
+ *
+ * Until now `blocked` could only be set while rejecting a pending request, so a
+ * customer who was already inside could be suspended and resumed but never blocked.
+ * Suspend is the reversible hold; this is the one that also refuses the account at
+ * sign-in (auth.ts, the state check) and keeps the email from signing up again.
+ *
+ * The version bump and the session revoke are the same pair the suspend route uses:
+ * the block has to end the sessions that are already open, not wait for them to
+ * expire.
+ */
+export async function postBlock(
+  request: Request,
+  env: Env,
+  id: string,
+  ctx: RequestContext,
+): Promise<Response> {
+  const session = await requireSession(request, env, ctx);
+  requireAdmin(session);
+  const accountId = uuidParam(id);
+  if (accountId === session.account.id) {
+    throw new ApiError(400, 'cannot_block_self', 'لا يمكن حظر حسابك أنت.');
+  }
+
+  const rows = await withAccount(ctx.db(), session.account.id, async (tx) => {
+    const updated = await tx.unsafe<{ id: string }[]>(
+      `update accounts
+          set state = 'blocked', blocked = true, session_version = session_version + 1
+        where id = $1::uuid and is_admin = false and state <> 'blocked'
+        returning id::text as id`,
+      [accountId],
+    );
+    if (updated.length > 0) {
+      await tx.unsafe(`select revoke_account_sessions($1::uuid)`, [accountId]);
+      await audit(tx, session.account.id, 'account_blocked', accountId);
+      await bumpSnapshots(tx, accountId, session.account.id);
+    }
+    return updated;
+  });
+  if (rows.length === 0) throw new ApiError(404, 'account_not_found', 'الحساب غير موجود أو محظور بالفعل.');
+  return json({ ok: true });
+}
+
+/**
+ * POST /v1/admin/accounts/{id}/unblock: undo a block.
+ *
+ * It exists because blocking is otherwise a decision he cannot take back without
+ * editing the database by hand, and a mis-tap would cost a paying customer his
+ * account for good. It does not weaken the block: only the admin can call it, it is
+ * audited, and it puts the account back to whatever its date says - active, or
+ * read-only if the subscription lapsed while it was blocked - never to a state the
+ * date does not support.
+ */
+export async function postUnblock(
+  request: Request,
+  env: Env,
+  id: string,
+  ctx: RequestContext,
+): Promise<Response> {
+  const session = await requireSession(request, env, ctx);
+  requireAdmin(session);
+  const accountId = uuidParam(id);
+
+  const rows = await withAccount(ctx.db(), session.account.id, async (tx) => {
+    const updated = await tx.unsafe<{ id: string }[]>(
+      `update accounts
+          set blocked = false,
+              state = case
+                        when paid_until is null or paid_until >= current_date then 'active'
+                        else 'expired'
+                      end
+        where id = $1::uuid and state = 'blocked'
+        returning id::text as id`,
+      [accountId],
+    );
+    if (updated.length > 0) {
+      await audit(tx, session.account.id, 'account_unblocked', accountId);
+      await bumpSnapshots(tx, accountId, session.account.id);
+    }
+    return updated;
+  });
+  if (rows.length === 0) throw new ApiError(404, 'account_not_found', 'الحساب غير موجود أو ليس محظورًا.');
+  return json({ ok: true });
+}
+
 /** PATCH /v1/admin/accounts/{id}/subscription */
 export async function patchSubscription(request: Request, env: Env, id: string, ctx: RequestContext): Promise<Response> {
   const session = await requireSession(request, env, ctx);

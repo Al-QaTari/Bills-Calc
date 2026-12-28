@@ -274,6 +274,7 @@ interface RawAdminAccount {
   is_admin: boolean;
   paid_until: string | null;
   created_at: string;
+  last_login_at: string | null;
 }
 
 interface RawStats {
@@ -288,7 +289,8 @@ async function adminBlock(tx: Sql, account: Account, today: string) {
   const [accounts, stats, codes] = await Promise.all([
     tx.unsafe<RawAdminAccount[]>(
       `select id::text as id, name, email, state, is_admin, paid_until::text as paid_until,
-              ${ISO_TIMESTAMP_SQL('created_at')} as created_at
+              ${ISO_TIMESTAMP_SQL('created_at')} as created_at,
+              ${ISO_TIMESTAMP_SQL('last_login_at')} as last_login_at
          from accounts
         order by is_admin desc, created_at`,
     ),
@@ -417,7 +419,14 @@ async function adminBlock(tx: Sql, account: Account, today: string) {
         })),
         billsCount,
         nominal,
+        // When the customer last signed in. Null is a real answer - an account that
+        // never did - and the app says so instead of showing an empty row.
+        lastLoginAt: row.last_login_at ?? null,
         canSuspend: !row.is_admin && row.state === 'active',
+        // Suspend is the reversible hold; block is the permanent one, and the two
+        // flags keep the app from offering an action the server would refuse.
+        canBlock: !row.is_admin && row.state !== 'blocked',
+        canUnblock: !row.is_admin && row.state === 'blocked',
       };
     }),
   };

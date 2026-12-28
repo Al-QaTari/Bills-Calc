@@ -19,6 +19,8 @@ import {
   postGate,
   patchSubscription,
   postApprove,
+  postBlock,
+  postUnblock,
   postIssueCode,
   postReject,
   postRemind,
@@ -56,7 +58,15 @@ import {
   postSecondaryPreview,
 } from './handlers/ledger';
 import type { Env } from './env';
-import { expireLapsedSubscriptions, warnExpiringSubscriptions } from './accounts';
+import {
+  adminTelegramChat,
+  expireLapsedSubscriptions,
+  expiryAlertText,
+  expiringSubscriptions,
+  markExpiryAlerted,
+  warnExpiringSubscriptions,
+} from './accounts';
+import { sendTelegramMessage } from './telegram';
 import { pruneApiThrottle } from './api-throttle';
 import { cairoToday } from './market';
 
@@ -128,6 +138,16 @@ export const routes: Route[] = [
     method: 'POST',
     pattern: /^\/v1\/admin\/accounts\/([^/]+)\/code$/,
     handler: (r, env, p, ctx) => postIssueCode(r, env, p.id ?? '', ctx),
+  },
+  {
+    method: 'POST',
+    pattern: /^\/v1\/admin\/accounts\/([^/]+)\/block$/,
+    handler: (r, env, p, ctx) => postBlock(r, env, p.id ?? '', ctx),
+  },
+  {
+    method: 'POST',
+    pattern: /^\/v1\/admin\/accounts\/([^/]+)\/unblock$/,
+    handler: (r, env, p, ctx) => postUnblock(r, env, p.id ?? '', ctx),
   },
   {
     method: 'POST',
@@ -288,6 +308,26 @@ export default {
       if (warned > 0) logWorkerEvent('subscriptions_expiring_warned', { warned });
     } catch {
       logWorkerError('subscription_sweep_failed');
+    }
+    try {
+      // 058: the other half of the warning. The customer hears inside the app; he
+      // hears on Telegram, once per customer per subscription period. The period is
+      // marked only after the message goes out, so a failed send is retried by the
+      // next sweep instead of being lost.
+      const chat = await adminTelegramChat(db);
+      if (chat !== null) {
+        const expiring = await expiringSubscriptions(db, cairoToday());
+        for (const alert of expiring) {
+          try {
+            await sendTelegramMessage(env, chat, expiryAlertText(alert));
+            await markExpiryAlerted(db, alert.accountId, alert.paidUntil);
+          } catch {
+            logWorkerError('expiry_alert_failed');
+          }
+        }
+      }
+    } catch {
+      logWorkerError('expiry_alert_failed');
     }
     try {
       const pruned = await pruneApiThrottle(db);

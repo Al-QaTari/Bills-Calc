@@ -135,6 +135,14 @@ jobs:
                       and has_table_privilege('bills_py', 'site_login_attempts', 'insert')
                       and has_table_privilege('bills_py', 'site_login_attempts', 'update')
                       and has_table_privilege('bills_py', 'site_login_attempts', 'delete') end),
+              ('058 expiry_alerted_on on accounts',
+                exists (select 1 from information_schema.columns
+                         where table_schema = 'public'
+                           and table_name = 'accounts' and column_name = 'expiry_alerted_on')),
+              ('058 expiring_subscriptions(date,integer)',
+                to_regprocedure('expiring_subscriptions(date,integer)') is not null),
+              ('058 admin_telegram_chat()',
+                to_regprocedure('admin_telegram_chat()') is not null),
               ('057 bills_py can read and write site_sessions',
                 case when not exists (select 1 from pg_roles where rolname = 'bills_py') then false
                      when to_regclass('public.site_sessions') is null then false

@@ -50,7 +50,8 @@
         "consent_at:timestamp with time zone",
         "notify_market:boolean:notnull",
         "notify_maturity:boolean:notnull",
-        "renewal_notified_on:date"
+        "renewal_notified_on:date",
+        "expiry_alerted_on:date"
       ],
       "defaults": [
         "id=gen_random_uuid()",
@@ -973,6 +974,11 @@
     },
     {
       "role": "bills_api",
+      "function": "admin_telegram_chat",
+      "args": ""
+    },
+    {
+      "role": "bills_api",
       "function": "app_account_id_by_google_sub",
       "args": "subject text"
     },
@@ -1003,8 +1009,18 @@
     },
     {
       "role": "bills_api",
+      "function": "expiring_subscriptions",
+      "args": "p_today date, p_warn_days integer"
+    },
+    {
+      "role": "bills_api",
       "function": "issue_code_for",
       "args": "p_account uuid, p_hash text, p_ttl_hours integer, p_grant_days integer"
+    },
+    {
+      "role": "bills_api",
+      "function": "mark_expiry_alerted",
+      "args": "p_account uuid, p_paid_until date"
     },
     {
       "role": "bills_api",
@@ -1094,6 +1110,11 @@
       "securityDefiner": true
     },
     {
+      "name": "admin_telegram_chat",
+      "args": "",
+      "securityDefiner": true
+    },
+    {
       "name": "alert_recipients",
       "args": "",
       "securityDefiner": true
@@ -1149,6 +1170,11 @@
       "securityDefiner": true
     },
     {
+      "name": "expiring_subscriptions",
+      "args": "p_today date, p_warn_days integer",
+      "securityDefiner": true
+    },
+    {
       "name": "issue_code_for",
       "args": "p_account uuid, p_hash text, p_ttl_hours integer, p_grant_days integer",
       "securityDefiner": true
@@ -1156,6 +1182,11 @@
     {
       "name": "log_subscription_change",
       "args": "",
+      "securityDefiner": true
+    },
+    {
+      "name": "mark_expiry_alerted",
+      "args": "p_account uuid, p_paid_until date",
       "securityDefiner": true
     },
     {

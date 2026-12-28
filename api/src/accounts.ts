@@ -1,5 +1,5 @@
 import { ApiError } from './errors';
-import { daysBetweenDates } from './format';
+import { daysBetweenDates, dmy } from './format';
 import { cairoToday } from './market';
 import { withAccount, type Sql } from './db';
 import { bumpSnapshots } from './snapshot-generation';
@@ -446,4 +446,70 @@ function loginSubtitle(userAgent: string | null, deviceId: string | null): strin
   const device = agent.length === 0 ? 'جهاز غير معروف' : agent.slice(0, 80);
   const tail = (deviceId ?? '').trim();
   return tail.length > 4 ? `${device} · ${tail.slice(-4)}` : device;
+}
+
+export interface ExpiringSubscription {
+  accountId: string;
+  email: string;
+  paidUntil: string;
+  daysLeft: number;
+}
+
+/**
+ * 058: the customers inside the warning window whose current period has not been
+ * reported to him yet.
+ *
+ * The customer's own warning is `warnExpiringSubscriptions` below, and it writes an
+ * in-app notification. This is the other half: the same window, the same period
+ * dedupe, but addressed to him and delivered on Telegram by the daily sweep.
+ */
+export async function expiringSubscriptions(
+  sql: Sql,
+  today: string,
+  warnDays: number = WARN_DAYS,
+): Promise<ExpiringSubscription[]> {
+  const rows = await sql.unsafe<
+    { account_id: string; email: string; paid_until: string; days_left: number }[]
+  >(
+    `select account_id::text as account_id, email, paid_until::text as paid_until, days_left
+       from expiring_subscriptions($1::date, $2::int)`,
+    [today, warnDays],
+  );
+  return rows.map((row) => ({
+    accountId: row.account_id,
+    email: row.email,
+    paidUntil: row.paid_until,
+    daysLeft: Number(row.days_left),
+  }));
+}
+
+/** 058: record the period that was reported, after the message went out. */
+export async function markExpiryAlerted(sql: Sql, accountId: string, paidUntil: string): Promise<void> {
+  await sql.unsafe('select mark_expiry_alerted($1::uuid, $2::date)', [accountId, paidUntil]);
+}
+
+/**
+ * 058: his own Telegram chat.
+ *
+ * A security-definer function, because the sweep has no account context: the
+ * accounts policy is owner-only, so a plain select here would return nothing and the
+ * alert would silently never send.
+ */
+export async function adminTelegramChat(sql: Sql): Promise<string | null> {
+  const rows = await sql.unsafe<{ chat: string | null }[]>('select admin_telegram_chat() as chat');
+  const chat = (rows[0]?.chat ?? '').trim();
+  return chat === '' ? null : chat;
+}
+
+/** What he reads on Telegram: who, until when, how long is left, and what follows. */
+export function expiryAlertText(alert: ExpiringSubscription): string {
+  const days = alert.daysLeft;
+  const left =
+    days <= 0
+      ? 'ينتهي اليوم'
+      : `باقي ${days} ${days === 1 ? 'يوم' : days === 2 ? 'يومان' : 'أيام'}`;
+  return (
+    `اشتراك العميل ${alert.email} ينتهي بتاريخ ${dmy(alert.paidUntil)}، ${left}. ` +
+    'بعد فترة السماح (شهر) يصبح حسابه للقراءة فقط حتى التجديد.'
+  );
 }

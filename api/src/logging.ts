@@ -4,6 +4,7 @@ export type WorkerEvent = 'database_rejected' | 'database_disconnected' | 'uncau
   | 'bill_replayed' | 'telegram_unreachable' | 'telegram_rejected' | 'telegram_rate_limited' | 'telegram_token_rejected' | 'telegram_blocked'
   | 'trash_purged' | 'trash_purge_failed'
   | 'subscriptions_expired' | 'subscriptions_expiring_warned' | 'subscription_sweep_failed'
+  | 'expiry_alert_sent' | 'expiry_alert_failed'
   | 'api_throttle_pruned' | 'api_throttle_prune_failed'
   | 'throttle_pruned' | 'throttle_prune_failed'
   | 'bill_exports_purged' | 'bill_exports_purge_failed'
