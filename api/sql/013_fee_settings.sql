@@ -6,7 +6,7 @@ create table if not exists bill_fee_settings (
   purchase_cap numeric not null check (purchase_cap between 0 and 10000000),
   redemption_cap numeric not null check (redemption_cap between 0 and 10000000)
 );
-insert into bill_fee_settings values (date '1900-01-01', .00025, .001, .0002, 1000, 1000)
+insert into bill_fee_settings values (date '1900-01-01', .000025, .001, .0002, 1000, 1000)
 on conflict do nothing;
 alter table tbill_purchases add column if not exists applied_fee_settings jsonb;
 do $$ begin
