@@ -200,12 +200,21 @@ async function notificationsBlock(tx: Sql, account: Account, currentSessionId: s
   // test notification the control is not shown again, and the app reads that
   // from here rather than from its own storage, so a reinstall does not bring it
   // back. Read on its own so the account row shape stays what it was.
-  const testRows = await tx.unsafe<{ phone_alert_test_ok_at: string | null }[]>(
-    `select ${ISO_TIMESTAMP_SQL('phone_alert_test_ok_at')} as phone_alert_test_ok_at
-       from accounts where id = $1::uuid limit 1`,
-    [account.id],
-  );
-  const phoneAlertTestedAt = testRows[0]?.phone_alert_test_ok_at ?? null;
+  // A Worker deployed ahead of sql/060 has no column to read. Failing the whole
+  // snapshot over a first-run stamp would blank every screen, so the missing column
+  // reads as «لم يُجرَّب بعد» - the same answer as a row that never proved it - and
+  // the migration makes it real on the next deploy.
+  let phoneAlertTestedAt: string | null = null;
+  try {
+    const testRows = await tx.unsafe<{ phone_alert_test_ok_at: string | null }[]>(
+      `select ${ISO_TIMESTAMP_SQL('phone_alert_test_ok_at')} as phone_alert_test_ok_at
+         from accounts where id = $1::uuid limit 1`,
+      [account.id],
+    );
+    phoneAlertTestedAt = testRows[0]?.phone_alert_test_ok_at ?? null;
+  } catch {
+    phoneAlertTestedAt = null;
+  }
   const rows = await tx.unsafe<RawNotification[]>(
     `select id::text as id, category, title, subtitle,
             ${ISO_TIMESTAMP_SQL('created_at')} as created_at,
@@ -620,10 +629,18 @@ export async function postRefresh(request: Request, env: Env, ctx: RequestContex
           where id = $1::uuid and last_seen_at < now() - interval '1 hour'`,
         [session.claims.sid],
       );
-      return assemble(tx, account, {
+      // The gate is read here for the same reason getSnapshot reads it: the admin
+      // screen draws its switch from `admin.gate`, and a refresh that answers
+      // without it empties the switch until the next full snapshot.
+      const gate = account.isAdmin ? await readGateInTransaction(tx, env) : null;
+      const refreshed = await assemble(tx, account, {
         currentSessionId: session.claims.sid,
-        multiAccountEnabled: account.isAdmin ? (await readGateInTransaction(tx, env)).open : false,
+        multiAccountEnabled: gate?.open ?? false,
       });
+      if (refreshed.admin !== null && gate !== null) {
+        (refreshed.admin as unknown as Record<string, unknown>).gate = gate;
+      }
+      return refreshed;
     },
     { retry: true },
   );
@@ -647,9 +664,17 @@ export async function snapshotAfter(
   await bumpSnapshots(tx, account.id);
   // Only the admin block carries this flag, so a customer's mutation pays nothing
   // for it. In-transaction on purpose: the caller already holds the connection.
-  const multiAccountEnabled =
-    env !== undefined && account.isAdmin ? (await readGateInTransaction(tx, env)).open : false;
-  return assemble(tx, account, { currentSessionId, multiAccountEnabled });
+  const gate = env !== undefined && account.isAdmin ? await readGateInTransaction(tx, env) : null;
+  const body = await assemble(tx, account, {
+    currentSessionId,
+    multiAccountEnabled: gate?.open ?? false,
+  });
+  // Every mutation answers with this snapshot, so without the gate here the admin
+  // switch empties after any edit and only comes back with the next full read.
+  if (body.admin !== null && gate !== null) {
+    (body.admin as unknown as Record<string, unknown>).gate = gate;
+  }
+  return body;
 }
 
 /** How long one snapshot may be reused. Short on purpose: writes clear it anyway. */

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import accountsSql from '../sql/001_accounts.sql?raw';
+import stateBeforeBlockSql from '../sql/062_account_state_before_block.sql?raw';
 import auditSql from '../sql/012_admin_audit.sql?raw';
 import auditReadSql from '../sql/020_admin_audit_read.sql?raw';
 import isolationSql from '../sql/004_isolation_policies.sql?raw';
@@ -78,6 +79,7 @@ const env = { SESSION_SECRET: SECRET, SECRET_CODE: 'separate-code-key-for-testin
 async function seeded(userState: string) {
   const db = new PGlite!();
   await db.exec(accountsSql);
+  await db.exec(stateBeforeBlockSql);
   await db.exec(renewalNoticeSql);
   await db.exec(apiThrottleSql);
   await db.exec(prefsSql);

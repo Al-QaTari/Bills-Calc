@@ -24,6 +24,12 @@ const checksumOf = (path: string): string =>
 
 const live = PGlite ? describe : describe.skip;
 const ADMIN = 'abcdef01-1111-4111-8111-abcdef012345';
+
+/** The day the database thinks it is; the seed is relative to it, so must be this. */
+async function todayOf(db: PGliteLike): Promise<string> {
+  const rows = await db.query<{ today: string }>('select current_date::text as today');
+  return rows.rows[0]!.today;
+}
 const DUE = 'abcdef02-2222-4222-8222-abcdef012345';
 
 async function seeded(): Promise<PGliteLike> {
@@ -52,7 +58,7 @@ live('059 and the fallback', () => {
   it('writes him a notice with the customer, the date and the days left', async () => {
     const db = await seeded();
     const sql = pgliteSql(db);
-    const [alert] = await expiringSubscriptions(sql, '2026-12-28');
+    const [alert] = await expiringSubscriptions(sql, await todayOf(db));
     expect(alert?.email).toBe('due@example.com');
 
     const written = await notifyAdminExpiry(sql, alert!);
@@ -72,12 +78,12 @@ live('059 and the fallback', () => {
   it('reports the period once: the row is the report', async () => {
     const db = await seeded();
     const sql = pgliteSql(db);
-    const [alert] = await expiringSubscriptions(sql, '2026-12-28');
+    const [alert] = await expiringSubscriptions(sql, await todayOf(db));
     await notifyAdminExpiry(sql, alert!);
 
     // Same sweep again: the period is marked, so nothing is listed and nothing is
     // written a second time.
-    expect(await expiringSubscriptions(sql, '2026-12-28')).toHaveLength(0);
+    expect(await expiringSubscriptions(sql, await todayOf(db))).toHaveLength(0);
     const rows = await db.query<{ n: number }>(`select count(*)::int as n from notifications`);
     expect(Number(rows.rows[0]!.n)).toBe(1);
     await db.close();
@@ -90,7 +96,7 @@ live('059 and the fallback', () => {
       `insert into accounts (id, google_sub, email, name, state, is_admin, session_version, created_at)
        values ('abcdef09-9999-4999-8999-abcdef012345', 'sub-admin2', 'second@example.com', 'محمد', 'active', true, 1, now())`,
     );
-    const [alert] = await expiringSubscriptions(sql, '2026-12-28');
+    const [alert] = await expiringSubscriptions(sql, await todayOf(db));
     const written = await notifyAdminExpiry(sql, alert!);
     expect(written).toBe(2);
     await db.close();

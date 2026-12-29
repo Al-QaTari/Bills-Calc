@@ -143,6 +143,17 @@ jobs:
                 to_regprocedure('expiring_subscriptions(date,integer)') is not null),
               ('059 admin_expiry_notice(uuid,date,integer)',
                 to_regprocedure('admin_expiry_notice(uuid,date,integer)') is not null),
+              ('060 phone_alert_test_ok_at on accounts',
+                exists (select 1 from information_schema.columns
+                         where table_schema = 'public'
+                           and table_name = 'accounts' and column_name = 'phone_alert_test_ok_at')),
+              ('061 bills_api can delete notifications',
+                case when not exists (select 1 from pg_roles where rolname = 'bills_api') then false
+                     else has_table_privilege('bills_api', 'notifications', 'delete') end),
+              ('062 state_before_block on accounts',
+                exists (select 1 from information_schema.columns
+                         where table_schema = 'public'
+                           and table_name = 'accounts' and column_name = 'state_before_block')),
               ('058 admin_telegram_chat()',
                 to_regprocedure('admin_telegram_chat()') is not null),
               ('057 bills_py can read and write site_sessions',

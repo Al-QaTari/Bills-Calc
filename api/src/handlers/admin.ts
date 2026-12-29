@@ -161,7 +161,8 @@ export async function postReject(request: Request, env: Env, id: string, ctx: Re
 
   const changed = await withAccount(ctx.db(), session.account.id, async (tx) => {
     const rows = await tx.unsafe<{ id: string }[]>(
-      `update accounts set state = 'blocked', blocked = true
+      `update accounts
+          set state_before_block = state, state = 'blocked', blocked = true
         where id = $1::uuid and state = 'pendingApproval'
         returning id::text as id`,
       [accountId],
@@ -294,7 +295,10 @@ export async function postBlock(
   const rows = await withAccount(ctx.db(), session.account.id, async (tx) => {
     const updated = await tx.unsafe<{ id: string }[]>(
       `update accounts
-          set state = 'blocked', blocked = true, session_version = session_version + 1
+          set state_before_block = state,
+              state = 'blocked',
+              blocked = true,
+              session_version = session_version + 1
         where id = $1::uuid and is_admin = false and state <> 'blocked'
         returning id::text as id`,
       [accountId],
@@ -316,9 +320,14 @@ export async function postBlock(
  * It exists because blocking is otherwise a decision he cannot take back without
  * editing the database by hand, and a mis-tap would cost a paying customer his
  * account for good. It does not weaken the block: only the admin can call it, it is
- * audited, and it puts the account back to whatever its date says - active, or
- * read-only if the subscription lapsed while it was blocked - never to a state the
- * date does not support.
+ * audited, and it asks the gate the same question every other activation path asks.
+ *
+ * It restores the state the block interrupted (sql/062) rather than guessing from
+ * the date: a rejected request goes back to the waiting list, a suspended customer
+ * comes back suspended, and a customer inside the grace month keeps the rest of it.
+ * Only a row blocked before 062 has nothing recorded, and for that one the fallback
+ * is the date - 'active', and the grace month decides - or the waiting list when the
+ * row carries no date at all, because a row with no date was never approved.
  */
 export async function postUnblock(
   request: Request,
@@ -329,15 +338,20 @@ export async function postUnblock(
   const session = await requireSession(request, env, ctx);
   requireAdmin(session);
   const accountId = uuidParam(id);
+  // Unblocking can put an account back into the app, so it is an activation path
+  // and it asks the gate the same question every other one asks. His own row is
+  // exempt for the same reason it is exempt everywhere: it cannot be blocked.
+  if (accountId !== session.account.id) await assertGateOpen(ctx.db(), env);
 
   const rows = await withAccount(ctx.db(), session.account.id, async (tx) => {
     const updated = await tx.unsafe<{ id: string }[]>(
       `update accounts
           set blocked = false,
-              state = case
-                        when paid_until is null or paid_until >= current_date then 'active'
-                        else 'expired'
-                      end
+              state = coalesce(
+                        state_before_block,
+                        case when paid_until is null then 'pendingApproval' else 'active' end
+                      ),
+              state_before_block = null
         where id = $1::uuid and state = 'blocked'
         returning id::text as id`,
       [accountId],

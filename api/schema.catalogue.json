@@ -52,7 +52,8 @@
         "notify_maturity:boolean:notnull",
         "renewal_notified_on:date",
         "expiry_alerted_on:date",
-        "phone_alert_test_ok_at:timestamp with time zone"
+        "phone_alert_test_ok_at:timestamp with time zone",
+        "state_before_block:text"
       ],
       "defaults": [
         "id=gen_random_uuid()",
@@ -65,6 +66,7 @@
         "notify_maturity=true"
       ],
       "constraints": [
+        "CHECK (((state_before_block IS NULL) OR (state_before_block = ANY (ARRAY['pendingApproval'::text, 'active'::text, 'readOnly'::text, 'expired'::text, 'suspended'::text]))))",
         "CHECK ((state = ANY (ARRAY['pendingApproval'::text, 'active'::text, 'readOnly'::text, 'expired'::text, 'suspended'::text, 'blocked'::text])))",
         "PRIMARY KEY (id)",
         "UNIQUE (google_sub)"

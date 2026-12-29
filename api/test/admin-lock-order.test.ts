@@ -13,6 +13,7 @@ import feeSql from '../sql/013_fee_settings.sql?raw';
 import feeSaleSql from '../sql/046_fee_settings_sale.sql?raw';
 import apiThrottleSql from '../sql/019_api_throttle.sql?raw';
 import snapshotGenerationSql from '../sql/049_snapshot_generation.sql?raw';
+import stateBeforeBlockSql from '../sql/062_account_state_before_block.sql?raw';
 import {
   patchSubscription,
   postApprove,
@@ -105,6 +106,9 @@ const env = {
 async function seeded(userState: string) {
   const db = new PGlite!();
   await db.exec(accountsSql);
+  // 062: reject and block record the state they interrupt, so the column has to be
+  // here or the handler's update fails on this hand-built schema.
+  await db.exec(stateBeforeBlockSql);
   await db.exec(renewalNoticeSql);
   await db.exec(apiThrottleSql);
   await db.exec(prefsSql);
