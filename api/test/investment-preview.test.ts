@@ -139,6 +139,10 @@ async function ask(db: PGliteLike, body: unknown): Promise<{ status: number; ans
 live('the investment comparison', () => {
   it('answers one amount across the four tenors from the newest session', async () => {
     const db = await seeded();
+    // The rate this test prices with is one it sets, not whatever 013 seeds: the
+    // figures below are the calculator's at 2.5 per 10,000, capped at 1,000.
+    await db.query(`insert into bill_fee_settings values
+      (date '2020-01-01', 0.00025, 0.001, 0.0002, 1000, 1000, 0.00025, 0, 1000)`);
     const { status, answer } = await ask(db, { amount: 500000, taxRate: 20 });
     expect(status).toBe(200);
     expect(answer.amount).toBe(500000);

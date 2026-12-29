@@ -259,6 +259,9 @@ live('the snapshot, against a real Postgres', () => {
     const db = await seeded();
     try {
       const { readFeeSettings, calculateFeeSettings } = await import('../src/fee-settings');
+      // Both rows this test compares are written here: the rate a bill is priced
+      // with comes from the table, and the seed's own value is not the subject.
+      await db.exec(`insert into bill_fee_settings values ('2026-01-01', .00025, .001, .0002, 1000, 1000, .00025, 0, 1000)`);
       await db.exec(`insert into bill_fee_settings values ('2026-12-10', .00005, .002, .0001, 100, 100, .0005, 50, 1000)`);
       const original = await readFeeSettings(shim(db), '2026-12-09');
       const changed = await readFeeSettings(shim(db), '2026-12-10');

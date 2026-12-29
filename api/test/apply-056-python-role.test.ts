@@ -55,6 +55,13 @@ live('056 and the site role', () => {
 
   it('a bills_py connection reads the real fee row, not the fallback', async () => {
     const db = await migrated();
+    // The row this test reads is a row it writes. What the grant makes readable is
+    // the table, not whatever 013 happens to seed: a seed that changes legitimately
+    // (063 moves the rate for bills priced from 2026-12-29) must not fail a test
+    // about the grant, and a test that asserted the seed would prove nothing about
+    // the read. These four rates are unlike the seed's on purpose.
+    await db.exec(`insert into bill_fee_settings values
+      (date '2026-12-01', 0.0003, 0.0013, 0.0004, 900, 800, 0.0002, 0, 1000)`);
     await db.exec('set role bills_py');
     try {
       const rows = await db.query<{
@@ -65,16 +72,16 @@ live('056 and the site role', () => {
         redemption_cap: string;
       }>(FEE_QUERY);
 
-      // 013 seeds exactly this row. Empty means the policy or the grant is missing,
-      // and in production that is the silent case: the site would fall back to its
-      // constants and show fees nobody set.
+      // Empty means the policy or the grant is missing, and in production that is
+      // the silent case: the site would fall back to its constants and show fees
+      // nobody set.
       expect(rows.rows).toHaveLength(1);
       const row = rows.rows[0]!;
-      expect(Number(row.purchase_rate)).toBeCloseTo(0.00025, 9);
-      expect(Number(row.redemption_rate)).toBeCloseTo(0.001, 9);
-      expect(Number(row.custody_annual_rate)).toBeCloseTo(0.0002, 9);
-      expect(Number(row.purchase_cap)).toBe(1000);
-      expect(Number(row.redemption_cap)).toBe(1000);
+      expect(Number(row.purchase_rate)).toBeCloseTo(0.0003, 9);
+      expect(Number(row.redemption_rate)).toBeCloseTo(0.0013, 9);
+      expect(Number(row.custody_annual_rate)).toBeCloseTo(0.0004, 9);
+      expect(Number(row.purchase_cap)).toBe(900);
+      expect(Number(row.redemption_cap)).toBe(800);
     } finally {
       await db.exec('reset role');
     }
