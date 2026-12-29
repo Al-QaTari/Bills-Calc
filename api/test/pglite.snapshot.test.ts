@@ -262,7 +262,7 @@ live('the snapshot, against a real Postgres', () => {
       await db.exec(`insert into bill_fee_settings values ('2026-12-10', .00005, .002, .0001, 100, 100, .0005, 50, 1000)`);
       const original = await readFeeSettings(shim(db), '2026-12-09');
       const changed = await readFeeSettings(shim(db), '2026-12-10');
-      expect(calculateFeeSettings(500000, 91, original).purchase).toBe(12.5);
+      expect(calculateFeeSettings(500000, 91, original).purchase).toBe(125);
       expect(calculateFeeSettings(500000, 91, changed).purchase).toBe(25);
       const saved = await insertOne(db, { ...newBill(500000), feeSettings: changed });
       const row = await db.query<{ effective: string }>(`select applied_fee_settings->>'effectiveOn' as effective from tbill_purchases where id = $1`, [saved]);

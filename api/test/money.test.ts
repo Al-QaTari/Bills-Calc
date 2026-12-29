@@ -71,11 +71,11 @@ describe('secondary sale, against the Python reference values', () => {
     expect(r.salePrice).toBeCloseTo(93150.2654, 2);
     expect(r.grossProfit).toBeCloseTo(2218.5265, 2);
     expect(r.taxAmount).toBeCloseTo(443.7053, 2);
-    // The two fees a sale carries: 2.50 of sale commission (0.0025% of 100,000,
+    // The two fees a sale carries: 25.00 of sale commission (0.025% of 100,000,
     // NBE's bill line) and 3.29 of custody for the 60 days held.
-    expect(r.saleFee).toBeCloseTo(2.5, 2);
+    expect(r.saleFee).toBeCloseTo(25, 2);
     expect(r.custodyFee).toBeCloseTo(3.29, 2);
-    expect(r.netProfit).toBeCloseTo(1769.0312, 2);
+    expect(r.netProfit).toBeCloseTo(1746.5312, 2);
   });
 
   it('never charges tax on a loss', () => {
@@ -138,14 +138,14 @@ describe("Mohamed's video example, secondary sale", () => {
   it('leaves the same gross and tax as the video, then takes the fees', () => {
     expect(r.grossProfit).toBeCloseTo(2_513.63, 2);
     expect(r.taxAmount).toBeCloseTo(502.73, 2);
-    // The two fees: 2.50 of sale commission (0.0025% of 100,000, the bank's
+    // The two fees: 25.00 of sale commission (0.025% of 100,000, the bank's
     // single buy/sell line for bills) and 2.19 of custody for the 40 days held.
-    expect(r.saleFee).toBeCloseTo(2.5, 2);
+    expect(r.saleFee).toBeCloseTo(25, 2);
     expect(r.custodyFee).toBeCloseTo(2.19, 2);
-    // His 2,011 was before fees; after tax and the two fees it is 2,006.21, and
-    // 96,086.03 is what lands in the account.
-    expect(r.netProfit).toBeCloseTo(2_006.21, 2);
-    expect(r.salePrice - r.taxAmount - r.saleFee - r.custodyFee).toBeCloseTo(96_086.04, 2);
+    // His 2,011 was before fees; after tax and the two fees it is 1,983.71, and
+    // 96,063.54 is what lands in the account.
+    expect(r.netProfit).toBeCloseTo(1_983.71, 2);
+    expect(r.salePrice - r.taxAmount - r.saleFee - r.custodyFee).toBeCloseTo(96_063.54, 2);
   });
 
   it('is the same rule as the full-term tax minus the buyer tax', () => {
@@ -167,19 +167,25 @@ describe('the secondary sale fees', () => {
     taxRate: 20,
   };
 
-  it('charges 0.0025% of face as the sale commission', () => {
-    // 1,000,000 x 0.000025 = 25, inside the ceiling.
-    expect(saleFee(1_000_000)).toBeCloseTo(25, 2);
+  it('charges 0.025% of face as the sale commission', () => {
+    // 1,000,000 x 0.00025 = 250, inside the ceiling.
+    expect(saleFee(1_000_000)).toBeCloseTo(250, 2);
   });
 
   it('has no floor, so a small bill is charged its own rate', () => {
-    // 50,000 x 0.000025 = 1.25, and there is no minimum to lift it.
-    expect(saleFee(50_000)).toBe(1.25);
-    expect(secondarySale({ ...base, faceValue: 50_000 }).saleFee).toBe(1.25);
+    // 50,000 x 0.00025 = 12.5, and there is no minimum to lift it.
+    expect(saleFee(50_000)).toBe(12.5);
+    expect(secondarySale({ ...base, faceValue: 50_000 }).saleFee).toBe(12.5);
+  });
+
+  it('caps the sale commission at 1000 from 4,000,000 up, and not below', () => {
+    // The same ceiling as the purchase fee, on the same 0.025%.
+    expect(saleFee(4_000_000)).toBe(1000);
+    expect(saleFee(3_999_975)).toBe(999.99);
   });
 
   it('never charges more than 1,000 of sale commission', () => {
-    // 50,000,000 x 0.000025 = 1,250, so the ceiling applies. Checked on the fee
+    // 50,000,000 x 0.00025 = 12,500, so the ceiling applies. Checked on the fee
     // itself: a bill that size is above the face-value limit the calculator
     // accepts, which is a separate rule and stays where it is.
     expect(saleFee(50_000_000)).toBe(1000);
@@ -218,10 +224,22 @@ describe('the secondary sale fees', () => {
 });
 
 describe('fees, against ledger.py', () => {
-  it('caps the purchase and redemption fees at 1000', () => {
-    expect(purchaseFee(500_000)).toBe(12.5);
+  it('charges 2.5 per 10,000 of face as the purchase fee', () => {
+    // 0.025% of the nominal: 500,000 x 0.00025 = 125.
+    expect(purchaseFee(500_000)).toBe(125);
+    expect(purchaseFee(1_200_000)).toBe(300);
+  });
+
+  it('caps the purchase fee at 1000 from 4,000,000 up, and not a piastre below', () => {
+    // 4,000,000 x 0.00025 = 1,000 exactly: the ceiling is reached there.
+    expect(purchaseFee(4_000_000)).toBe(1000);
+    expect(purchaseFee(3_999_975)).toBe(999.99);
+    expect(purchaseFee(5_300_000)).toBe(1000);
+    expect(purchaseFee(100_000_000)).toBe(1000);
+  });
+
+  it('caps the redemption fee at 1000, unchanged', () => {
     expect(redemptionFee(500_000)).toBe(500);
-    expect(purchaseFee(1_200_000)).toBe(30);
     expect(redemptionFee(1_200_000)).toBe(1000);
   });
 

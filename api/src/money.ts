@@ -57,7 +57,7 @@ export function assertAmountInput(value: unknown, field: string): number {
   return value;
 }
 
-export const PURCHASE_FEE_RATE = 0.000025; // 2.5 per 100,000
+export const PURCHASE_FEE_RATE = 0.00025; // 2.5 per 10,000 (0.025%), capped at 1,000
 export const PURCHASE_FEE_CAP = 1000;
 export const REDEMPTION_FEE_RATE = 0.001; // 1 per 1,000
 export const REDEMPTION_FEE_CAP = 1000;
@@ -65,13 +65,14 @@ export const CUSTODY_ANNUAL_RATE = 0.0002; // 0.02% a year
 
 /**
  * The secondary sale's own fee, from NBE's published tariff for treasury bills:
- * one line covers buying and selling, «بيع/شراء أذون خزانة: ٢.٥ في المية ألف عند
- * التنفيذ، بحد أقصى ١٠٠٠ جنيه» - 0.000025 of face, capped at 1,000, and no floor.
+ * one line covers buying and selling, «بيع أو شراء أذون الخزانة: ٢٫٥ في العشرة
+ * آلاف بحد أقصى ١٠٠٠» - 0.00025 of face, capped at 1,000, and no floor. It is the
+ * same rate as the purchase fee, because it is the same line of the sheet.
  * There is no redemption fee on a sale before maturity: the buyer, not the
  * seller, is paid the face value at maturity, so only this fee and the custody
  * fee come off a sale.
  */
-export const SALE_FEE_RATE = 0.000025;
+export const SALE_FEE_RATE = 0.00025;
 export const SALE_FEE_MIN = 0;
 export const SALE_FEE_MAX = 1000;
 

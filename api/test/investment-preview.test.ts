@@ -152,10 +152,10 @@ live('the investment comparison', () => {
     // These are the figures for 500,000 at 20% tax on the seeded yields, and
     // they are the calculator's own numbers, not a second opinion.
     const expected = [
-      { tenorDays: 91, purchasePrice: 470528.26, grossReturn: 29471.74, taxAmount: 5894.35, netProfit: 23039.96, netAtMaturity: 493580.72 },
-      { tenorDays: 182, purchasePrice: 443125.94, grossReturn: 56874.06, taxAmount: 11374.81, netProfit: 44936.89, netAtMaturity: 488075.33 },
-      { tenorDays: 273, purchasePrice: 417851.49, grossReturn: 82148.51, taxAmount: 16429.7, netProfit: 65131.52, netAtMaturity: 482995.51 },
-      { tenorDays: 364, purchasePrice: 395296.81, grossReturn: 104703.19, taxAmount: 20940.64, netProfit: 83150.32, netAtMaturity: 478459.63 },
+      { tenorDays: 91, purchasePrice: 470528.26, grossReturn: 29471.74, taxAmount: 5894.35, netProfit: 22927.46, netAtMaturity: 493580.72 },
+      { tenorDays: 182, purchasePrice: 443125.94, grossReturn: 56874.06, taxAmount: 11374.81, netProfit: 44824.39, netAtMaturity: 488075.33 },
+      { tenorDays: 273, purchasePrice: 417851.49, grossReturn: 82148.51, taxAmount: 16429.7, netProfit: 65019.02, netAtMaturity: 482995.51 },
+      { tenorDays: 364, purchasePrice: 395296.81, grossReturn: 104703.19, taxAmount: 20940.64, netProfit: 83037.82, netAtMaturity: 478459.63 },
     ];
     for (const want of expected) {
       const row = tenors.find((r) => r.tenorDays === want.tenorDays)!;

@@ -70,7 +70,7 @@ live('056 and the site role', () => {
       // constants and show fees nobody set.
       expect(rows.rows).toHaveLength(1);
       const row = rows.rows[0]!;
-      expect(Number(row.purchase_rate)).toBeCloseTo(0.000025, 9);
+      expect(Number(row.purchase_rate)).toBeCloseTo(0.00025, 9);
       expect(Number(row.redemption_rate)).toBeCloseTo(0.001, 9);
       expect(Number(row.custody_annual_rate)).toBeCloseTo(0.0002, 9);
       expect(Number(row.purchase_cap)).toBe(1000);
