@@ -105,6 +105,8 @@ export interface PrimaryResult {
 }
 
 export interface SecondaryInput {
+  /** The bill this sale is for, when there is one: its stored fees are used. */
+  billId?: number;
   faceValue: number;
   originalYield: number;
   originalTenorDays: number;
@@ -120,6 +122,8 @@ export interface SecondaryResult {
   taxAmount: number;
   saleFee: number;
   custodyFee: number;
+  /** What the bill cost to buy, in the settings this sale was priced with. */
+  purchaseFee: number;
   feesTotal: number;
   netProfit: number;
   periodYieldPercent: number;
@@ -281,6 +285,13 @@ export interface SaleFeeSettings {
    */
   purchaseRate?: number;
   purchaseCap?: number;
+  /**
+   * The purchase fee actually stored on a bill, when the sale is priced against
+   * one. What the bill cost is a fact about that bill, not about today's rates:
+   * the rate changed on 2026-12-29, so a bill bought before it paid a tenth of
+   * what the current row would charge.
+   */
+  storedPurchaseFee?: number;
 }
 
 export const DEFAULT_SALE_FEE_SETTINGS: SaleFeeSettings = {
@@ -298,10 +309,13 @@ export function secondarySale(raw: SecondaryInput, settings: SaleFeeSettings = D
     exclusiveMin: true,
     max: FACE_VALUE_MAX,
   });
-  const originalYield = assertNumber(raw.originalYield, 'originalYield', { min: 0, exclusiveMin: true });
+  // The same ceiling the primary route puts on a typed yield: past 100% the
+  // arithmetic stops being a price, and on this screen it would turn the profit
+  // into a nonsense figure he could read and act on.
+  const originalYield = assertYieldInput(raw.originalYield);
   const originalTenorDays = assertNumber(raw.originalTenorDays, 'originalTenorDays', { min: 0, exclusiveMin: true });
   const holdingDays = assertNumber(raw.holdingDays, 'holdingDays', { min: 0, exclusiveMin: true });
-  const secondaryYield = assertNumber(raw.secondaryYield, 'secondaryYield', { min: 0, exclusiveMin: true });
+  const secondaryYield = assertYieldInput(raw.secondaryYield);
   const taxRate = assertNumber(raw.taxRate, 'taxRate', { min: 0, max: 100 });
 
   if (holdingDays >= originalTenorDays) {
@@ -323,12 +337,15 @@ export function secondarySale(raw: SecondaryInput, settings: SaleFeeSettings = D
   // in minus what the bill cost, and the bill cost the price plus this fee. Without
   // it the card said 125 more than the wallet on a 500,000 bill - the fee he had
   // already paid, counted on one screen and not on the other.
-  const purchase = round2(
-    Math.min(
-      faceValue * (settings.purchaseRate ?? PURCHASE_FEE_RATE),
-      settings.purchaseCap ?? PURCHASE_FEE_CAP,
-    ),
-  );
+  const purchase =
+    settings.storedPurchaseFee !== undefined
+      ? round2(settings.storedPurchaseFee)
+      : round2(
+          Math.min(
+            faceValue * (settings.purchaseRate ?? PURCHASE_FEE_RATE),
+            settings.purchaseCap ?? PURCHASE_FEE_CAP,
+          ),
+        );
   const fees = round2(sale + custody + purchase);
   const netProfit = grossProfit - taxAmount - fees;
   const periodYieldPercent = originalPurchasePrice > 0 ? (netProfit / originalPurchasePrice) * 100 : 0;
@@ -340,6 +357,7 @@ export function secondarySale(raw: SecondaryInput, settings: SaleFeeSettings = D
     taxAmount,
     saleFee: sale,
     custodyFee: custody,
+    purchaseFee: purchase,
     feesTotal: fees,
     netProfit,
     periodYieldPercent,

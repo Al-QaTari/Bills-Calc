@@ -167,6 +167,39 @@ describe("Mohamed's video example, secondary sale", () => {
   });
 });
 
+describe('the secondary yields are bounded like the primary ones', () => {
+  const base = {
+    faceValue: 100_000,
+    originalYield: 25,
+    originalTenorDays: 364,
+    holdingDays: 90,
+    secondaryYield: 23,
+    taxRate: 20,
+  };
+
+  // Before this, both yields on this screen were only checked for being positive:
+  // 10,000% priced a bill at nothing and the card printed the loss as a figure.
+  it('refuses an original yield past the ceiling', () => {
+    expect(secondarySale({ ...base, originalYield: 99 })).toBeTruthy();
+    expect(() => secondarySale({ ...base, originalYield: 100.01 })).toThrow();
+    expect(() => secondarySale({ ...base, originalYield: 10_000 })).toThrow();
+  });
+
+  it('refuses a secondary yield past the ceiling', () => {
+    expect(secondarySale({ ...base, secondaryYield: 99 })).toBeTruthy();
+    expect(() => secondarySale({ ...base, secondaryYield: 100.01 })).toThrow();
+    expect(() => secondarySale({ ...base, secondaryYield: 10_000 })).toThrow();
+  });
+
+  it('carries the purchase fee inside feesTotal, so the figures reconcile', () => {
+    const r = secondarySale(base);
+    // 100,000 x 0.00025 = 25.
+    expect(r.purchaseFee).toBe(25);
+    expect(r.feesTotal).toBeCloseTo(r.saleFee + r.custodyFee + r.purchaseFee, 6);
+    expect(r.netProfit).toBeCloseTo(r.grossProfit - r.taxAmount - r.feesTotal, 6);
+  });
+});
+
 describe('the secondary sale fees', () => {
   const base = {
     faceValue: 100_000,

@@ -122,6 +122,12 @@ live('clearing notifications', () => {
         headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
         body: JSON.stringify(body),
       });
+    // No body at all, the shape the app sends when it means "everything".
+    const readAllReq = () =>
+      new Request('https://api.example.com/v1/notifications/read', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+      });
     const count = async (account: string) =>
       (
         await db.query<{ n: number }>(
@@ -129,7 +135,7 @@ live('clearing notifications', () => {
           [account],
         )
       ).rows[0]!.n;
-    return { db, ctx, req, readReq, testedReq, count, myFirst, theirFirst };
+    return { db, ctx, req, readReq, readAllReq, testedReq, count, myFirst, theirFirst };
   }
 
   it('clear-all deletes every row of this account and none of anyone else', async () => {
@@ -205,6 +211,51 @@ live('clearing notifications', () => {
     );
     expect(mine.rows[0]!.at).not.toBeNull();
     expect(theirs.rows[0]!.at).toBeNull();
+    await t.db.close();
+  });
+
+  // `{"ids": null}` is present, not absent. It used to fall through to the
+  // "everything" branch on both routes; it is now the 400 the contract promises,
+  // and the rows it would have touched are still there afterwards.
+  it('a null ids is refused on clear, and no row goes', async () => {
+    const t = await seeded();
+    await expect(postClear(t.req({ ids: null }), env, t.ctx)).rejects.toMatchObject({
+      status: 400,
+      code: 'invalid_input',
+    });
+    expect(await t.count(MINE)).toBe(2);
+    expect(await t.count(THEIRS)).toBe(1);
+    await t.db.close();
+  });
+
+  it('a null ids is refused on read, and nothing is marked', async () => {
+    const t = await seeded();
+    await expect(postMarkRead(t.readReq({ ids: null }), env, t.ctx)).rejects.toMatchObject({
+      status: 400,
+      code: 'invalid_input',
+    });
+    const unread = await t.db.query<{ n: number }>(
+      `select count(*)::int as n from notifications where account_id = $1::uuid and read_at is null`,
+      [MINE],
+    );
+    expect(unread.rows[0]!.n).toBe(2);
+    await t.db.close();
+  });
+
+  it('an empty body still marks everything read, and an empty array is still a 400', async () => {
+    const t = await seeded();
+    const res = await postMarkRead(t.readAllReq(), env, t.ctx);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true, marked: 2 });
+    const unread = await t.db.query<{ n: number }>(
+      `select count(*)::int as n from notifications where account_id = $1::uuid and read_at is null`,
+      [MINE],
+    );
+    expect(unread.rows[0]!.n).toBe(0);
+    await expect(postMarkRead(t.readReq({ ids: [] }), env, t.ctx)).rejects.toMatchObject({
+      status: 400,
+      code: 'invalid_input',
+    });
     await t.db.close();
   });
 

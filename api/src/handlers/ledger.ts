@@ -7,7 +7,7 @@ import { json, readJson } from '../http';
 import type { Env } from '../env';
 import type { RequestContext } from '../request-context';
 import { cairoToday } from '../market';
-import { assertAmountInput, assertTenorInput, assertYieldInput, feesFor, feesTotal, maturityDate, netAfterFees, netAtMaturity, primaryYield, round2, saleNetOf, secondarySale, type SecondaryInput } from '../money';
+import { assertAmountInput, assertTenorInput, assertYieldInput, feesFor, feesTotal, maturityDate, netAfterFees, netAtMaturity, primaryYield, round2, saleNetOf, secondarySale, type SaleFeeSettings, type SecondaryInput } from '../money';
 import { entriesPage, walletView, WALLET_PAGE_SIZE } from '../ledgerView';
 import { billsCsvBytes } from '../csv';
 import { billsXlsx } from '../xlsx';
@@ -298,6 +298,56 @@ export async function purgeExpiredBillExports(db: Sql): Promise<number> {
 }
 
 /** Compute the secondary-market estimate without writing a bill. */
+/**
+ * The fee settings a sale is priced with.
+ *
+ * With no bill, today's row - the free-standing calculator. With a bill, that
+ * bill's own numbers: its stored purchase fee, which is what it actually cost
+ * him, and the rates it was bought under. The purchase fee moved on 2026-12-29
+ * (0.000025 -> 0.00025, sql/063), so pricing an old bill from today's row charges
+ * it ten times the fee it paid and the card disagrees with the wallet, which has
+ * always read the stored figure.
+ */
+async function settingsForSale(
+  ctx: RequestContext,
+  accountId: string,
+  billId: number | undefined,
+  today: FeeSettings,
+): Promise<SaleFeeSettings> {
+  if (billId === undefined) {
+    return {
+      saleRate: today.saleRate,
+      saleMin: today.saleMin,
+      saleMax: today.saleMax,
+      custodyAnnualRate: today.custodyAnnualRate,
+      purchaseRate: today.purchaseRate,
+      purchaseCap: today.purchaseCap,
+    };
+  }
+  const rows = await withAccount(ctx.db(), accountId, (tx) =>
+    tx.unsafe<{ purchase_fee: number | null; applied_fee_settings: FeeSettings | null }[]>(
+      `select purchase_fee::float8 as purchase_fee, applied_fee_settings
+         from tbill_purchases
+        where id = $1::int and account_id = $2::uuid and deleted_at is null`,
+      [billId, accountId],
+    ),
+  );
+  const row = rows[0];
+  if (!row) throw new ApiError(404, 'bill_not_found', 'الإذن غير موجود.');
+  // A row written before 013 has no applied settings; its stored purchase fee is
+  // still the truth about what it cost, so only the rates fall back to today.
+  const rates = row.applied_fee_settings ?? today;
+  return {
+    saleRate: rates.saleRate,
+    saleMin: rates.saleMin,
+    saleMax: rates.saleMax,
+    custodyAnnualRate: rates.custodyAnnualRate,
+    purchaseRate: rates.purchaseRate,
+    purchaseCap: rates.purchaseCap,
+    storedPurchaseFee: row.purchase_fee ?? undefined,
+  };
+}
+
 export async function postSecondaryPreview(request: Request, env: Env, ctx: RequestContext): Promise<Response> {
   const account = requireReadable(await requireSession(request, env, ctx));
   const input = await readJson<SecondaryInput>(request);
@@ -309,20 +359,15 @@ export async function postSecondaryPreview(request: Request, env: Env, ctx: Requ
   const feeSettings = await readFeeSettings(ctx.db(), cairoToday());
   // Row 22: the same rule on the nominal this screen takes.
   assertAmountInput(Number(input.faceValue), 'القيمة الاسمية');
-  const estimate = secondarySale(input, {
-    saleRate: feeSettings.saleRate,
-    saleMin: feeSettings.saleMin,
-    saleMax: feeSettings.saleMax,
-    custodyAnnualRate: feeSettings.custodyAnnualRate,
-    // The purchase fee the same row carries: the card's profit is measured
-    // against what the bill cost, and this is part of that cost.
-    purchaseRate: feeSettings.purchaseRate,
-    purchaseCap: feeSettings.purchaseCap,
-  });
+  if (input.billId !== undefined && !Number.isSafeInteger(input.billId)) {
+    throw new ApiError(400, 'invalid_input', 'معرّف الإذن غير صالح.');
+  }
+  const estimate = secondarySale(input, await settingsForSale(ctx, account.id, input.billId, feeSettings));
   const salePrice = round2(estimate.salePrice);
   const taxAmount = round2(estimate.taxAmount);
   const saleFee = round2(estimate.saleFee);
   const custodyFee = round2(estimate.custodyFee);
+  const purchaseFee = round2(estimate.purchaseFee);
   const answer = {
     originalPurchasePrice: round2(estimate.originalPurchasePrice),
     salePrice,
@@ -330,7 +375,13 @@ export async function postSecondaryPreview(request: Request, env: Env, ctx: Requ
     taxAmount,
     saleFee,
     custodyFee,
-    feesTotal: round2(saleFee + custodyFee),
+    // The purchase fee is returned on its own because it was paid when the bill
+    // was bought, not taken by the sale - and it is also inside feesTotal, so
+    // that netProfit = grossProfit - taxAmount - feesTotal holds inside this
+    // body. Without it the card showed a fee line that did not explain the profit
+    // beside it: 149.66 of fees against a profit 274.66 below gross minus tax.
+    purchaseFee,
+    feesTotal: round2(saleFee + custodyFee + purchaseFee),
     netProfit: round2(estimate.netProfit),
     // Auditor item A: sale_net is CASH - the price minus the tax on the profit -
     // which is what sql/028 defines and what the confirm endpoint validates.

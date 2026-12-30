@@ -17,10 +17,15 @@ export async function postMarkRead(request: Request, env: Env, ctx: RequestConte
   // array), `[]` (an array with nothing in it) and `[123]` (every element dropped
   // by the filter). Each of them marked every unread notification read, which is
   // not something a malformed request may do. The rule now: `ids` absent means
-  // mark everything; present means a non-empty array of UUIDs, or a 400.
+  // mark everything; present means a non-empty array of UUIDs, or a 400. `null`
+  // counts as present, so `{"ids": null}` is a 400 and not a full mark.
   const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   let ids: string[] | null = null;
-  if (body.ids !== undefined && body.ids !== null) {
+  // `null` is present, not absent. A caller that sends `{"ids": null}` meant to
+  // name something and named nothing, so it is refused like any other body that
+  // is not a non-empty array of ids - "mark everything" is what a missing key
+  // means, and a client that sent null must not get it.
+  if (body.ids !== undefined) {
     if (!Array.isArray(body.ids)) {
       throw new ApiError(400, 'invalid_input', 'أرسل مصفوفة من معرّفات الإشعارات.');
     }
@@ -69,7 +74,8 @@ export async function postMarkRead(request: Request, env: Env, ctx: RequestConte
  * rather than with the count it was asked for, which is what lets the caller
  * tell the difference. `ids` absent means every row of this account; present
  * means exactly those, and the rule is the same as `/read`: a non-empty array
- * of UUIDs, or a 400.
+ * of UUIDs, or a 400. `null` counts as present here too: `{"ids": null}` deletes
+ * nothing and answers 400, so a client that meant "nothing" cannot wipe the list.
  */
 export async function postClear(request: Request, env: Env, ctx: RequestContext): Promise<Response> {
   const session = await requireSession(request, env, ctx);
@@ -80,7 +86,11 @@ export async function postClear(request: Request, env: Env, ctx: RequestContext)
   const body = await readJsonOptional<{ ids?: unknown }>(request);
   const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   let ids: string[] | null = null;
-  if (body.ids !== undefined && body.ids !== null) {
+  // `null` is present, not absent. A caller that sends `{"ids": null}` meant to
+  // name something and named nothing, so it is refused like any other body that
+  // is not a non-empty array of ids - "mark everything" is what a missing key
+  // means, and a client that sent null must not get it.
+  if (body.ids !== undefined) {
     if (!Array.isArray(body.ids)) {
       throw new ApiError(400, 'invalid_input', 'أرسل مصفوفة من معرّفات الإشعارات.');
     }

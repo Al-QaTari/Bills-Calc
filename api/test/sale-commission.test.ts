@@ -281,6 +281,103 @@ live('the wallet, the total and the export count every fee once', () => {
     );
     await db.close();
   });
+
+  // A sale priced against a bill he already owns is priced with that bill's own
+  // purchase fee. The rate moved on 2026-12-29 (0.000025 -> 0.00025, sql/063), so
+  // today's row would charge an old bill ten times the fee it actually paid and
+  // the card would sit 867.50 away from the wallet on his 5,300,000 bill.
+  it('prices an old bill from its own stored purchase fee when it is given the bill', async () => {
+    const { db, ctx, token, billId } = await seeded();
+    await db.query(
+      `update tbill_purchases set face_value = 5300000, purchase_fee = 132.50 where id = $1::int`,
+      [Number(billId)],
+    );
+    const body = {
+      faceValue: 5300000,
+      originalYield: 25.13,
+      originalTenorDays: 364,
+      holdingDays: 90,
+      secondaryYield: 24.5,
+      taxRate: 20,
+    };
+    const priced = await postSecondaryPreview(
+      apiRequest('/v1/ledger/secondary-preview', { token, body: { ...body, billId: Number(billId) } }),
+      env,
+      ctx,
+    );
+    const withBill = (await priced.json()) as {
+      grossProfit: number;
+      taxAmount: number;
+      saleFee: number;
+      custodyFee: number;
+      purchaseFee: number;
+      feesTotal: number;
+      netProfit: number;
+    };
+    expect(withBill.purchaseFee).toBe(132.5);
+    expect(withBill.feesTotal).toBeCloseTo(withBill.saleFee + withBill.custodyFee + 132.5, 2);
+    expect(withBill.netProfit).toBeCloseTo(withBill.grossProfit - withBill.taxAmount - withBill.feesTotal, 1);
+
+    // With no bill it is the free-standing calculator, and today's row applies:
+    // 5,300,000 x 0.00025 = 1,325, capped at 1,000.
+    const free = await postSecondaryPreview(
+      apiRequest('/v1/ledger/secondary-preview', { token, body }),
+      env,
+      ctx,
+    );
+    expect(((await free.json()) as { purchaseFee: number }).purchaseFee).toBe(1000);
+    await db.close();
+  });
+
+  it("refuses a bill that is not his, and prices nothing", async () => {
+    const { db, ctx, token, billId } = await seeded();
+    const body = {
+      faceValue: 500000,
+      originalYield: 25.13,
+      originalTenorDays: 91,
+      holdingDays: 30,
+      secondaryYield: 24.5,
+      taxRate: 20,
+    };
+    await expect(
+      postSecondaryPreview(
+        apiRequest('/v1/ledger/secondary-preview', { token, body: { ...body, billId: Number(billId) + 9999 } }),
+        env,
+        ctx,
+      ),
+    ).rejects.toMatchObject({ status: 404, code: 'bill_not_found' });
+    await db.close();
+  });
+
+  it('the answer reconciles: netProfit is gross minus tax minus feesTotal', async () => {
+    const { db, ctx, token } = await seeded();
+    const preview = await postSecondaryPreview(
+      apiRequest('/v1/ledger/secondary-preview', {
+        token,
+        body: { faceValue: 500000, originalYield: 25.13, originalTenorDays: 91, holdingDays: 30, secondaryYield: 24.5, taxRate: 20 },
+      }),
+      env,
+      ctx,
+    );
+    const answer = (await preview.json()) as {
+      grossProfit: number;
+      taxAmount: number;
+      saleFee: number;
+      custodyFee: number;
+      purchaseFee: number;
+      feesTotal: number;
+      netProfit: number;
+    };
+    // One body, three numbers that have to agree. The purchase fee is returned on
+    // its own - it was paid when the bill was bought - and it is also inside
+    // feesTotal, so the profit is explained by the fees printed next to it. Before
+    // this the body said feesTotal 149.66 against a profit 274.66 below gross
+    // minus tax: 125 of the deduction had no line.
+    expect(answer.purchaseFee).toBe(125);
+    expect(answer.feesTotal).toBeCloseTo(answer.saleFee + answer.custodyFee + 125, 2);
+    expect(answer.netProfit).toBeCloseTo(answer.grossProfit - answer.taxAmount - answer.feesTotal, 1);
+    await db.close();
+  });
 });
 
 live('053 upgrades the rows that were sold before it', () => {
