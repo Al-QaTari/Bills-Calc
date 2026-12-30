@@ -53,7 +53,8 @@
         "renewal_notified_on:date",
         "expiry_alerted_on:date",
         "phone_alert_test_ok_at:timestamp with time zone",
-        "state_before_block:text"
+        "state_before_block:text",
+        "state_before_suspend:text"
       ],
       "defaults": [
         "id=gen_random_uuid()",
@@ -67,6 +68,7 @@
       ],
       "constraints": [
         "CHECK (((state_before_block IS NULL) OR (state_before_block = ANY (ARRAY['pendingApproval'::text, 'active'::text, 'readOnly'::text, 'expired'::text, 'suspended'::text]))))",
+        "CHECK (((state_before_suspend IS NULL) OR (state_before_suspend = ANY (ARRAY['pendingApproval'::text, 'active'::text, 'readOnly'::text, 'expired'::text, 'suspended'::text]))))",
         "CHECK ((state = ANY (ARRAY['pendingApproval'::text, 'active'::text, 'readOnly'::text, 'expired'::text, 'suspended'::text, 'blocked'::text])))",
         "PRIMARY KEY (id)",
         "UNIQUE (google_sub)"
@@ -1091,6 +1093,11 @@
       "args": "p_account uuid, p_category text, p_title text, p_subtitle text, p_key text"
     },
     {
+      "role": "bills_api",
+      "function": "write_notification",
+      "args": "p_account uuid, p_category text, p_title text, p_subtitle text, p_key text, p_created_at timestamp with time zone"
+    },
+    {
       "role": "bills_py",
       "function": "alert_recipients",
       "args": ""
@@ -1109,6 +1116,11 @@
       "role": "bills_py",
       "function": "write_notification",
       "args": "p_account uuid, p_category text, p_title text, p_subtitle text, p_key text"
+    },
+    {
+      "role": "bills_py",
+      "function": "write_notification",
+      "args": "p_account uuid, p_category text, p_title text, p_subtitle text, p_key text, p_created_at timestamp with time zone"
     }
   ],
   "functions": [
@@ -1260,6 +1272,11 @@
     {
       "name": "write_notification",
       "args": "p_account uuid, p_category text, p_title text, p_subtitle text, p_key text",
+      "securityDefiner": true
+    },
+    {
+      "name": "write_notification",
+      "args": "p_account uuid, p_category text, p_title text, p_subtitle text, p_key text, p_created_at timestamp with time zone",
       "securityDefiner": true
     }
   ],

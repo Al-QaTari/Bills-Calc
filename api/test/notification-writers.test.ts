@@ -81,3 +81,65 @@ live('051 write_notification', () => {
     await db.close();
   });
 });
+
+/**
+ * 065: the writer that takes the event's own date.
+ *
+ * `created_at` defaulted to now(), and the fan-out writes a row for every alert
+ * still live on the run - an alert stays live until a newer session is posted for
+ * its tenor. Four rows dated 30/12/2026 carried the 24 and 27 December yields
+ * because of it. The five-argument writer stays as it is, so 052's callers and
+ * 055's grants are untouched; the six-argument one takes the date.
+ */
+const callWithDate = `select write_notification($1::uuid, $2, $3, $4, $5, $6::timestamptz) as id`;
+
+live('065 write_notification with the event date', () => {
+  it('stores the date it is given, not now()', async () => {
+    const db = await migrated();
+    await seed(db);
+    await db.query(callWithDate, [A, 'market', 'تغيّر', 'أجل 91 يوم', 'k|1', '2026-12-16T00:00:00Z']);
+    const row = await db.query<{ day: string }>(
+      `select to_char(created_at at time zone 'UTC', 'YYYY-MM-DD') as day
+         from notifications where account_id = $1::uuid and dedupe_key = 'k|1'`,
+      [A],
+    );
+    expect(row.rows[0]!.day).toBe('2026-12-16');
+  });
+
+  it('a null date still means now(), so an older caller cannot write a timeless row', async () => {
+    const db = await migrated();
+    await seed(db);
+    await db.query(callWithDate, [A, 'market', 'تغيّر', 'أجل 91 يوم', 'k|2', null]);
+    const row = await db.query<{ fresh: boolean }>(
+      `select created_at > now() - interval '1 minute' as fresh
+         from notifications where account_id = $1::uuid and dedupe_key = 'k|2'`,
+      [A],
+    );
+    expect(row.rows[0]!.fresh).toBe(true);
+  });
+
+  it('the five-argument writer still works, and both share one dedupe key', async () => {
+    const db = await migrated();
+    await seed(db);
+    const first = await db.query<{ id: string | null }>(call, [A, 'market', 'تغيّر', 'أجل 91 يوم', 'k|3']);
+    expect(first.rows[0]!.id).not.toBeNull();
+    // The same event through the other writer is the same row: one index, one key.
+    const second = await db.query<{ id: string | null }>(callWithDate, [
+      A, 'market', 'تغيّر', 'أجل 91 يوم', 'k|3', '2026-12-16T00:00:00Z',
+    ]);
+    expect(second.rows[0]!.id).toBeNull();
+    const count = await db.query<{ n: number }>(
+      `select count(*)::int as n from notifications where account_id = $1::uuid and dedupe_key = 'k|3'`,
+      [A],
+    );
+    expect(count.rows[0]!.n).toBe(1);
+  });
+
+  it('PUBLIC cannot execute it', async () => {
+    const db = await migrated();
+    const grant = await db.query<{ allowed: boolean }>(
+      `select has_function_privilege('public', 'write_notification(uuid,text,text,text,text,timestamptz)', 'execute') as allowed`,
+    );
+    expect(grant.rows[0]!.allowed).toBe(false);
+  });
+});

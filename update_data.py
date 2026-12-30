@@ -304,6 +304,19 @@ class AlertManager:
 # ---------------------------
 # توليد رسالة تليجرام (HTML-escaped)
 # ---------------------------
+def _auction_date(alert: Dict[str, Any]) -> str:
+    """The auction's own date, DD/MM/YYYY, from the session the alert is about.
+
+    Not the run date: an alert stays live until a newer session is posted for its
+    tenor, so the day it is sent can be days after the auction it reports.
+    """
+    raw = str(alert.get("latest_date") or "").strip()
+    try:
+        return datetime.strptime(raw[:10], "%Y-%m-%d").strftime("%d/%m/%Y")
+    except (ValueError, TypeError):
+        return raw
+
+
 def _generate_telegram_message(alert: Dict[str, Any]) -> str:
     emoji = "📈" if str(alert.get("direction") or "").strip() == "زيادة" else "📉"
     tenor = escape(str(alert.get("tenor") or ""))
@@ -321,9 +334,13 @@ def _generate_telegram_message(alert: Dict[str, Any]) -> str:
     except (ValueError, TypeError):
         change = 0.0
 
+    auction = _auction_date(alert)
+    auction_line = f"<b>عطاء:</b> {escape(auction)}\n" if auction else ""
+
     return (
         f"{emoji} <b>تنبيه تغيير العائد</b>\n\n"
         f"<b>الأجل:</b> {tenor} يوم\n"
+        f"{auction_line}"
         f"<b>العائد الحالي:</b> {latest:.3f}% | <b>السابق:</b> {prev:.3f}%\n"
         f"<b>{direction}:</b> {change:.3f}%"
     )
@@ -1173,11 +1190,14 @@ def _check_and_send_telegram_alerts_blocking(db_adapter):
             for person in people:
                 # التكرار بيتحسب لكل حساب: اللي وصله مايوصلهوش تاني، واللي فشل
                 # إرساله مايتعلمش "اتبعت" فيتعاد في التشغيل الجاي.
-                # Item 7(a): the centre's row first, and independently of
-                # Telegram. The in-app notification is a delivery of its own - a
-                # customer with no linked chat still sees the market move - and the
-                # dedupe key is the same one `sent_alerts` uses, so a re-run writes
-                # nothing new on either side.
+                if manager.is_duplicate(alert, person):
+                    skipped_count += 1
+                    continue
+                # The centre's row after the duplicate check, not before it: an
+                # alert already recorded was written once, and writing it again
+                # here is how four rows dated 30/12/2026 ended up carrying the 24
+                # and 27 December yields. The row is stamped with the session it
+                # reports, not with this run.
                 alert_fanout.write_notification(
                     getattr(db_adapter, "engine", None),
                     person,
@@ -1185,10 +1205,8 @@ def _check_and_send_telegram_alerts_blocking(db_adapter):
                     title="تغيّر في عائد السوق",
                     subtitle=_market_notification_text(alert),
                     key=manager.alert_key(alert, person),
+                    created_at=str(alert.get("latest_date") or "") or None,
                 )
-                if manager.is_duplicate(alert, person):
-                    skipped_count += 1
-                    continue
                 if _send_telegram_alert_sync(alert, person):
                     manager.mark_sent(alert, person)
                     success_count += 1

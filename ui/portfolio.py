@@ -145,7 +145,7 @@ def render_save_to_ledger() -> None:
                 value=ledger.estimate_purchase_fee(calc["face_value"]),
                 step=10.0,
                 key=f"ledger_purchase_fee_{int(calc['face_value'])}",
-                help="2.5 لكل 100 ألف بحد أقصى 1000 جنيه (حسب جدول الرسوم). غير مؤكد تطبيقه "
+                help="2.5 لكل 10 آلاف بحد أقصى 1000 جنيه (حسب جدول الرسوم). غير مؤكد تطبيقه "
                 "على الإصدار الأولي.",
             )
             note = st.text_input(

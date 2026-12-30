@@ -5,8 +5,8 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 /**
- * 060, 061 and 062 ship a paste file for the Neon SQL Editor, the way every
- * migration since 050 has.
+ * 060 to 066 ship a paste file for the Neon SQL Editor, the way every migration
+ * since 050 has.
  *
  * They did not: 060 and 061 were written and deployed without one, so the only way
  * to apply them was to know they existed. The drift job checks the objects now, and
@@ -24,12 +24,16 @@ const PAIRS: [string, string][] = [
   ['060', '060_phone_alert_test.sql'],
   ['061', '061_grant_delete_notifications.sql'],
   ['062', '062_account_state_before_block.sql'],
+  ['063', '063_fee_settings_purchase_rate.sql'],
+  ['064', '064_fee_settings_2026_12_29_correction.sql'],
+  ['065', '065_notification_event_date.sql'],
+  ['066', '066_account_state_before_suspend.sql'],
 ];
 
 const checksumOf = (path: string): string =>
   createHash('sha256').update(readFileSync(path, 'utf8'), 'utf8').digest('hex');
 
-describe('the paste files for 060, 061 and 062', () => {
+describe('the paste files for 060 to 066', () => {
   for (const [number, file] of PAIRS) {
     it(`${number}: one transaction, no psql-only syntax, and the right checksum`, () => {
       const snippet = join(OPERATIONS, `apply-${number}-neon.sql`);
@@ -56,6 +60,10 @@ describe('the paste files for 060, 061 and 062', () => {
         '060': "'060 phone_alert_test_ok_at on accounts'",
         '061': "'061 bills_api can delete notifications'",
         '062': "'062 state_before_block on accounts'",
+        '063': "'063 a 2026-12-29 fee row exists'",
+        '064': "'064 the 2026-12-29 row carries 2.5 per 10,000'",
+        '065': "'065 write_notification(uuid,text,text,text,text,timestamptz)'",
+        '066': "'066 state_before_suspend on accounts'",
       };
       expect(workflow).toContain(markers[number]!);
     });

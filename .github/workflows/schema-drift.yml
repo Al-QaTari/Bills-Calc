@@ -156,6 +156,22 @@ jobs:
                            and table_name = 'accounts' and column_name = 'state_before_block')),
               ('058 admin_telegram_chat()',
                 to_regprocedure('admin_telegram_chat()') is not null),
+              ('063 a 2026-12-29 fee row exists',
+                exists (select 1 from bill_fee_settings
+                         where effective_on = date '2026-12-29')),
+              ('064 the 2026-12-29 row carries 2.5 per 10,000',
+                exists (select 1 from bill_fee_settings
+                         where effective_on = date '2026-12-29'
+                           and purchase_rate = 0.00025 and sale_rate = 0.00025)),
+              ('065 write_notification(uuid,text,text,text,text,timestamptz)',
+                to_regprocedure('write_notification(uuid,text,text,text,text,timestamptz)') is not null),
+              ('065 PUBLIC cannot execute the six-argument write_notification',
+                case when to_regprocedure('write_notification(uuid,text,text,text,text,timestamptz)') is null then true
+                     else not has_function_privilege('public', 'write_notification(uuid,text,text,text,text,timestamptz)', 'execute') end),
+              ('066 state_before_suspend on accounts',
+                exists (select 1 from information_schema.columns
+                         where table_schema = 'public'
+                           and table_name = 'accounts' and column_name = 'state_before_suspend')),
               ('057 bills_py can read and write site_sessions',
                 case when not exists (select 1 from pg_roles where rolname = 'bills_py') then false
                      when to_regclass('public.site_sessions') is null then false

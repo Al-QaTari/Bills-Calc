@@ -25,6 +25,12 @@ function missingSchema(error: unknown): boolean {
   return code === '42P01' || code === '42883';
 }
 
+/** 42703 = the column is not there yet. A column added by a later migration. */
+function missingColumn(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  return code === '42703';
+}
+
 /** The counter's value, or the error: the caller decides what a missing table means. */
 export async function generationRow(sql: Sql, accountId: string): Promise<string> {
   const rows = await sql.unsafe<{ version: string | null }[]>(
@@ -53,6 +59,58 @@ export async function tolerateMissingGeneration<T>(tx: Sql, work: () => Promise<
     await tx.unsafe('rollback to savepoint snapshot_generation_guard');
     if (!missingSchema(error)) throw error;
     logWorkerError('snapshot_generation_missing');
+    return null;
+  }
+}
+
+/**
+ * Runs one read that depends on a column a later migration adds, and survives the
+ * database not having it yet.
+ *
+ * The same trap as `tolerateMissingGeneration`, one level down: inside a
+ * transaction a failed statement aborts the whole transaction (25P02), so a bare
+ * `catch` in JavaScript cannot save the reads that follow - they all fail and the
+ * snapshot goes blank over a column nobody has looked at yet. Only a missing
+ * column (42703) is forgiven; anything else is rethrown.
+ */
+export async function tolerateMissingColumn<T>(tx: Sql, work: () => Promise<T>): Promise<T | null> {
+  // The read is not always inside a transaction: `assemble` runs it on a plain
+  // connection too, and a savepoint there is an error of its own (25P01). Without
+  // a transaction there is nothing to abort, so a plain catch is enough - the
+  // savepoint only matters when the read shares a transaction with the writes
+  // that follow it.
+  let savepoint = false;
+  try {
+    await tx.unsafe('savepoint snapshot_column_guard');
+    savepoint = true;
+  } catch (error) {
+    const code = (error as { code?: unknown } | null)?.code;
+    if (code !== '25P01') throw error;
+  }
+  try {
+    const value = await work();
+    if (savepoint) {
+      // A savepoint can be gone by now - a nested transaction inside the same
+      // statement released or rolled back past it - and that is not this read's
+      // failure to report. The value is already in hand.
+      try {
+        await tx.unsafe('release savepoint snapshot_column_guard');
+      } catch {
+        // gone; nothing to release
+      }
+    }
+    return value;
+  } catch (error) {
+    if (savepoint) {
+      try {
+        await tx.unsafe('rollback to savepoint snapshot_column_guard');
+      } catch {
+        // The savepoint went with an enclosing rollback. Rethrow the read's own
+        // error below rather than the savepoint's: that one says what happened.
+      }
+    }
+    if (!missingColumn(error)) throw error;
+    logWorkerError('snapshot_column_missing');
     return null;
   }
 }

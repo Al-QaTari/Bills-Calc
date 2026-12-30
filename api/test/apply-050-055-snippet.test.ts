@@ -122,7 +122,10 @@ live('the paste-in-the-editor versions of 050 to 055', () => {
          (select count(*)::int from pg_proc where proname = 'delete_trashed_bill') as delete_trashed,
          (select count(*)::int from pg_proc where proname = 'write_notification') as write_notification`,
     );
-    expect(objects.rows[0]).toEqual({ sale_fee: 1, dedupe_key: 1, delete_trashed: 1, write_notification: 1 });
+    // Two writers since 065: the five-argument one 052 created, and the
+    // six-argument one that takes the event's own date. Pasting 050-055 again must
+    // not add a third.
+    expect(objects.rows[0]).toEqual({ sale_fee: 1, dedupe_key: 1, delete_trashed: 1, write_notification: 2 });
   });
 
   it('raises instead of overwriting a different checksum already recorded', async () => {

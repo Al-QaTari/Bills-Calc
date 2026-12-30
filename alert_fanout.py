@@ -204,6 +204,7 @@ def write_notification(
     title: str,
     subtitle: str,
     key: str,
+    created_at: str | None = None,
 ) -> bool:
     """
     صف واحد في مركز التنبيهات لنفس الحدث اللي بيتبعت في تيليجرام.
@@ -220,21 +221,31 @@ def write_notification(
     """
     if engine is None or recipient.account_id is None:
         return False
+    params = {
+        "account": recipient.account_id,
+        "category": category,
+        "title": title,
+        "subtitle": subtitle,
+        "key": key,
+    }
+    if created_at:
+        # The event's own date, not the run's. A market alert stays live until a
+        # newer session is posted for its tenor, so a row written today for a
+        # 24 December auction used to read 30/12/2026 in the app.
+        statement = text(
+            "select write_notification("
+            "cast(:account as uuid), :category, :title, :subtitle, :key, "
+            "cast(:created as timestamptz))"
+        )
+        params["created"] = created_at
+    else:
+        statement = text(
+            "select write_notification("
+            "cast(:account as uuid), :category, :title, :subtitle, :key)"
+        )
     try:
         with engine.begin() as conn:
-            conn.execute(
-                text(
-                    "select write_notification("
-                    "cast(:account as uuid), :category, :title, :subtitle, :key)"
-                ),
-                {
-                    "account": recipient.account_id,
-                    "category": category,
-                    "title": title,
-                    "subtitle": subtitle,
-                    "key": key,
-                },
-            )
+            conn.execute(statement, params)
         return True
     except Exception as e:  # noqa: BLE001 - نقص صف مش سبب نفشّل التشغيل
         logger.warning("تعذر كتابة تنبيه في المركز (%s)", type(e).__name__)

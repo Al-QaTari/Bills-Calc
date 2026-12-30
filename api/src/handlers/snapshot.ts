@@ -14,6 +14,7 @@ import {
   bumpSnapshots,
   generationRow,
   readSnapshotGeneration,
+  tolerateMissingColumn,
   tolerateMissingGeneration,
 } from '../snapshot-generation';
 
@@ -204,17 +205,25 @@ async function notificationsBlock(tx: Sql, account: Account, currentSessionId: s
   // snapshot over a first-run stamp would blank every screen, so the missing column
   // reads as «لم يُجرَّب بعد» - the same answer as a row that never proved it - and
   // the migration makes it real on the next deploy.
-  let phoneAlertTestedAt: string | null = null;
-  try {
+  // The catch alone was not enough: this runs inside the request's transaction, and
+  // a failed statement aborts the whole transaction (25P02), so every read after it
+  // - the notifications, the sessions, the snapshot itself - failed too and the
+  // screen went blank over a first-run stamp. The savepoint is what keeps the
+  // transaction usable, and only a missing column is forgiven.
+  const phoneAlertTestedAt = await tolerateMissingColumn(tx, async () => {
+    // Read through the row as JSON rather than naming the column: `to_jsonb(a) ->>
+    // 'phone_alert_test_ok_at'` answers null on a database that has not got the
+    // column yet, so the statement cannot fail and cannot abort the transaction the
+    // rest of the snapshot shares. The savepoint above stays as the guard for this
+    // read if it is ever written the plain way again; on the JSON form it never
+    // fires. The value keeps the shape every other timestamp in the snapshot has.
     const testRows = await tx.unsafe<{ phone_alert_test_ok_at: string | null }[]>(
-      `select ${ISO_TIMESTAMP_SQL('phone_alert_test_ok_at')} as phone_alert_test_ok_at
-         from accounts where id = $1::uuid limit 1`,
+      `select ${ISO_TIMESTAMP_SQL("(to_jsonb(a) ->> 'phone_alert_test_ok_at')::timestamptz")} as phone_alert_test_ok_at
+         from accounts a where a.id = $1::uuid limit 1`,
       [account.id],
     );
-    phoneAlertTestedAt = testRows[0]?.phone_alert_test_ok_at ?? null;
-  } catch {
-    phoneAlertTestedAt = null;
-  }
+    return testRows[0]?.phone_alert_test_ok_at ?? null;
+  });
   const rows = await tx.unsafe<RawNotification[]>(
     `select id::text as id, category, title, subtitle,
             ${ISO_TIMESTAMP_SQL('created_at')} as created_at,

@@ -14,6 +14,7 @@ import feeSaleSql from '../sql/046_fee_settings_sale.sql?raw';
 import apiThrottleSql from '../sql/019_api_throttle.sql?raw';
 import snapshotGenerationSql from '../sql/049_snapshot_generation.sql?raw';
 import stateBeforeBlockSql from '../sql/062_account_state_before_block.sql?raw';
+import stateBeforeSuspendSql from '../sql/066_account_state_before_suspend.sql?raw';
 import {
   patchSubscription,
   postApprove,
@@ -109,6 +110,7 @@ async function seeded(userState: string) {
   // 062: reject and block record the state they interrupt, so the column has to be
   // here or the handler's update fails on this hand-built schema.
   await db.exec(stateBeforeBlockSql);
+  await db.exec(stateBeforeSuspendSql);
   await db.exec(renewalNoticeSql);
   await db.exec(apiThrottleSql);
   await db.exec(prefsSql);

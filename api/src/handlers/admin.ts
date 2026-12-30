@@ -3,7 +3,7 @@ import { ApiError } from '../errors';
 import { json, readJson, readJsonOptional } from '../http';
 import type { Env } from '../env';
 import type { RequestContext } from '../request-context';
-import { postgresAccounts } from '../accounts';
+import { GRACE_DAYS, postgresAccounts } from '../accounts';
 import { assertGateOpen, brakeClosed, readGate, readGateInTransaction, writeGate } from '../gate';
 import { sendAccountAlert } from '../telegram';
 import {
@@ -214,9 +214,18 @@ export async function postSuspend(request: Request, env: Env, id: string, ctx: R
   }
 
   const rows = await withAccount(ctx.db(), session.account.id, async (tx) => {
+    // The state it interrupted is kept, the way a block keeps its own (062): resume
+    // then has something to restore instead of guessing from `paid_until`. A second
+    // suspend on an already suspended row must not overwrite the original state
+    // with 'suspended', so that case keeps what is already recorded.
     const updated = await tx.unsafe<{ id: string }[]>(
       `update accounts
-          set state = 'suspended', session_version = session_version + 1
+          set state = 'suspended',
+              state_before_suspend = case
+                when state = 'suspended' then state_before_suspend
+                else state
+              end,
+              session_version = session_version + 1
         where id = $1::uuid and state <> 'blocked'
         returning id::text as id`,
       [accountId],
@@ -250,12 +259,26 @@ export async function postResume(request: Request, env: Env, id: string, ctx: Re
   if (accountId !== session.account.id) await assertGateOpen(ctx.db(), env);
 
   const rows = await withAccount(ctx.db(), session.account.id, async (tx) => {
+    // What the suspension interrupted, when it was recorded (066). The date rule is
+    // the fallback for a row suspended before that column existed, and it now reads
+    // the same way `effectiveState` does: no date at all is a signup that was never
+    // approved, so it comes back pending rather than active, and a customer inside
+    // the grace month comes back active - writing 'expired' there is what read as
+    // read-only and threw the rest of the grace away.
     const updated = await tx.unsafe<{ id: string }[]>(
       `update accounts
-          set state = case when paid_until is null or paid_until >= current_date then 'active' else 'expired' end
+          set state = coalesce(
+                        state_before_suspend,
+                        case
+                          when paid_until is null then 'pendingApproval'
+                          when paid_until + $2::int >= current_date then 'active'
+                          else 'expired'
+                        end
+                      ),
+              state_before_suspend = null
         where id = $1::uuid and state = 'suspended'
         returning id::text as id`,
-      [accountId],
+      [accountId, GRACE_DAYS],
     );
     if (updated.length > 0) {
       await audit(tx, session.account.id, 'account_resumed', accountId);

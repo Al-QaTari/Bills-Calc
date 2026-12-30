@@ -705,3 +705,75 @@ def test_a_closed_gate_falls_back_to_the_env_chat_when_there_is_no_admin_row(
     monkeypatch.setenv("TELEGRAM_CHAT_ID", "-999")
     engine = _accounts_engine(_row(CUSTOMER, chat="-200"), gate="0")
     assert [p.chat_id for p in alert_fanout.recipients(engine)] == ["-999"]
+
+
+def test_the_centre_row_is_stamped_with_the_auction_date(tmp_path, monkeypatch):
+    """مركز التنبيهات بياخد تاريخ العطاء، مش تاريخ التشغيل.
+
+    التنبيه بيفضل "حالي" لحد ما يجي عطاء أحدث لنفس الأجل، فصف اتكتب يوم 30/12
+    لعطاء 24/12 كان بيقرا في التطبيق 30/12/2026 - أربع صفوف عملت كده بالظبط.
+    """
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:DUMMY")
+    monkeypatch.setenv("ALERTS_ENABLED", "true")
+    engine = support.ensure_sent_alerts(
+        _accounts_engine(_row(ADMIN, chat="-100", admin=True))
+    )
+    monkeypatch.setattr(
+        U.AlertManager.__init__, "__defaults__", (tmp_path / "c.json", None)
+    )
+    monkeypatch.setattr(
+        U.HTTP_SESSION, "post", lambda *a, **k: type("R", (), {"ok": True})()
+    )
+
+    written = []
+    monkeypatch.setattr(
+        alert_fanout,
+        "write_notification",
+        lambda *a, **k: written.append(k) or True,
+    )
+
+    U._check_and_send_telegram_alerts_blocking(_Adapter(engine, [ALERT]))
+
+    assert len(written) == 1
+    assert written[0]["created_at"] == "2026-12-16"
+
+
+def test_a_repeat_run_writes_no_centre_row_at_all(tmp_path, monkeypatch):
+    """التشغيل التاني مابيكتبش صف تاني ولا بيعيد الإرسال.
+
+    الترتيب القديم كان بيكتب الصف الأول وبعدين يسأل "اتبعت قبل كده؟" - فالتنبيه
+    القديم اللي مالوش صف في notifications (اتبع قبل ما الكاتب يتعمل) كان بيتكتب
+    عليه صف جديد بتاريخ التشغيل.
+    """
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:DUMMY")
+    monkeypatch.setenv("ALERTS_ENABLED", "true")
+    engine = support.ensure_sent_alerts(
+        _accounts_engine(_row(ADMIN, chat="-100", admin=True))
+    )
+    monkeypatch.setattr(
+        U.AlertManager.__init__, "__defaults__", (tmp_path / "c.json", None)
+    )
+    monkeypatch.setattr(
+        U.HTTP_SESSION, "post", lambda *a, **k: type("R", (), {"ok": True})()
+    )
+
+    written = []
+    monkeypatch.setattr(
+        alert_fanout,
+        "write_notification",
+        lambda *a, **k: written.append(k) or True,
+    )
+
+    U._check_and_send_telegram_alerts_blocking(_Adapter(engine, [ALERT]))
+    assert len(written) == 1
+
+    written.clear()
+    U._check_and_send_telegram_alerts_blocking(_Adapter(engine, [ALERT]))
+    assert written == []
+
+
+def test_the_telegram_message_names_the_auction_it_is_about():
+    """رسالة تيليجرام بتقول أنهي عطاء، مش أنهي يوم اتبعتت فيه."""
+    message = U._generate_telegram_message(ALERT)
+    assert "16/12/2026" in message
+    assert "2026-12-16" not in message

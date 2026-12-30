@@ -35,6 +35,22 @@ writes, and the settings the alert fan-out reads. Without it a switch of
 `POSTGRES_URI` looks like it worked - the site loads and the fee settings quietly
 fall back to the hardcoded constants.
 
+064, 065 and 066 are the newest three, and each exists because the change before it
+was already in the database when the fault was found:
+
+- 064 corrects the 2026-12-29 fee row even when it is already there. 063 inserted it
+  with `on conflict (effective_on) do nothing`, so a row the fees screen had written
+  first kept 2.5 per 100,000 and 063 reported success. 063's bytes are untouched -
+  it is pasted, and rule 2 below is what protects it - so 064 re-runs the same
+  insert with an explicit update of the two rates.
+- 065 adds the six-argument `write_notification`, the one that takes the event's own
+  date, because the row was being stamped with the day the run happened instead of
+  the auction it reported. The five-argument writer stays, so 052's callers and
+  055's grants are unchanged, and a null date still means `now()`.
+- 066 adds `accounts.state_before_suspend`, the column 062 added for a block.
+  Suspend writes it, resume restores it, and the date rule is only the fallback for
+  rows suspended before the column existed.
+
 Three rules, tested in `test/migrations-runner.test.ts`:
 
 1. A file that has already been recorded is never run twice.

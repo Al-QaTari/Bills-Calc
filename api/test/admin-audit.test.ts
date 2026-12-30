@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import accountsSql from '../sql/001_accounts.sql?raw';
 import stateBeforeBlockSql from '../sql/062_account_state_before_block.sql?raw';
+import stateBeforeSuspendSql from '../sql/066_account_state_before_suspend.sql?raw';
 import auditSql from '../sql/012_admin_audit.sql?raw';
 import auditReadSql from '../sql/020_admin_audit_read.sql?raw';
 import isolationSql from '../sql/004_isolation_policies.sql?raw';
@@ -21,6 +22,7 @@ import { postTelegramSelfTest } from '../src/handlers/telegram';
 import { postRemind } from '../src/handlers/admin';
 import { getFees, postFees, postFeesPreview } from '../src/handlers/fees';
 import { signSession } from '../src/session';
+import { effectiveState, type Account } from '../src/accounts';
 import type { Env } from '../src/env';
 import type { RequestContext } from '../src/request-context';
 import type { Sql } from '../src/db';
@@ -76,10 +78,11 @@ const USER = '22222222-2222-2222-2222-222222222222';
 const SESSION = '99999999-9999-9999-9999-999999999999';
 const env = { SESSION_SECRET: SECRET, SECRET_CODE: 'separate-code-key-for-testing-only-012345', MULTI_ACCOUNT_ENABLED: '1', GOOGLE_CLIENT_ID: 'x' } as unknown as Env;
 
-async function seeded(userState: string) {
+async function seeded(userState: string, paidUntil: string | null = null) {
   const db = new PGlite!();
   await db.exec(accountsSql);
   await db.exec(stateBeforeBlockSql);
+  await db.exec(stateBeforeSuspendSql);
   await db.exec(renewalNoticeSql);
   await db.exec(apiThrottleSql);
   await db.exec(prefsSql);
@@ -102,8 +105,8 @@ async function seeded(userState: string) {
   await db.query(`update app_settings set value = '1' where key = 'multi_account_enabled'`);
   await db.query(`insert into accounts (id, google_sub, email, name, state, is_admin, session_version)
     values ($1::uuid, 'sub-admin', 'a@example.com', 'مدير', 'active', true, 1)`, [ADMIN]);
-  await db.query(`insert into accounts (id, google_sub, email, name, state, is_admin, session_version)
-    values ($1::uuid, 'sub-user', 'u@example.com', 'مستخدم', $2, false, 1)`, [USER, userState]);
+  await db.query(`insert into accounts (id, google_sub, email, name, state, is_admin, session_version, paid_until)
+    values ($1::uuid, 'sub-user', 'u@example.com', 'مستخدم', $2, false, 1, $3::date)`, [USER, userState, paidUntil]);
   await db.query(`insert into sessions (id, account_id, user_agent) values ($1::uuid, $2::uuid, 'Flutter/3.24')`, [SESSION, ADMIN]);
   const ctx = { db: () => shim(db) } as unknown as RequestContext;
   const { token } = await signSession({ sub: ADMIN, sid: SESSION, sv: 1 }, SECRET);
@@ -118,6 +121,54 @@ async function seeded(userState: string) {
       'select actor_id, action, target_id from admin_audit order by id')).rows;
   return { db, ctx, req, rows };
 }
+
+/**
+ * 066: a suspension remembers what it interrupted.
+ *
+ * `postSuspend` used to overwrite `state` and keep nothing, so `postResume` guessed
+ * from `paid_until`: a signup that was never approved came back 'active', and a
+ * customer inside the grace month came back 'expired' - which `effectiveState`
+ * reads as read-only, so the rest of the grace month vanished. 062 fixed exactly
+ * this for a block; these three are the same three answers for a suspension.
+ */
+live('a suspension remembers what it interrupted (066)', () => {
+  const stateOf = async (db: { query<T>(sql: string, params?: unknown[]): Promise<{ rows: T[] }> }) =>
+    (await db.query<{ state: string }>('select state from accounts where id = $1::uuid', [USER])).rows[0]!.state;
+
+  const suspendThenResume = async (t: Awaited<ReturnType<typeof seeded>>) => {
+    expect((await postSuspend(t.req(`/v1/admin/accounts/${USER}/suspend`, 'POST'), env, USER, t.ctx)).status).toBe(200);
+    expect(await stateOf(t.db)).toBe('suspended');
+    expect((await postResume(t.req(`/v1/admin/accounts/${USER}/resume`, 'POST'), env, USER, t.ctx)).status).toBe(200);
+    return stateOf(t.db);
+  };
+
+  it('a signup that was never approved comes back pending, not active', async () => {
+    const t = await seeded('pendingApproval');
+    expect(await suspendThenResume(t)).toBe('pendingApproval');
+    await t.db.close();
+  });
+
+  it('a customer inside the grace month keeps the rest of it', async () => {
+    // Three days past the paid date, well inside the thirty-day grace.
+    const threeDaysAgo = new Date(Date.now() - 3 * 86_400_000).toISOString().slice(0, 10);
+    const t = await seeded('active', threeDaysAgo);
+    expect(await suspendThenResume(t)).toBe('active');
+    await t.db.close();
+  });
+
+  it('a customer past the grace month resumes active and reads read-only', async () => {
+    // The state comes back as it was - the suspension did not lapse them - and the
+    // date is what makes the account read-only, exactly as it would have been
+    // without the suspension. Writing 'expired' here instead would have been the
+    // same answer by luck, and the wrong one inside the grace month.
+    const t = await seeded('active', '2020-01-01');
+    expect(await suspendThenResume(t)).toBe('active');
+    expect(
+      effectiveState({ state: 'active', isAdmin: false, paidUntil: '2020-01-01' } as unknown as Account),
+    ).toBe('readOnly');
+    await t.db.close();
+  });
+});
 
 live('every admin action leaves one audit row', () => {
   it('approve', async () => {

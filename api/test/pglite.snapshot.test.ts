@@ -23,6 +23,7 @@ import deviceIdentitySql from '../sql/034_device_identity.sql?raw';
 import { assemble, etagFor, getSnapshot, loadMarketRows } from '../src/handlers/snapshot';
 import { postBill, postSecondaryPreview } from '../src/handlers/ledger';
 import { postLogout } from '../src/handlers/auth';
+import { postRefresh } from '../src/handlers/snapshot';
 import { signSession } from '../src/session';
 import type { Env } from '../src/env';
 import type { RequestContext } from '../src/request-context';
@@ -740,5 +741,50 @@ live('the last calculation survives on the server (ب٦)', () => {
       expect(after.lastRun.inputs.holdingDays).toBe(90);
       expect(after.lastRun.ranAtText).toMatch(/\d{2}\/\d{2}\/\d{4}/);
     } finally { await db.close(); }
+  });
+});
+
+/**
+ * A Worker deployed ahead of a migration must not blank the screens.
+ *
+ * `notificationsBlock` reads accounts.phone_alert_test_ok_at, which sql/060 adds.
+ * The read was wrapped in a bare try/catch, and inside the request's transaction a
+ * failed statement aborts the whole transaction (25P02) - so the catch saved
+ * nothing: the notifications, the sessions and the rest of the snapshot all failed
+ * with it, and the app showed an empty account page over a first-run stamp. The
+ * savepoint is what keeps the transaction usable, and only a missing column is
+ * forgiven.
+ */
+live('a column a later migration adds', () => {
+  it('a snapshot and a refresh survive the column being absent', async () => {
+    const db = await seeded();
+    const sql = shim(db);
+    const ctx = { db: () => sql } as unknown as RequestContext;
+    const env = { SESSION_SECRET: SECRET, ALLOWED_ORIGINS: 'https://al-qatari.github.io' } as unknown as Env;
+    const session = await db.query<{ id: string }>(
+      `select id::text as id from sessions where account_id = $1::uuid order by created_at desc limit 1`,
+      [ADMIN],
+    );
+    const sid = session.rows[0]!.id;
+    const { token } = await signSession({ sub: ADMIN, sid, sv: 1 }, SECRET);
+    const auth = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
+
+    // The database the Worker is talking to before sql/060 is pasted.
+    await db.exec('alter table accounts drop column if exists phone_alert_test_ok_at');
+
+    const snapshot = await getSnapshot(new Request('https://api.example.com/v1/snapshot', { headers: auth }), env, ctx);
+    expect(snapshot.status).toBe(200);
+    const body = (await snapshot.json()) as {
+      notifications: { phoneAlertTestedAt: string | null; items: unknown[] };
+    };
+    // The missing column reads as «لم يُجرَّب بعد» - the same answer as a row that
+    // never proved it - and nothing else in the snapshot is lost with it.
+    expect(body.notifications.phoneAlertTestedAt).toBeNull();
+    expect(Array.isArray(body.notifications.items)).toBe(true);
+
+    const refreshed = await postRefresh(new Request('https://api.example.com/v1/snapshot/refresh', { method: 'POST', headers: auth }), env, ctx);
+    expect(refreshed.status).toBe(200);
+
+    await db.close();
   });
 });
