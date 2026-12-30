@@ -259,18 +259,25 @@ live('the wallet, the total and the export count every fee once', () => {
       saleNet: number;
       netProfit: number;
     };
-    // The preview's own profit is the sale's profit (it starts from the price
-    // paid); the wallet's adds the purchase fee, which the preview never sees.
-    // The preview's sale_net is cash after tax, the same rule the PATCH enforces.
+    // The preview's profit is the bill's profit, and since F-06 that means the
+    // purchase fee too: the card and the wallet used to sit exactly that fee
+    // apart, and on a 500,000 nominal it is 125. The preview's sale_net is cash
+    // after tax, the same rule the PATCH enforces.
     expect(answer.saleNet).toBe(Math.round((answer.salePrice - answer.taxAmount) * 100) / 100);
     expect(answer.saleFee).toBe(COMMISSION);
     // The preview prices the bill from the face value and the original yield, so
     // its purchase price is its own; what has to hold is that the sale's costs are
     // subtracted once each, commission included.
-    expect(answer.netProfit).toBe(
-      Math.round(
-        (answer.salePrice - answer.originalPurchasePrice - answer.taxAmount - answer.saleFee - answer.custodyFee) * 100,
-      ) / 100,
+    // One piaster of slack: the preview rounds once at the end over unrounded
+    // parts, so the subtraction of rounded parts can land a piaster away.
+    expect(answer.netProfit).toBeCloseTo(
+      answer.salePrice -
+        answer.originalPurchasePrice -
+        answer.taxAmount -
+        answer.saleFee -
+        answer.custodyFee -
+        125,
+      1,
     );
     await db.close();
   });

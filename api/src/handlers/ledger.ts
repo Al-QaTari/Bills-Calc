@@ -7,7 +7,7 @@ import { json, readJson } from '../http';
 import type { Env } from '../env';
 import type { RequestContext } from '../request-context';
 import { cairoToday } from '../market';
-import { assertAmountInput, feesFor, feesTotal, maturityDate, netAfterFees, netAtMaturity, primaryYield, round2, saleNetOf, secondarySale, type SecondaryInput } from '../money';
+import { assertAmountInput, assertTenorInput, assertYieldInput, feesFor, feesTotal, maturityDate, netAfterFees, netAtMaturity, primaryYield, round2, saleNetOf, secondarySale, type SecondaryInput } from '../money';
 import { entriesPage, walletView, WALLET_PAGE_SIZE } from '../ledgerView';
 import { billsCsvBytes } from '../csv';
 import { billsXlsx } from '../xlsx';
@@ -38,7 +38,24 @@ export function readTaxRate(value: unknown): number {
       'أدخل نسبة الضريبة. الحقل الفاضي مش معناه صفر، ولو النسبة صفر اكتبها.',
     );
   }
-  return Number(value);
+  // A withholding rate from 0 to 100%, which is the same bound the calculator's own
+  // validation puts on it (money.ts, validatePrimaryInput). Egypt withholds 20% of a
+  // treasury bill's return from an individual and the app starts from that
+  // (constants.py:40, DEFAULT_TAX_RATE_PERCENT); the field exists so he can type his
+  // own, and 20.5 has to stay 20.5. Above 100% the tax is larger than the whole
+  // return it is taken from, and below zero it pays him a subsidy on tax.
+  //
+  // Before this, the function returned Number(value) as it arrived: a negative rate
+  // raised the profit, a rate of a million multiplied the tax by ten thousand, and
+  // 'abc' became NaN, which then made every figure on the bill NaN.
+  if (typeof value !== 'number' && typeof value !== 'string') {
+    throw new ApiError(400, 'invalid_input', 'نسبة الضريبة لازم تكون بين 0 و100.');
+  }
+  const rate = Number(typeof value === 'string' ? value.trim() : value);
+  if (!Number.isFinite(rate) || rate < 0 || rate > 100) {
+    throw new ApiError(400, 'invalid_input', 'نسبة الضريبة لازم تكون بين 0 و100.');
+  }
+  return rate;
 }
 
 export interface BillInput {
@@ -52,6 +69,19 @@ export interface BillInput {
 
 function isoDate(value: unknown, field: string): string {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    throw new ApiError(400, 'invalid_input', `تاريخ غير صالح في الحقل: ${field}`);
+  }
+  // The pattern checks the shape, not the day: '2026-02-30' matches it and is not a
+  // date. Date.UTC rolls it to 2 March, so the maturity of a 91-day bill came back
+  // as 2026-06-01 and the row was only refused later, by the database's date
+  // column, as a storage error rather than a 400 that names the field.
+  const [year, month, day] = value.split('-').map(Number) as [number, number, number];
+  const asDate = new Date(Date.UTC(year, month - 1, day));
+  if (
+    asDate.getUTCFullYear() !== year ||
+    asDate.getUTCMonth() !== month - 1 ||
+    asDate.getUTCDate() !== day
+  ) {
     throw new ApiError(400, 'invalid_input', `تاريخ غير صالح في الحقل: ${field}`);
   }
   return value;
@@ -145,6 +175,11 @@ export async function postPreview(request: Request, env: Env, ctx: RequestContex
   const session = await requireSession(request, env, ctx);
   const account = requireReadable(session);
   const body = await readJson<BillInput>(request);
+  // The request's own tenor and yield, before anything is priced: `computeBill` is
+  // also called with a stored row on the replay path, where an imported bill's
+  // tenor must not be judged by today's rule.
+  assertTenorInput(body?.tenorDays);
+  assertYieldInput(body?.yieldRate);
   const settings = await readFeeSettings(ctx.db(), isoDate(body?.issueDate, 'issueDate'));
   const result = computeBill(body, settings);
   // A read-only account may still calculate; it just may not leave the record.
@@ -279,6 +314,10 @@ export async function postSecondaryPreview(request: Request, env: Env, ctx: Requ
     saleMin: feeSettings.saleMin,
     saleMax: feeSettings.saleMax,
     custodyAnnualRate: feeSettings.custodyAnnualRate,
+    // The purchase fee the same row carries: the card's profit is measured
+    // against what the bill cost, and this is part of that cost.
+    purchaseRate: feeSettings.purchaseRate,
+    purchaseCap: feeSettings.purchaseCap,
   });
   const salePrice = round2(estimate.salePrice);
   const taxAmount = round2(estimate.taxAmount);
@@ -393,6 +432,11 @@ export async function postBill(request: Request, env: Env, ctx: RequestContext):
   const account = requireWritable(session);
   const body = await readJson<BillInput & { idempotencyKey?: unknown }>(request);
   const issueDate = isoDate(body?.issueDate, 'issueDate');
+  // Same two rules as the preview, and before the idempotency lookup: a retry of a
+  // stored bill replays from the row, but a request that names a tenor or a yield
+  // outside the rule is refused here whether or not it has been seen before.
+  assertTenorInput(body?.tenorDays);
+  assertYieldInput(body?.yieldRate);
   const text = note(body.note);
   const key = idempotencyKey(request, body);
 

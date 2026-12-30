@@ -109,7 +109,10 @@ def calculate_primary_yield(
             real_profit_percentage=real_profit_percentage,
         )
 
-        logger.info(f"تم حساب العائد الأساسي بنجاح. صافي الربح: {result.net_return}")
+        # F-12: the customer's own figures stay out of the log at INFO. app.py keeps
+        # the root logger at WARNING, so this line only prints if something raises
+        # the level - and then it is a deliberate act, not the default.
+        logger.debug(f"تم حساب العائد الأساسي بنجاح. صافي الربح: {result.net_return}")
         return result
 
     except ZeroDivisionError:

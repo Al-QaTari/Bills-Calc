@@ -9,6 +9,8 @@ import {
   redemptionFee,
   round2,
   saleFee,
+  saleNetOf,
+  saleProfit,
   secondarySale,
 } from '../src/money';
 
@@ -71,11 +73,14 @@ describe('secondary sale, against the Python reference values', () => {
     expect(r.salePrice).toBeCloseTo(93150.2654, 2);
     expect(r.grossProfit).toBeCloseTo(2218.5265, 2);
     expect(r.taxAmount).toBeCloseTo(443.7053, 2);
-    // The two fees a sale carries: 25.00 of sale commission (0.025% of 100,000,
-    // NBE's bill line) and 3.29 of custody for the 60 days held.
+    // The fees a sale carries: 25.00 of sale commission (0.025% of 100,000,
+    // NBE's bill line), 3.29 of custody for the 60 days held, and the 25.00 the
+    // bill cost to buy - which the card now takes off too, so its figure is the
+    // bill's profit and not only the sale's (F-06).
     expect(r.saleFee).toBeCloseTo(25, 2);
     expect(r.custodyFee).toBeCloseTo(3.29, 2);
-    expect(r.netProfit).toBeCloseTo(1746.5312, 2);
+    // Was 1,746.53 before the purchase fee came off.
+    expect(r.netProfit).toBeCloseTo(1721.5312, 2);
   });
 
   it('never charges tax on a loss', () => {
@@ -89,8 +94,11 @@ describe('secondary sale, against the Python reference values', () => {
     });
     expect(r.grossProfit).toBeLessThan(0);
     expect(r.taxAmount).toBe(0);
-    // No tax on a loss, but the fees are still charged.
-    expect(r.netProfit).toBeCloseTo(r.grossProfit - r.saleFee - r.custodyFee, 6);
+    // No tax on a loss, but the fees are still charged, the purchase fee included.
+    expect(r.netProfit).toBeCloseTo(
+      r.grossProfit - r.saleFee - r.custodyFee - purchaseFee(100_000),
+      6,
+    );
   });
 
   it('refuses a holding period that is not shorter than the tenor', () => {
@@ -142,9 +150,11 @@ describe("Mohamed's video example, secondary sale", () => {
     // single buy/sell line for bills) and 2.19 of custody for the 40 days held.
     expect(r.saleFee).toBeCloseTo(25, 2);
     expect(r.custodyFee).toBeCloseTo(2.19, 2);
-    // His 2,011 was before fees; after tax and the two fees it is 1,983.71, and
-    // 96,063.54 is what lands in the account.
-    expect(r.netProfit).toBeCloseTo(1_983.71, 2);
+    // His 2,011 was before fees; after tax and the three fees - commission,
+    // custody, and the 25 the bill cost to buy - it is 1,958.71. It was 1,983.71
+    // while the card left the purchase fee out. 96,063.54 is what lands in the
+    // account either way: that figure is the sale's cash, not the profit.
+    expect(r.netProfit).toBeCloseTo(1_958.71, 2);
     expect(r.salePrice - r.taxAmount - r.saleFee - r.custodyFee).toBeCloseTo(96_063.54, 2);
   });
 
@@ -214,12 +224,47 @@ describe('the secondary sale fees', () => {
     expect(capped.saleFee).toBe(500);
   });
 
+  it("agrees with the wallet's figure for the same bill (F-06)", () => {
+    // The card and the wallet are the same question asked in two places, and they
+    // sat a purchase fee apart: the card measured the profit from the price paid
+    // and the wallet from what the bill cost. His example - 500,000 nominal, and a
+    // 125 purchase fee - is the case below, and the two now land on one number.
+    const input = {
+      faceValue: 500_000,
+      originalYield: 25.13,
+      originalTenorDays: 364,
+      holdingDays: 90,
+      secondaryYield: 24.5,
+      taxRate: 20,
+    };
+    const card = secondarySale(input);
+    const wallet = saleProfit({
+      saleNet: saleNetOf(card.salePrice, card.taxAmount),
+      purchasePrice: card.originalPurchasePrice,
+      purchaseFee: purchaseFee(input.faceValue),
+      custodyFee: card.custodyFee,
+      saleFee: card.saleFee,
+    });
+    // A piaster at most: the card rounds once at the end, the wallet rounds each
+    // part as it stores it.
+    expect(Math.abs(card.netProfit - wallet)).toBeLessThan(0.01);
+    // And the purchase fee is in the card's own fee total, so the two lines on the
+    // card add up to the headline.
+    expect(card.feesTotal).toBeCloseTo(card.saleFee + card.custodyFee + 125, 2);
+  });
+
   it('charges no redemption fee on a sale', () => {
     const r = secondarySale(base);
-    // Only the sale commission and custody come off: if a redemption fee were
-    // taken too, the net would be 500 lower at this face value.
-    expect(r.feesTotal).toBeCloseTo(r.saleFee + r.custodyFee, 6);
-    expect(r.netProfit).toBeCloseTo(r.grossProfit - r.taxAmount - r.saleFee - r.custodyFee, 6);
+    // A redemption fee is not taken (it would be 500 lower at this face value),
+    // and the purchase fee is - it is what the bill cost, not a fee of the sale.
+    expect(r.feesTotal).toBeCloseTo(
+      r.saleFee + r.custodyFee + purchaseFee(base.faceValue),
+      6,
+    );
+    expect(r.netProfit).toBeCloseTo(
+      r.grossProfit - r.taxAmount - r.saleFee - r.custodyFee - purchaseFee(base.faceValue),
+      6,
+    );
   });
 });
 

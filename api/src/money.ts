@@ -45,9 +45,21 @@ export function assertAmountInput(value: unknown, field: string): number {
       `أقصى مبلغ ${groupThousands(FACE_VALUE_MAX)} جنيه.`,
     );
   }
-  // In piasters, so a float that is a hair under 25,000.00 is not rounded in.
-  const piasters = Math.round(value * 100);
-  if (piasters % (AMOUNT_STEP * 100) !== 0) {
+  // In piasters, and the multiple is tested on the value as it arrived. Rounding
+  // first let 24,999.999 through: it rounds to 2,500,000 piasters - exactly the
+  // step - while the nominal that gets stored is still 24,999.999, so the row and
+  // the rule disagree and every later figure is a piaster out. A value that is not
+  // a whole number of piasters is not money, and it is refused as a step error
+  // because that is the rule it breaks.
+  const piasters = value * 100;
+  if (Math.abs(piasters - Math.round(piasters)) > 1e-6) {
+    throw new ApiError(
+      400,
+      'amount_step',
+      `المبلغ لازم يكون من مضاعفات ${groupThousands(AMOUNT_STEP)} جنيه، بحد أقصى ${groupThousands(FACE_VALUE_MAX)} جنيه.`,
+    );
+  }
+  if (Math.round(piasters) % (AMOUNT_STEP * 100) !== 0) {
     throw new ApiError(
       400,
       'amount_step',
@@ -124,7 +136,16 @@ export function round2(value: number): number {
   // ح٠٤: multiply in decimal, not in binary. `1.005 * 100` is 100.49999999999
   // in float64, so the old `Math.round(x * 100 + EPSILON)` rounded a piaster
   // down; shifting the exponent in the string keeps the decimal digits intact.
-  const shifted = Math.round(Number(`${Math.abs(value)}e2`));
+  const magnitude = Math.abs(value);
+  const shifted = Math.round(Number(`${magnitude}e2`));
+  if (!Number.isFinite(shifted)) {
+    // `String` writes a magnitude below 1e-6 or at/above 1e21 in exponent form
+    // ('1e-7', '1e+21'), and appending 'e2' to that is not a number: the old line
+    // returned NaN for a value of one ten-millionth. Multiplying is exact enough at
+    // those magnitudes - the result is either zero piasters or far outside anything
+    // this code prices - and it keeps the function total.
+    return (sign * Math.round(magnitude * 100)) / 100;
+  }
   return (sign * Number(`${shifted}e-2`)) as number;
 }
 
@@ -147,6 +168,49 @@ function assertNumber(
   return value;
 }
 
+/**
+ * The four tenors the market publishes, and the only ones a request may name.
+ *
+ * The app offers exactly these (lib/core/calculator.dart:7). The server used to
+ * accept anything from 1 to 1000 after `Math.trunc`, so 100 was stored as a bill
+ * with a maturity no auction calendar has, and 91.9 was silently turned into 91 -
+ * the customer's own number changed without a word. Stored rows are not put
+ * through this: an imported or historical bill keeps the tenor it was recorded
+ * with, which is why the rule lives at the request boundary and not in
+ * `computeBill`.
+ */
+export const TENOR_CHOICES: readonly number[] = [91, 182, 273, 364];
+
+export function assertTenorInput(value: unknown): number {
+  // A number, not something that becomes one: every other typed field in this file
+  // asks the same, and '91' from a hand-written client is a client to fix, not a
+  // tenor to guess at.
+  const tenor = value;
+  if (typeof tenor !== 'number' || !Number.isFinite(tenor) || !TENOR_CHOICES.includes(tenor)) {
+    throw new ApiError(
+      400,
+      'invalid_tenor',
+      `الأجل لازم يكون واحد من ${TENOR_CHOICES.join(' أو ')} يوم.`,
+    );
+  }
+  return tenor;
+}
+
+/**
+ * The ceiling for a typed yield, in percent a year.
+ *
+ * Egyptian treasury-bill yields have run between roughly 20% and 30% through
+ * 2024-2026, and the app's own market screen shows the same band. 100% is not a
+ * rate anyone is offered: it is the point past which the arithmetic stops being a
+ * price (a one-year bill would sell for half its face) and starts being a way to
+ * make the purchase price vanish and the profit and tax with it.
+ */
+export const YIELD_MAX = 100;
+
+export function assertYieldInput(value: unknown): number {
+  return assertNumber(value, 'yieldRate', { min: 0, exclusiveMin: true, max: YIELD_MAX });
+}
+
 export function validatePrimaryInput(input: PrimaryInput): PrimaryInput {
   return {
     // ح٠٨, row 22: positive, and bounded only by the sanity ceiling. The 25,000 step
@@ -158,7 +222,7 @@ export function validatePrimaryInput(input: PrimaryInput): PrimaryInput {
       exclusiveMin: true,
       max: FACE_VALUE_MAX,
     }),
-    yieldRate: assertNumber(input.yieldRate, 'yieldRate', { min: 0, exclusiveMin: true }),
+    yieldRate: assertYieldInput(input.yieldRate),
     tenorDays: assertNumber(input.tenorDays, 'tenorDays', { min: 0, exclusiveMin: true }),
     taxRate: assertNumber(input.taxRate, 'taxRate', { min: 0, max: 100 }),
   };
@@ -208,6 +272,15 @@ export interface SaleFeeSettings {
   saleMin: number;
   saleMax: number;
   custodyAnnualRate: number;
+  /**
+   * The purchase fee the bill was charged when it was bought. A sale's profit is
+   * measured against what the bill cost, and that includes this fee - it is money
+   * he paid out, not a figure that only exists at maturity. The wallet has always
+   * subtracted it (saleProfit, from the row's stored purchaseFee); the card did
+   * not, and the two screens sat a fee apart.
+   */
+  purchaseRate?: number;
+  purchaseCap?: number;
 }
 
 export const DEFAULT_SALE_FEE_SETTINGS: SaleFeeSettings = {
@@ -215,6 +288,8 @@ export const DEFAULT_SALE_FEE_SETTINGS: SaleFeeSettings = {
   saleMin: SALE_FEE_MIN,
   saleMax: SALE_FEE_MAX,
   custodyAnnualRate: CUSTODY_ANNUAL_RATE,
+  purchaseRate: PURCHASE_FEE_RATE,
+  purchaseCap: PURCHASE_FEE_CAP,
 };
 
 export function secondarySale(raw: SecondaryInput, settings: SaleFeeSettings = DEFAULT_SALE_FEE_SETTINGS): SecondaryResult {
@@ -244,7 +319,17 @@ export function secondarySale(raw: SecondaryInput, settings: SaleFeeSettings = D
   // buyer's, not the seller's.
   const sale = round2(Math.min(Math.max(faceValue * settings.saleRate, settings.saleMin), settings.saleMax));
   const custody = round2((faceValue * settings.custodyAnnualRate * holdingDays) / DAYS_IN_YEAR);
-  const fees = round2(sale + custody);
+  // The purchase fee belongs here: the profit of a sale is what the sale brought
+  // in minus what the bill cost, and the bill cost the price plus this fee. Without
+  // it the card said 125 more than the wallet on a 500,000 bill - the fee he had
+  // already paid, counted on one screen and not on the other.
+  const purchase = round2(
+    Math.min(
+      faceValue * (settings.purchaseRate ?? PURCHASE_FEE_RATE),
+      settings.purchaseCap ?? PURCHASE_FEE_CAP,
+    ),
+  );
+  const fees = round2(sale + custody + purchase);
   const netProfit = grossProfit - taxAmount - fees;
   const periodYieldPercent = originalPurchasePrice > 0 ? (netProfit / originalPurchasePrice) * 100 : 0;
 
