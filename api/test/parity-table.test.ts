@@ -1,4 +1,6 @@
 import { readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { round2, saleProfit, saleNetOf } from '../src/money';
 
@@ -28,9 +30,14 @@ interface BoundaryCase {
 }
 type Case = BillCase | BoundaryCase;
 
-const cases = JSON.parse(
-  readFileSync(new URL('./parity-cases.json', import.meta.url), 'utf8'),
-) as Case[];
+// Strings all the way: this project compiles against the Worker types as well as
+// Node's, and the two disagree about what a URL is, so both a URL argument to
+// readFileSync and `new URL(...)` into fileURLToPath fail to typecheck here.
+const casesPath = join(
+  dirname(fileURLToPath(import.meta.url)),
+  'parity-cases.json',
+);
+const cases = JSON.parse(readFileSync(casesPath, 'utf8')) as Case[];
 
 const DAYS_IN_YEAR = 365;
 const SALE_RATE = 0.0005;
