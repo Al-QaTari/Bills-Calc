@@ -11,6 +11,7 @@ import lastRunSql from '../sql/015_last_run.sql?raw';
 import telegramSql from '../sql/017_telegram_link.sql?raw';
 import subscriptionSql from '../sql/036_subscription_log.sql?raw';
 import snapshotSql from '../sql/049_snapshot_generation.sql?raw';
+import purgeCountsSql from '../sql/067_purge_account_counts.sql?raw';
 import stateBeforeBlockSql from '../sql/062_account_state_before_block.sql?raw';
 import stateBeforeSuspendSql from '../sql/066_account_state_before_suspend.sql?raw';
 import auditReadSql from '../sql/020_admin_audit_read.sql?raw';
@@ -117,6 +118,9 @@ async function seeded() {
     id bigint primary key,
     account_id uuid references accounts(id) on delete cascade
   )`);
+  // The counts are read through this function (067), so the hand-built schema needs
+  // it too. The real-policy test next door is the one that proves it matters.
+  await db.exec(purgeCountsSql);
   await db.query(`insert into accounts (id, google_sub, email, name, state, is_admin, session_version)
     values ($1::uuid, 'sub-admin', 'a@example.com', 'مدير', 'active', true, 1)`, [ADMIN]);
   await db.query(`insert into accounts (id, google_sub, email, name, state, is_admin, session_version, telegram_chat_id)

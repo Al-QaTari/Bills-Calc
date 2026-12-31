@@ -1054,6 +1054,11 @@
     },
     {
       "role": "bills_api",
+      "function": "purge_account_counts",
+      "args": "p_account uuid"
+    },
+    {
+      "role": "bills_api",
       "function": "purge_auth_throttle",
       "args": "p_days integer"
     },
@@ -1232,6 +1237,11 @@
     {
       "name": "notify_subscription_extended_once",
       "args": "p_account uuid, p_until date",
+      "securityDefiner": true
+    },
+    {
+      "name": "purge_account_counts",
+      "args": "p_account uuid",
       "securityDefiner": true
     },
     {

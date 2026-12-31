@@ -459,33 +459,26 @@ export async function patchSubscription(request: Request, env: Env, id: string, 
  * sentence (409 and 503); nothing is sent in either case.
  */
 /**
- * Every table that holds something belonging to one account. Deleting the
- * accounts row takes them all with it through the foreign keys, and the list is
- * here so the answer can say what went and so a test can assert each one by name
- * rather than trusting the cascade.
+ * What the purge is about to remove, table by table.
+ *
+ * Read through `purge_account_counts` (sql/067) and not with a plain select: the
+ * transaction below carries the ADMIN's app.account_id, and seven of these nine
+ * tables no longer give the admin an exemption in their policy (002, 011, 015, 026,
+ * 027). Counting them here returned zero for every row the cascade was about to
+ * delete, so the panel said a purge removed nothing while it removed everything.
+ * The function is security definer and sees the rows the policies hide from the
+ * admin, which is what a report of what the admin just deleted needs.
  */
-const PURGE_TABLES: ReadonlyArray<readonly [string, string]> = [
-  ['bills', 'tbill_purchases'],
-  ['sessions', 'sessions'],
-  ['accessCodes', 'access_codes'],
-  ['notifications', 'notifications'],
-  ['subscriptionLog', 'subscription_log'],
-  ['telegramLinkCodes', 'telegram_link_codes'],
-  ['deletedBillExports', 'deleted_bill_exports'],
-  ['calcLastRun', 'calc_last_run'],
-  ['snapshotGeneration', 'snapshot_generation'],
-];
-
-async function countOwned(tx: Sql, accountId: string): Promise<Record<string, number>> {
-  const counts: Record<string, number> = {};
-  for (const [label, table] of PURGE_TABLES) {
-    const rows = await tx.unsafe<{ n: string }[]>(
-      `select count(*)::text as n from ${table} where account_id = $1::uuid`,
-      [accountId],
-    );
-    counts[label] = Number(rows[0]?.n ?? 0);
-  }
-  return counts;
+async function purgeCounts(tx: Sql, accountId: string): Promise<Record<string, number>> {
+  const rows = await tx.unsafe<{ counts: Record<string, number> | null }[]>(
+    // A database that has not run 067 yet has no such function: the purge must
+    // still delete, so it answers with no counts rather than failing the request.
+    `select case when to_regprocedure('purge_account_counts(uuid)') is null
+                 then '{}'::jsonb
+                 else purge_account_counts($1::uuid) end as counts`,
+    [accountId],
+  );
+  return rows[0]?.counts ?? {};
 }
 
 /**
@@ -531,7 +524,7 @@ export async function postPurgeAccount(
     if (typed !== target.name.trim()) {
       throw new ApiError(400, 'confirm_name_mismatch', 'اكتب اسم الحساب كما هو بالضبط.');
     }
-    const removed = await countOwned(tx, accountId);
+    const removed = await purgeCounts(tx, accountId);
     await tx.unsafe(
       `insert into admin_audit (actor_id, action, target_id) values ($1::uuid, $2, null)`,
       [session.account.id, `account_purged:${accountId}`],
