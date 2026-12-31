@@ -97,7 +97,7 @@ describe('secondary sale, against the Python reference values', () => {
     // No tax on a loss, but the fees are still charged, the purchase fee included.
     expect(r.netProfit).toBeCloseTo(
       r.grossProfit - r.saleFee - r.custodyFee - purchaseFee(100_000),
-      6,
+      2,
     );
   });
 
@@ -196,7 +196,10 @@ describe('the secondary yields are bounded like the primary ones', () => {
     // 100,000 x 0.00025 = 25.
     expect(r.purchaseFee).toBe(25);
     expect(r.feesTotal).toBeCloseTo(r.saleFee + r.custodyFee + r.purchaseFee, 6);
-    expect(r.netProfit).toBeCloseTo(r.grossProfit - r.taxAmount - r.feesTotal, 6);
+    // netProfit is one subtraction rounded once to the piastre now (the same
+    // call the wallet makes), so it agrees with the parts to two decimals, not
+    // to the last bit of a double.
+    expect(r.netProfit).toBeCloseTo(r.grossProfit - r.taxAmount - r.feesTotal, 2);
   });
 });
 
@@ -278,9 +281,11 @@ describe('the secondary sale fees', () => {
       custodyFee: card.custodyFee,
       saleFee: card.saleFee,
     });
-    // A piaster at most: the card rounds once at the end, the wallet rounds each
-    // part as it stores it.
-    expect(Math.abs(card.netProfit - wallet)).toBeLessThan(0.01);
+    // Not "a piaster at most": the card now calls the wallet's own function with
+    // the same parts, so the two are one number and not two that happen to be
+    // close. This was a tolerance of 0.01 until the card's profit stopped being
+    // a different subtraction.
+    expect(card.netProfit).toBe(wallet);
     // And the purchase fee is in the card's own fee total, so the two lines on the
     // card add up to the headline.
     expect(card.feesTotal).toBeCloseTo(card.saleFee + card.custodyFee + 125, 2);
@@ -296,7 +301,7 @@ describe('the secondary sale fees', () => {
     );
     expect(r.netProfit).toBeCloseTo(
       r.grossProfit - r.taxAmount - r.saleFee - r.custodyFee - purchaseFee(base.faceValue),
-      6,
+      2,
     );
   });
 });

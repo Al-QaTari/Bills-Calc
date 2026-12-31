@@ -347,7 +347,17 @@ export function secondarySale(raw: SecondaryInput, settings: SaleFeeSettings = D
           ),
         );
   const fees = round2(sale + custody + purchase);
-  const netProfit = grossProfit - taxAmount - fees;
+  // The same function the wallet calls for a sold bill (saleProfit, below), with
+  // the same parts: one subtraction, rounded once at the end. The card used to
+  // subtract `fees`, a sum of rounded parts, from an unrounded gross - so the
+  // card and the wallet could land a piastre apart on the same sale.
+  const netProfit = saleProfit({
+    saleNet: saleNetOf(salePrice, taxAmount),
+    purchasePrice: originalPurchasePrice,
+    purchaseFee: purchase,
+    custodyFee: custody,
+    saleFee: sale,
+  });
   const periodYieldPercent = originalPurchasePrice > 0 ? (netProfit / originalPurchasePrice) * 100 : 0;
 
   return {

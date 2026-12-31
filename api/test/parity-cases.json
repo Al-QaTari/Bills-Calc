@@ -1,0 +1,452 @@
+[
+ {
+  "kind": "bill",
+  "faceValue": 100000,
+  "tenor": 91,
+  "originalYield": 24.96,
+  "holdingDays": 45,
+  "secondaryYield": 24.96,
+  "taxRate": 20.0,
+  "tag": "sold mid-tenor"
+ },
+ {
+  "kind": "bill",
+  "faceValue": 100000,
+  "tenor": 182,
+  "originalYield": 25.13,
+  "holdingDays": 91,
+  "secondaryYield": 25.13,
+  "taxRate": 20.0,
+  "tag": "sold mid-tenor"
+ },
+ {
+  "kind": "bill",
+  "faceValue": 100000,
+  "tenor": 273,
+  "originalYield": 25.125,
+  "holdingDays": 136,
+  "secondaryYield": 25.125,
+  "taxRate": 20.0,
+  "tag": "sold mid-tenor"
+ },
+ {
+  "kind": "bill",
+  "faceValue": 100000,
+  "tenor": 364,
+  "originalYield": 20.0,
+  "holdingDays": 182,
+  "secondaryYield": 20.0,
+  "taxRate": 20.0,
+  "tag": "sold mid-tenor"
+ },
+ {
+  "kind": "bill",
+  "faceValue": 250000,
+  "tenor": 91,
+  "originalYield": 13.375,
+  "holdingDays": 45,
+  "secondaryYield": 13.375,
+  "taxRate": 20.0,
+  "tag": "sold mid-tenor"
+ },
+ {
+  "kind": "bill",
+  "faceValue": 250000,
+  "tenor": 182,
+  "originalYield": 18.75,
+  "holdingDays": 91,
+  "secondaryYield": 18.75,
+  "taxRate": 20.0,
+  "tag": "sold mid-tenor"
+ },
+ {
+  "kind": "bill",
+  "faceValue": 250000,
+  "tenor": 273,
+  "originalYield": 27.5,
+  "holdingDays": 136,
+  "secondaryYield": 27.5,
+  "taxRate": 20.0,
+  "tag": "sold mid-tenor"
+ },
+ {
+  "kind": "bill",
+  "faceValue": 250000,
+  "tenor": 364,
+  "originalYield": 22.225,
+  "holdingDays": 182,
+  "secondaryYield": 22.225,
+  "taxRate": 20.0,
+  "tag": "sold mid-tenor"
+ },
+ {
+  "kind": "bill",
+  "faceValue": 500000,
+  "tenor": 91,
+  "originalYield": 24.96,
+  "holdingDays": 45,
+  "secondaryYield": 24.96,
+  "taxRate": 20.0,
+  "tag": "sold mid-tenor"
+ },
+ {
+  "kind": "bill",
+  "faceValue": 500000,
+  "tenor": 182,
+  "originalYield": 25.13,
+  "holdingDays": 91,
+  "secondaryYield": 25.13,
+  "taxRate": 20.0,
+  "tag": "sold mid-tenor"
+ },
+ {
+  "kind": "bill",
+  "faceValue": 500000,
+  "tenor": 273,
+  "originalYield": 25.125,
+  "holdingDays": 136,
+  "secondaryYield": 25.125,
+  "taxRate": 20.0,
+  "tag": "sold mid-tenor"
+ },
+ {
+  "kind": "bill",
+  "faceValue": 500000,
+  "tenor": 364,
+  "originalYield": 20.0,
+  "holdingDays": 182,
+  "secondaryYield": 20.0,
+  "taxRate": 20.0,
+  "tag": "sold mid-tenor"
+ },
+ {
+  "kind": "bill",
+  "faceValue": 1000000,
+  "tenor": 91,
+  "originalYield": 13.375,
+  "holdingDays": 45,
+  "secondaryYield": 13.375,
+  "taxRate": 20.0,
+  "tag": "sold mid-tenor"
+ },
+ {
+  "kind": "bill",
+  "faceValue": 1000000,
+  "tenor": 182,
+  "originalYield": 18.75,
+  "holdingDays": 91,
+  "secondaryYield": 18.75,
+  "taxRate": 20.0,
+  "tag": "sold mid-tenor"
+ },
+ {
+  "kind": "bill",
+  "faceValue": 1000000,
+  "tenor": 273,
+  "originalYield": 27.5,
+  "holdingDays": 136,
+  "secondaryYield": 27.5,
+  "taxRate": 20.0,
+  "tag": "sold mid-tenor"
+ },
+ {
+  "kind": "bill",
+  "faceValue": 1000000,
+  "tenor": 364,
+  "originalYield": 22.225,
+  "holdingDays": 182,
+  "secondaryYield": 22.225,
+  "taxRate": 20.0,
+  "tag": "sold mid-tenor"
+ },
+ {
+  "kind": "bill",
+  "faceValue": 2500000,
+  "tenor": 91,
+  "originalYield": 24.96,
+  "holdingDays": 45,
+  "secondaryYield": 24.96,
+  "taxRate": 20.0,
+  "tag": "sold mid-tenor"
+ },
+ {
+  "kind": "bill",
+  "faceValue": 2500000,
+  "tenor": 182,
+  "originalYield": 25.13,
+  "holdingDays": 91,
+  "secondaryYield": 25.13,
+  "taxRate": 20.0,
+  "tag": "sold mid-tenor"
+ },
+ {
+  "kind": "bill",
+  "faceValue": 2500000,
+  "tenor": 273,
+  "originalYield": 25.125,
+  "holdingDays": 136,
+  "secondaryYield": 25.125,
+  "taxRate": 20.0,
+  "tag": "sold mid-tenor"
+ },
+ {
+  "kind": "bill",
+  "faceValue": 2500000,
+  "tenor": 364,
+  "originalYield": 20.0,
+  "holdingDays": 182,
+  "secondaryYield": 20.0,
+  "taxRate": 20.0,
+  "tag": "sold mid-tenor"
+ },
+ {
+  "kind": "bill",
+  "faceValue": 5300000,
+  "tenor": 91,
+  "originalYield": 13.375,
+  "holdingDays": 45,
+  "secondaryYield": 13.375,
+  "taxRate": 20.0,
+  "tag": "sold mid-tenor"
+ },
+ {
+  "kind": "bill",
+  "faceValue": 5300000,
+  "tenor": 182,
+  "originalYield": 18.75,
+  "holdingDays": 91,
+  "secondaryYield": 18.75,
+  "taxRate": 20.0,
+  "tag": "sold mid-tenor"
+ },
+ {
+  "kind": "bill",
+  "faceValue": 5300000,
+  "tenor": 273,
+  "originalYield": 27.5,
+  "holdingDays": 136,
+  "secondaryYield": 27.5,
+  "taxRate": 20.0,
+  "tag": "sold mid-tenor"
+ },
+ {
+  "kind": "bill",
+  "faceValue": 5300000,
+  "tenor": 364,
+  "originalYield": 22.225,
+  "holdingDays": 182,
+  "secondaryYield": 22.225,
+  "taxRate": 20.0,
+  "tag": "sold mid-tenor"
+ },
+ {
+  "kind": "bill",
+  "faceValue": 10000000,
+  "tenor": 91,
+  "originalYield": 24.96,
+  "holdingDays": 45,
+  "secondaryYield": 24.96,
+  "taxRate": 20.0,
+  "tag": "sold mid-tenor"
+ },
+ {
+  "kind": "bill",
+  "faceValue": 10000000,
+  "tenor": 182,
+  "originalYield": 25.13,
+  "holdingDays": 91,
+  "secondaryYield": 25.13,
+  "taxRate": 20.0,
+  "tag": "sold mid-tenor"
+ },
+ {
+  "kind": "bill",
+  "faceValue": 10000000,
+  "tenor": 273,
+  "originalYield": 25.125,
+  "holdingDays": 136,
+  "secondaryYield": 25.125,
+  "taxRate": 20.0,
+  "tag": "sold mid-tenor"
+ },
+ {
+  "kind": "bill",
+  "faceValue": 10000000,
+  "tenor": 364,
+  "originalYield": 20.0,
+  "holdingDays": 182,
+  "secondaryYield": 20.0,
+  "taxRate": 20.0,
+  "tag": "sold mid-tenor"
+ },
+ {
+  "kind": "bill",
+  "faceValue": 25000000,
+  "tenor": 91,
+  "originalYield": 13.375,
+  "holdingDays": 45,
+  "secondaryYield": 13.375,
+  "taxRate": 20.0,
+  "tag": "sold mid-tenor"
+ },
+ {
+  "kind": "bill",
+  "faceValue": 25000000,
+  "tenor": 182,
+  "originalYield": 18.75,
+  "holdingDays": 91,
+  "secondaryYield": 18.75,
+  "taxRate": 20.0,
+  "tag": "sold mid-tenor"
+ },
+ {
+  "kind": "bill",
+  "faceValue": 25000000,
+  "tenor": 273,
+  "originalYield": 27.5,
+  "holdingDays": 136,
+  "secondaryYield": 27.5,
+  "taxRate": 20.0,
+  "tag": "sold mid-tenor"
+ },
+ {
+  "kind": "bill",
+  "faceValue": 25000000,
+  "tenor": 364,
+  "originalYield": 22.225,
+  "holdingDays": 182,
+  "secondaryYield": 22.225,
+  "taxRate": 20.0,
+  "tag": "sold mid-tenor"
+ },
+ {
+  "kind": "bill",
+  "faceValue": 750000,
+  "tenor": 273,
+  "originalYield": 19.875,
+  "holdingDays": 30,
+  "secondaryYield": 21.125,
+  "taxRate": 20.5,
+  "tag": "tax 20.5%"
+ },
+ {
+  "kind": "bill",
+  "faceValue": 1250000,
+  "tenor": 182,
+  "originalYield": 26.5,
+  "holdingDays": 90,
+  "secondaryYield": 24.0,
+  "taxRate": 22.0,
+  "tag": "tax 22%"
+ },
+ {
+  "kind": "bill",
+  "faceValue": 3000000,
+  "tenor": 364,
+  "originalYield": 21.0,
+  "holdingDays": 300,
+  "secondaryYield": 20.0,
+  "taxRate": 15.0,
+  "tag": "tax 15%"
+ },
+ {
+  "kind": "bill",
+  "faceValue": 4250000,
+  "tenor": 91,
+  "originalYield": 28.25,
+  "holdingDays": 10,
+  "secondaryYield": 27.0,
+  "taxRate": 20.0,
+  "tag": "ten-day hold"
+ },
+ {
+  "kind": "bill",
+  "faceValue": 5000000,
+  "tenor": 182,
+  "originalYield": 23.75,
+  "holdingDays": 181,
+  "secondaryYield": 23.75,
+  "taxRate": 20.0,
+  "tag": "one day to maturity"
+ },
+ {
+  "kind": "boundary",
+  "rawValue": 0.005,
+  "tag": "half piastre"
+ },
+ {
+  "kind": "boundary",
+  "rawValue": 0.015,
+  "tag": "half piastre"
+ },
+ {
+  "kind": "boundary",
+  "rawValue": 0.025,
+  "tag": "half piastre"
+ },
+ {
+  "kind": "boundary",
+  "rawValue": 1.005,
+  "tag": "half piastre"
+ },
+ {
+  "kind": "boundary",
+  "rawValue": 2.675,
+  "tag": "half piastre"
+ },
+ {
+  "kind": "boundary",
+  "rawValue": 10.005,
+  "tag": "half piastre"
+ },
+ {
+  "kind": "boundary",
+  "rawValue": 84.2225,
+  "tag": "half piastre"
+ },
+ {
+  "kind": "boundary",
+  "rawValue": 246129.735,
+  "tag": "half piastre"
+ },
+ {
+  "kind": "boundary",
+  "rawValue": 4222.455,
+  "tag": "half piastre"
+ },
+ {
+  "kind": "boundary",
+  "rawValue": 84222.455,
+  "tag": "half piastre"
+ },
+ {
+  "kind": "boundary",
+  "rawValue": 4989507.715,
+  "tag": "half piastre"
+ },
+ {
+  "kind": "boundary",
+  "rawValue": 5300000.005,
+  "tag": "half piastre"
+ },
+ {
+  "kind": "boundary",
+  "rawValue": -0.005,
+  "tag": "half piastre"
+ },
+ {
+  "kind": "boundary",
+  "rawValue": -1.005,
+  "tag": "half piastre"
+ },
+ {
+  "kind": "boundary",
+  "rawValue": -246129.735,
+  "tag": "half piastre"
+ },
+ {
+  "kind": "boundary",
+  "rawValue": -62.0985,
+  "tag": "half piastre"
+ }
+]
