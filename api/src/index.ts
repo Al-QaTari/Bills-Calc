@@ -21,6 +21,7 @@ import {
   postApprove,
   postBlock,
   postUnblock,
+  postPurgeAccount,
   postIssueCode,
   postReject,
   postRemind,
@@ -161,6 +162,11 @@ export const routes: Route[] = [
     method: 'POST',
     pattern: /^\/v1\/admin\/accounts\/([^/]+)\/unblock$/,
     handler: (r, env, p, ctx) => postUnblock(r, env, p.id ?? '', ctx),
+  },
+  {
+    method: 'POST',
+    pattern: /^\/v1\/admin\/accounts\/([^/]+)\/purge$/,
+    handler: (r, env, p, ctx) => postPurgeAccount(r, env, p.id ?? '', ctx),
   },
   {
     method: 'POST',

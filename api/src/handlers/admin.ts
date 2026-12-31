@@ -458,6 +458,92 @@ export async function patchSubscription(request: Request, env: Env, id: string, 
  * with no linked chat, or a server with no bot token, answers with its own
  * sentence (409 and 503); nothing is sent in either case.
  */
+/**
+ * Every table that holds something belonging to one account. Deleting the
+ * accounts row takes them all with it through the foreign keys, and the list is
+ * here so the answer can say what went and so a test can assert each one by name
+ * rather than trusting the cascade.
+ */
+const PURGE_TABLES: ReadonlyArray<readonly [string, string]> = [
+  ['bills', 'tbill_purchases'],
+  ['sessions', 'sessions'],
+  ['accessCodes', 'access_codes'],
+  ['notifications', 'notifications'],
+  ['subscriptionLog', 'subscription_log'],
+  ['telegramLinkCodes', 'telegram_link_codes'],
+  ['deletedBillExports', 'deleted_bill_exports'],
+  ['calcLastRun', 'calc_last_run'],
+  ['snapshotGeneration', 'snapshot_generation'],
+];
+
+async function countOwned(tx: Sql, accountId: string): Promise<Record<string, number>> {
+  const counts: Record<string, number> = {};
+  for (const [label, table] of PURGE_TABLES) {
+    const rows = await tx.unsafe<{ n: string }[]>(
+      `select count(*)::text as n from ${table} where account_id = $1::uuid`,
+      [accountId],
+    );
+    counts[label] = Number(rows[0]?.n ?? 0);
+  }
+  return counts;
+}
+
+/**
+ * POST /v1/admin/accounts/{id}/purge: delete a customer and everything he owns.
+ *
+ * One transaction, no undo. The admin types the account's display name and the
+ * name has to match exactly, character for character, before anything is deleted:
+ * this is the one action in the panel that cannot be taken back, and a mis-tap on
+ * a row must not be enough to end a customer's ledger.
+ *
+ * The owner's own account is refused here and not only in the screen - the screen
+ * can be bypassed with a request, this cannot. The audit row is written with no
+ * target_id, because that column is a foreign key to the row being deleted and
+ * would vanish with it; the id stays in the action text so the deletion is still
+ * answerable later.
+ */
+export async function postPurgeAccount(
+  request: Request,
+  env: Env,
+  id: string,
+  ctx: RequestContext,
+): Promise<Response> {
+  const session = await requireSession(request, env, ctx);
+  requireAdmin(session);
+  const accountId = uuidParam(id);
+  if (accountId === session.account.id) {
+    throw new ApiError(400, 'cannot_delete_self', 'لا يمكن حذف حسابك أنت.');
+  }
+
+  const body = await readJson<{ confirm?: string }>(request);
+  const typed = (body?.confirm ?? '').trim();
+
+  const result = await withAccount(ctx.db(), session.account.id, async (tx) => {
+    const rows = await tx.unsafe<{ name: string; is_admin: boolean }[]>(
+      `select name, is_admin from accounts where id = $1::uuid for update`,
+      [accountId],
+    );
+    const target = rows[0];
+    if (!target) return null;
+    if (target.is_admin) {
+      throw new ApiError(400, 'cannot_delete_admin', 'حساب المدير لا يُحذف.');
+    }
+    if (typed !== target.name.trim()) {
+      throw new ApiError(400, 'confirm_name_mismatch', 'اكتب اسم الحساب كما هو بالضبط.');
+    }
+    const removed = await countOwned(tx, accountId);
+    await tx.unsafe(
+      `insert into admin_audit (actor_id, action, target_id) values ($1::uuid, $2, null)`,
+      [session.account.id, `account_purged:${accountId}`],
+    );
+    await tx.unsafe(`delete from accounts where id = $1::uuid and is_admin = false`, [accountId]);
+    return { name: target.name, removed };
+  });
+
+  if (!result) throw new ApiError(404, 'account_not_found', 'الحساب غير موجود.');
+  return json({ ok: true, name: result.name, removed: result.removed });
+}
+
 export async function postRemind(request: Request, env: Env, id: string, ctx: RequestContext): Promise<Response> {
   const session = await requireSession(request, env, ctx);
   requireAdmin(session);
