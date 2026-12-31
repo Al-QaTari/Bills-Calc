@@ -79,10 +79,18 @@ const stylesXml = `${xml}<styleSheet xmlns="${sheetSchema}">`
   + '<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>'
   + '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>'
   + '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
+  // Every cell is centred, horizontally and vertically. The three styles below
+  // are the only cell styles the sheet uses, so centring them centres the whole
+  // sheet - and a cell that carries no style at all is centred too, by the same
+  // alignment on the default. The header stays distinguishable by its weight,
+  // not by where its text sits.
   + '<cellXfs count="3">'
-  + '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
-  + `<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/>`
-  + `<xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>`
+  + `<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>`
+  // The header wraps: several of the Arabic labels («تاريخ الاستحقاق الفعلي»)
+  // are wider than their columns, and centred without wrapping they ran into
+  // the cell beside them. Two lines fit the height set on the header row.
+  + `<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>`
+  + `<xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>`
   + '</cellXfs>'
   + '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>'
   + '</styleSheet>';
@@ -91,7 +99,9 @@ export function billsXlsx(rows: BillRow[]): Uint8Array<ArrayBuffer> {
   const data = [CSV_HEADERS, ...rows.map(billSheetCells)];
   const cells = data.map((row, i) => {
     const header = i === 0;
-    return `<row r="${i + 1}">${row.map((value, col) => {
+    // The header row is taller so its wrapped labels have two lines to sit in.
+    const rowOpen = header ? `<row r="1" ht="32" customHeight="1">` : `<row r="${i + 1}">`;
+    return `${rowOpen}${row.map((value, col) => {
       if (value === null) return '';
       const index = `${columnLetter(col)}${i + 1}`;
       const style = header ? STYLE_HEADER : MONEY_COLUMNS.has(col) ? STYLE_MONEY : 0;

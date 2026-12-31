@@ -79,7 +79,23 @@ describe('item 12 xlsx layout', () => {
     // A date column keeps the default style: only money is formatted.
     expect(sheet).toContain('<c r="B2" t="inlineStr">');
     expect(files['xl/styles.xml']).toContain('<numFmt numFmtId="164" formatCode="#,##0.00"/>');
-    expect(files['xl/styles.xml']).toContain('<xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>');
+    expect(files['xl/styles.xml']).toContain(
+      '<xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>',
+    );
+    // Every cell style is centred, so every cell in the sheet is centred
+    // whatever style it lands on - the three cellXfs are the only ones the
+    // sheet uses, and a cell with no `s` attribute takes the first of them.
+    const stylesPart = files['xl/styles.xml'] ?? '';
+    expect(stylesPart.match(/horizontal="center"/g) ?? []).toHaveLength(3);
+  });
+
+  it('gives the header row the height its wrapped labels need', () => {
+    // Several headers are wider than their columns; the header style wraps and
+    // the row is tall enough for two lines, or the second line is cut off.
+    expect(files['xl/styles.xml']).toContain('wrapText="1"');
+    expect(sheet).toContain('<row r="1" ht="32" customHeight="1">');
+    // The data rows keep the default height.
+    expect(sheet).toMatch(/<row r="2">/);
   });
 
   it('declares the styles part in the package and in the workbook relationships', () => {
@@ -88,7 +104,7 @@ describe('item 12 xlsx layout', () => {
   });
 
   it('keeps every row it was given', () => {
-    const rows = [...sheet.matchAll(/<row r="(\d+)">/g)].map((match) => Number(match[1]));
+    const rows = [...sheet.matchAll(/<row r="(\d+)"[^>]*>/g)].map((match) => Number(match[1]));
     expect(rows).toEqual([1, 2]);
     expect(billsXlsx([row(), row({ id: '8' })]).byteLength).toBeGreaterThan(0);
   });
