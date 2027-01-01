@@ -11,15 +11,15 @@
     "test:all": "node scripts/test-all.mjs"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "5.20261214.1",
-    "@electric-sql/pglite": "0.6.3",
+    "@cloudflare/workers-types": "5.20261227.1",
+    "@electric-sql/pglite": "0.6.4",
     "@types/node": "26.6.12",
-    "typescript": "7.0.2",
+    "typescript": "7.1.2",
     "vitest": "5.1.2",
-    "wrangler": "4.173.1"
+    "wrangler": "4.177.0"
   },
   "dependencies": {
     "fflate": "^0.8.4",
-    "postgres": "^4.3.0"
+    "postgres": "^4.4.0"
   }
 }
