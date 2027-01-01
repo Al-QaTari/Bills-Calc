@@ -95,4 +95,42 @@ live('the purge counts, under the real policies', () => {
     expect(Number(left.rows[0]!.n)).toBe(0);
     await db.close();
   });
+
+  it('still deletes on a database that has not run 067, and answers without counts', async () => {
+    const db = await isolated({ except: ['067_purge_account_counts.sql'] });
+    const fn = await db.query<{ n: number }>(
+      `select count(*)::int as n from pg_proc where proname = 'purge_account_counts'`,
+    );
+    expect(Number(fn.rows[0]!.n)).toBe(0);
+    await db.query(
+      `insert into accounts (id, google_sub, email, name, state, is_admin, session_version)
+       values ($1::uuid, 'sub-admin', 'a@example.com', 'مدير', 'active', true, 1)`,
+      [ADMIN],
+    );
+    await db.query(
+      `insert into accounts (id, google_sub, email, name, state, is_admin, session_version)
+       values ($1::uuid, 'sub-user', 'u@example.com', 'عميل', 'active', false, 1)`,
+      [USER],
+    );
+    await db.query(`insert into sessions (id, account_id, user_agent) values ($1::uuid, $2::uuid, 'x')`, [SESSION, ADMIN]);
+    await db.exec('set role bills_api');
+    const ctx = { db: () => pgliteSql(db) } as unknown as RequestContext;
+    const { token } = await signSession({ sub: ADMIN, sid: SESSION, sv: 1 }, SECRET);
+    const request = new Request(`https://api.example.com/v1/admin/accounts/${USER}/purge`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ confirm: 'عميل' }),
+    });
+    // The whole point: this must not throw, and the row must be gone. It threw
+    // "function purge_account_counts(uuid) does not exist" before the fix.
+    const response = await postPurgeAccount(request, env, USER, ctx);
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { ok: boolean; removed: Record<string, number> };
+    expect(body.ok).toBe(true);
+    expect(body.removed).toEqual({});
+    await db.exec('reset role');
+    const left = await db.query<{ n: number }>('select count(*)::int as n from accounts where id = $1::uuid', [USER]);
+    expect(Number(left.rows[0]!.n)).toBe(0);
+    await db.close();
+  });
 });

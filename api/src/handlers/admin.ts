@@ -470,12 +470,17 @@ export async function patchSubscription(request: Request, env: Env, id: string, 
  * admin, which is what a report of what the admin just deleted needs.
  */
 async function purgeCounts(tx: Sql, accountId: string): Promise<Record<string, number>> {
+  // Asked in its own statement, on purpose. A `case when to_regprocedure(...) is
+  // null ... else purge_account_counts(...)` does not work: Postgres resolves the
+  // function name when the statement is parsed, before the case is evaluated, so on
+  // a database that has not run 067 yet the whole purge threw "function
+  // purge_account_counts(uuid) does not exist" and deleted nothing.
+  const present = await tx.unsafe<{ present: boolean }[]>(
+    `select to_regprocedure('purge_account_counts(uuid)') is not null as present`,
+  );
+  if (present[0]?.present !== true) return {};
   const rows = await tx.unsafe<{ counts: Record<string, number> | null }[]>(
-    // A database that has not run 067 yet has no such function: the purge must
-    // still delete, so it answers with no counts rather than failing the request.
-    `select case when to_regprocedure('purge_account_counts(uuid)') is null
-                 then '{}'::jsonb
-                 else purge_account_counts($1::uuid) end as counts`,
+    `select purge_account_counts($1::uuid) as counts`,
     [accountId],
   );
   return rows[0]?.counts ?? {};
