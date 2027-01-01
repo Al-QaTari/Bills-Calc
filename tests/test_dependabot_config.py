@@ -39,12 +39,37 @@ def test_each_block_is_monthly_and_points_at_its_own_directory():
 
 
 def test_major_updates_ignored_everywhere():
+    """كل نظام بيستثني الـmajor، وأي استثناء تاني لازم يكون مذكور هنا بالاسم."""
+    allowed_extra = {"numpy"}
     for name, block in _blocks().items():
         ignored = block["ignore"]
-        assert [i["dependency-name"] for i in ignored] == ["*"], name
-        assert [i["update-types"] for i in ignored] == [
-            ["version-update:semver-major"]
-        ], name
+        majors = [
+            entry
+            for entry in ignored
+            if entry.get("dependency-name") == "*"
+            and "version-update:semver-major" in (entry.get("update-types") or [])
+        ]
+        assert len(majors) == 1, name
+        # استثناء صامت لنسخة معينة مش مسموح: أي اسم غير "*" لازم يكون في
+        # القائمة المسموحة فوق، وإلا الاختبار بيفشل بدل ما يعدّي في صمت.
+        assert {
+            entry.get("dependency-name")
+            for entry in ignored
+            if entry.get("dependency-name") != "*"
+        } <= allowed_extra, name
+
+
+def test_numpy_is_held_below_the_python_312_floor():
+    """numpy 2.5 وطالع بيطلب Python >=3.12 (بيانات PyPI)، والـCI بيشغّل 3.11."""
+    held = [
+        entry
+        for entry in _blocks()["pip"]["ignore"]
+        if entry.get("dependency-name") == "numpy"
+    ]
+    assert len(held) == 1, "the numpy hold must be one entry in the pip block"
+    assert held[0]["versions"] == [">=2.5"], held[0]
+    # مش استثناء لتحديثات الأمان: القيد على النسخة بس.
+    assert "update-types" not in held[0], held[0]
 
 
 def test_file_uses_lf_and_is_utf8():
