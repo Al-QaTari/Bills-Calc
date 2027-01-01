@@ -1,31 +1,47 @@
-# تحديثات Dependabot الشهرية: اعتمادات بايثون وأكشنز GitHub
-# التحديثات الكبيرة (major) مستثناة عمداً لأنها ممكن تكسر التطبيق (مثل SQLAlchemy وredis وplotly).
-# التحديثات الصغيرة والأمنية بتفضل شغالة.
+# تحديثات Dependabot: بايثون وأكشنز GitHub ومكتبات الـWorker في api/.
+#
+# الشكل ده مقصود (2027-01-02):
+# - الصغير والباتش بيوصلوا في PR واحد لكل نظام بيئي، مش خمس PRs لنفس المجلد.
+# - سقف صغير للـPRs المفتوحة، فمافيش شهر كامل بينزل مرة واحدة.
+# - numpy من 2.5 وطالع عايز Python 3.12، والـCI عندنا 3.11، فالنسخ دي مستثناة
+#   لحد ما نرفع البايثون.
+# - التحديثات الأمنية مش خاضعة للسقف ولا للاستثناءات: GitHub بيفتحها لوحده.
 version: 2
 updates:
   - package-ecosystem: "pip"
     directory: "/"
     schedule:
       interval: "monthly"
+    open-pull-requests-limit: 3
+    groups:
+      python-minor-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
     ignore:
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
+      # numpy 2.5+ requires Python >=3.12 (PyPI metadata); CI runs 3.11.
+      - dependency-name: "numpy"
+        versions: [">=2.5"]
 
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "monthly"
+    open-pull-requests-limit: 3
+    groups:
+      actions-minor-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
     ignore:
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
 
-  # Item 9: the Worker's own dependencies, which nothing watched before. Grouped by
-  # update type so a month of patches arrives as one pull request instead of nine,
-  # and majors stay excluded for the same reason as above: they break things.
   - package-ecosystem: "npm"
     directory: "/api"
     schedule:
       interval: "monthly"
+    open-pull-requests-limit: 3
     groups:
       api-minor-patch:
         patterns: ["*"]
