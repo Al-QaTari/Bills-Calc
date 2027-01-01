@@ -6,7 +6,7 @@ pillow==13.0.0                 # تبعية streamlit للصور: 13 أول نس
 pandas==2.3.1                  # Data processing (معالجة البيانات)
 pytz==2024.2                   # Time zones (المناطق الزمنية)
 pydantic==2.14.4               # Input validation and models (التحقق من المدخلات والنماذج)
-python-dotenv==1.2.4           # Environment variables loading (تحميل متغيرات البيئة)
+python-dotenv==1.2.5           # Environment variables loading (تحميل متغيرات البيئة)
 requests==2.34.2               # HTTP requests (طلبات HTTP)
 argon2-cffi==25.1.0            # Hashing لكلمات مرور اللوحة والدفتر (argon2)
 # =============================================================================
