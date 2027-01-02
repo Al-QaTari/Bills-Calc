@@ -10,6 +10,13 @@ import { daysBetween, netAfterFees, netAtMaturity, round2, saleProfit } from './
  */
 
 export interface BillRow {
+  /**
+   * The number the app shows: the bill's rank by id among this account's live bills.
+   * That is the same order the web wallet numbers by (ledger.py number_rows sorts by
+   * id), so both screens show the same number for the same bill, and deleting one
+   * closes the gap on both.
+   */
+  position: number;
   id: string;
   createdAt: string;
   updatedAt: string;
@@ -64,6 +71,8 @@ export interface LedgerEntryView {
  */
 export interface WalletBillView {
   id: string;
+  /** The number the app shows, from the server. */
+  no: number;
   version: number;
   faceValue: number;
   tenorDays: number;
@@ -141,6 +150,7 @@ function realizedNet(row: BillRow): number | null {
 export function walletBill(row: BillRow): WalletBillView {
   return {
     id: row.id,
+    no: row.position,
     version: row.version,
     faceValue: row.faceValue,
     tenorDays: row.tenorDays,

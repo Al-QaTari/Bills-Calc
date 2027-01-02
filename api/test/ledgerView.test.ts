@@ -16,6 +16,7 @@ const TODAY = '2026-12-11';
 function bill(overrides: Partial<BillRow> = {}): BillRow {
   return {
     id: 'b1',
+    position: 1,
     createdAt: '2026-12-10T10:00:00Z',
     updatedAt: '2026-12-10T10:00:00Z',
     faceValue: 500_000,

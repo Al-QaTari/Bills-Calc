@@ -63,6 +63,7 @@ const BILL_COLUMNS = `
 
 interface RawBill {
   id: string;
+  position: number;
   created_at: string;
   updated_at: string;
   face_value: number;
@@ -122,6 +123,7 @@ export function toBillRow(raw: RawBill): BillRow {
     salePrice: raw.sale_price,
     saleTax: raw.sale_tax,
     saleNet: raw.sale_net,
+    position: raw.position,
     saleFee: raw.sale_fee,
     actualProceeds: raw.actual_proceeds,
     confirmedFields: raw.confirmed_fields,
@@ -131,7 +133,9 @@ export function toBillRow(raw: RawBill): BillRow {
 
 export async function loadBills(tx: Sql, accountId: string): Promise<BillRow[]> {
   const rows = await tx.unsafe<RawBill[]>(
-    `select ${BILL_COLUMNS} from tbill_purchases
+    `select ${BILL_COLUMNS},
+            row_number() over (order by id)::int as position
+       from tbill_purchases
       where account_id = $1::uuid and deleted_at is null
       order by issue_date desc, created_on desc
       limit 20000`,

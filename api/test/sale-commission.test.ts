@@ -105,6 +105,7 @@ async function walletFor(db: PGliteLike) {
     const raw = row as Record<string, unknown>;
     return {
       id: String(raw.id),
+      position: 1,
       version: 1,
       createdAt: String(raw.created_at),
       updatedAt: String(raw.created_at),

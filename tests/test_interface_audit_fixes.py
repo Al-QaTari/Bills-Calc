@@ -220,7 +220,7 @@ def test_secondary_face_value_and_tax_match_primary_format(monkeypatch):
     at, _ = _run_secondary(monkeypatch)
     assert at.text_input(key="sec_face_value").value == "25,000"
     tax = at.number_input(key="sec_tax")
-    assert getattr(tax.proto, "format", "") == "%.0f"
+    assert getattr(tax.proto, "format", "") == "%.1f"
     assert tax.value == 20
 
 

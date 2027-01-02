@@ -213,7 +213,7 @@ def render_secondary_sale_calculator():
                 max_value=100.0,
                 value=C.DEFAULT_TAX_RATE_PERCENT,
                 step=0.1,
-                format="%.0f",
+                format="%.1f",
                 key="sec_tax",
             )
         with row2_col3:
