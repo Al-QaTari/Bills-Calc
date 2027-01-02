@@ -576,29 +576,37 @@ html[data-app-theme="light"] .stApp.stApp [data-testid="stMultiSelectTagsContain
 
 /* حقول القيمة الاسمية: زرارين ± حوالين الحقل بخطوة 25,000.
    مقاس اللمس 46px (كانت أزرار التطبيق 32px، وهو من العناصر المفتوحة في المراجعة). */
+/* نفس الحقل موجود في الحاسبتين، وكل واحدة بتدي الحاوية مفتاح مختلف:
+   face_value_row في الأساسية و sec_face_row في الثانوية. فكل قاعدة تحت مكتوبة
+   للمفتاحين — الثانوية كانت الزرارين فيها فوق وتحت الحقل لأن القاعدة مكانتش
+   بتوصلها، والحاسبة الأساسية المعتمدة ما اتغيّرش فيها ولا إعلان. */
 /* أرقام القيمة الاسمية تتقري من الشمال لليمين: من غير كده السالب بيتعرض
    "5000-" لأن الحقل RTL، والمستخدم يقراه 5000 بشَرطة. */
-.stApp.stApp .st-key-face_value_text input {
+.stApp.stApp .st-key-face_value_text input,
+.stApp.stApp .st-key-sec_face_value input {
     direction: ltr !important;
     text-align: right !important;
 }
 /* صف حقل القيمة الاسمية يفضل أفقي على كل المقاسات (أعمدة Streamlit بتتكدس
    عمودي على الموبايل فكانت الزرارين بيتحطوا فوق وتحت الحقل). */
-.stApp.stApp .st-key-face_value_row {
+.stApp.stApp .st-key-face_value_row,
+.stApp.stApp .st-key-sec_face_row {
     display: flex !important;
     flex-direction: row !important;
     align-items: flex-end !important;
     gap: 0.4rem !important;
     flex-wrap: nowrap !important;
 }
-.stApp.stApp .st-key-face_value_row > [data-testid="stElementContainer"] {
+.stApp.stApp .st-key-face_value_row > [data-testid="stElementContainer"],
+.stApp.stApp .st-key-sec_face_row > [data-testid="stElementContainer"] {
     flex: 0 0 auto !important;
     width: auto !important;
 }
 /* الحقل بيلين لحد ما الصف كله يدخل جوه عموده: من غير min-width:0 الحقل
    بياخد عرضه الطبيعي والصف بيزقط ناحية عمود معدل العائد جنبه.
    (كلاس st-key-face_value_text على حاوية العنصر نفسها، مش جواها.) */
-.stApp.stApp .st-key-face_value_row > .st-key-face_value_text {
+.stApp.stApp .st-key-face_value_row > .st-key-face_value_text,
+.stApp.stApp .st-key-sec_face_row > .st-key-sec_face_value {
     flex: 1 1 0 !important;
     min-width: 0 !important;
     max-width: 100% !important;
@@ -606,7 +614,11 @@ html[data-app-theme="light"] .stApp.stApp [data-testid="stMultiSelectTagsContain
 .stApp.stApp .st-key-face_value_row [data-testid="stTextInput"],
 .stApp.stApp .st-key-face_value_row [data-testid="stTextInput"] > div,
 .stApp.stApp .st-key-face_value_row [data-baseweb="input"],
-.stApp.stApp .st-key-face_value_row input {
+.stApp.stApp .st-key-face_value_row input,
+.stApp.stApp .st-key-sec_face_row [data-testid="stTextInput"],
+.stApp.stApp .st-key-sec_face_row [data-testid="stTextInput"] > div,
+.stApp.stApp .st-key-sec_face_row [data-baseweb="input"],
+.stApp.stApp .st-key-sec_face_row input {
     min-width: 0 !important;
     width: 100% !important;
     max-width: 100% !important;
@@ -617,13 +629,19 @@ html[data-app-theme="light"] .stApp.stApp [data-testid="stMultiSelectTagsContain
 .stApp.stApp .st-key-face_value_dec [data-testid="stButton"],
 .stApp.stApp .st-key-face_value_inc [data-testid="stButton"],
 .stApp.stApp .st-key-face_value_dec [data-testid="stTooltipHoverTarget"],
-.stApp.stApp .st-key-face_value_inc [data-testid="stTooltipHoverTarget"] {
+.stApp.stApp .st-key-face_value_inc [data-testid="stTooltipHoverTarget"],
+.stApp.stApp .st-key-sec_face_dec [data-testid="stButton"],
+.stApp.stApp .st-key-sec_face_inc [data-testid="stButton"],
+.stApp.stApp .st-key-sec_face_dec [data-testid="stTooltipHoverTarget"],
+.stApp.stApp .st-key-sec_face_inc [data-testid="stTooltipHoverTarget"] {
     width: 42px !important;
     min-width: 42px !important;
     flex: 0 0 auto !important;
 }
 .stApp.stApp .st-key-face_value_dec button,
-.stApp.stApp .st-key-face_value_inc button {
+.stApp.stApp .st-key-face_value_inc button,
+.stApp.stApp .st-key-sec_face_dec button,
+.stApp.stApp .st-key-sec_face_inc button {
     min-width: 42px !important;
     width: 42px !important;
     min-height: 46px !important;
@@ -634,7 +652,9 @@ html[data-app-theme="light"] .stApp.stApp [data-testid="stMultiSelectTagsContain
     line-height: 1 !important;
 }
 .stApp.stApp .st-key-face_value_dec button p,
-.stApp.stApp .st-key-face_value_inc button p {
+.stApp.stApp .st-key-face_value_inc button p,
+.stApp.stApp .st-key-sec_face_dec button p,
+.stApp.stApp .st-key-sec_face_inc button p {
     font-size: 20px !important;
     line-height: 1 !important;
 }

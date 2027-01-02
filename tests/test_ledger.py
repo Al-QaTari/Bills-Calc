@@ -175,8 +175,8 @@ def test_rounding_matches_the_wallet_rule_to_the_piaster():
     assert ledger.round2(1000.005) == 1000.01
     # الرسوم التقديرية بتمر من نفس الدالة
     assert ledger.estimate_redemption_fee(2_675_000) == 1000.0
-    # 2,675,000 x 0.025% = 668.75
-    assert ledger.estimate_purchase_fee(2_675_000) == 668.75
+    # 2,675,000 x 0.0025% = 66.875، والقرش بيطلع لفوق = 66.88
+    assert ledger.estimate_purchase_fee(2_675_000) == 66.88
 
 
 def test_sold_bill_expected_net_and_realized_with_proceeds():
@@ -220,16 +220,17 @@ def test_sold_bill_expected_net_subtracts_the_sale_commission_once():
 
 
 def test_purchase_fee_estimate_capped():
-    assert ledger.estimate_purchase_fee(3_000_000) == 750.0
-    assert ledger.estimate_purchase_fee(100_000) == 25.0
-    assert ledger.estimate_purchase_fee(4_000_000) == 1000.0
-    assert ledger.estimate_purchase_fee(3_999_975) == 999.99
+    assert ledger.estimate_purchase_fee(3_000_000) == 75.0
+    assert ledger.estimate_purchase_fee(100_000) == 2.5
+    # السقف بيتلمس عند 40 مليون (1000 ÷ 0.000025)، مش عند 4 مليون.
+    assert ledger.estimate_purchase_fee(40_000_000) == 1000.0
+    assert ledger.estimate_purchase_fee(39_999_750) == 999.99
     assert ledger.estimate_purchase_fee(1_000_000_000) == 1000.0
 
 
 def test_fee_estimates_total():
     f = ledger.fee_estimates(3_000_000, 91)
-    assert f["purchase"] == 750.0 and f["redemption"] == 1000.0
+    assert f["purchase"] == 75.0 and f["redemption"] == 1000.0
     assert f["total"] == pytest.approx(f["purchase"] + f["redemption"] + f["custody"])
 
 

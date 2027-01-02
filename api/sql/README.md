@@ -35,8 +35,21 @@ writes, and the settings the alert fan-out reads. Without it a switch of
 `POSTGRES_URI` looks like it worked - the site loads and the fee settings quietly
 fall back to the hardcoded constants.
 
-064, 065 and 066 are the newest three, and each exists because the change before it
+067, 068 and 069 are the newest three, and each exists because the change before it
 was already in the database when the fault was found:
+
+- 069 corrects the fees already stored on bills. 063's ten-times rate was written
+  into every bill saved while it was in force, so the rows carry a purchase fee (and,
+  on a sold bill, a sale commission) ten times the sheet's. It corrects a row only
+  when the stored number is exactly what the bad formula produced, only for bills
+  issued on or after 2026-12-29, and never a row marked fees_confirmed - a fee he
+  typed from his statement does not match the formula and is left alone.
+
+- 068 puts the 2026-12-29 fee row back to 2.5 per 100,000. 063 read NBE's line
+  («٢٫٥ في المية ألف») as 2.5 per 10,000 and wrote 0.00025, ten times too high; 064
+  only made sure that row was there. 013 had it right at .000025. 063 and 064 keep
+  their bytes - they are pasted - so 068 carries the correction, updating the two
+  rates 063 moved and nothing else.
 
 - 064 corrects the 2026-12-29 fee row even when it is already there. 063 inserted it
   with `on conflict (effective_on) do nothing`, so a row the fees screen had written

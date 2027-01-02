@@ -261,7 +261,7 @@ live('the wallet, the total and the export count every fee once', () => {
     };
     // The preview's profit is the bill's profit, and since F-06 that means the
     // purchase fee too: the card and the wallet used to sit exactly that fee
-    // apart, and on a 500,000 nominal it is 125. The preview's sale_net is cash
+    // apart, and on a 500,000 nominal it is 12.50. The preview's sale_net is cash
     // after tax, the same rule the PATCH enforces.
     expect(answer.saleNet).toBe(Math.round((answer.salePrice - answer.taxAmount) * 100) / 100);
     expect(answer.saleFee).toBe(COMMISSION);
@@ -276,20 +276,22 @@ live('the wallet, the total and the export count every fee once', () => {
         answer.taxAmount -
         answer.saleFee -
         answer.custodyFee -
-        125,
+        12.5,
       1,
     );
     await db.close();
   });
 
   // A sale priced against a bill he already owns is priced with that bill's own
-  // purchase fee. The rate moved on 2026-12-29 (0.000025 -> 0.00025, sql/063), so
-  // today's row would charge an old bill ten times the fee it actually paid and
-  // the card would sit 867.50 away from the wallet on his 5,300,000 bill.
+  // purchase fee, not today's rate. The two can differ - 063 charged ten times
+  // the sheet's rate until 068 put the row back, and a bill bought under it paid
+  // 1,000 on his 5,300,000 bill where today's row charges 132.50 - and the card
+  // has to use what the bill actually paid, or it sits 867.50 away from the
+  // wallet.
   it('prices an old bill from its own stored purchase fee when it is given the bill', async () => {
     const { db, ctx, token, billId } = await seeded();
     await db.query(
-      `update tbill_purchases set face_value = 5300000, purchase_fee = 132.50 where id = $1::int`,
+      `update tbill_purchases set face_value = 5300000, purchase_fee = 1000.00 where id = $1::int`,
       [Number(billId)],
     );
     const body = {
@@ -314,18 +316,18 @@ live('the wallet, the total and the export count every fee once', () => {
       feesTotal: number;
       netProfit: number;
     };
-    expect(withBill.purchaseFee).toBe(132.5);
-    expect(withBill.feesTotal).toBeCloseTo(withBill.saleFee + withBill.custodyFee + 132.5, 2);
+    expect(withBill.purchaseFee).toBe(1000);
+    expect(withBill.feesTotal).toBeCloseTo(withBill.saleFee + withBill.custodyFee + 1000, 2);
     expect(withBill.netProfit).toBeCloseTo(withBill.grossProfit - withBill.taxAmount - withBill.feesTotal, 1);
 
     // With no bill it is the free-standing calculator, and today's row applies:
-    // 5,300,000 x 0.00025 = 1,325, capped at 1,000.
+    // 5,300,000 x 0.000025 = 132.50, well under the ceiling.
     const free = await postSecondaryPreview(
       apiRequest('/v1/ledger/secondary-preview', { token, body }),
       env,
       ctx,
     );
-    expect(((await free.json()) as { purchaseFee: number }).purchaseFee).toBe(1000);
+    expect(((await free.json()) as { purchaseFee: number }).purchaseFee).toBe(132.5);
     await db.close();
   });
 
@@ -372,9 +374,9 @@ live('the wallet, the total and the export count every fee once', () => {
     // its own - it was paid when the bill was bought - and it is also inside
     // feesTotal, so the profit is explained by the fees printed next to it. Before
     // this the body said feesTotal 149.66 against a profit 274.66 below gross
-    // minus tax: 125 of the deduction had no line.
-    expect(answer.purchaseFee).toBe(125);
-    expect(answer.feesTotal).toBeCloseTo(answer.saleFee + answer.custodyFee + 125, 2);
+    // minus tax: the purchase fee of the deduction had no line.
+    expect(answer.purchaseFee).toBe(12.5);
+    expect(answer.feesTotal).toBeCloseTo(answer.saleFee + answer.custodyFee + 12.5, 2);
     expect(answer.netProfit).toBeCloseTo(answer.grossProfit - answer.taxAmount - answer.feesTotal, 1);
     await db.close();
   });

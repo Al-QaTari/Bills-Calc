@@ -64,10 +64,10 @@ describe('upgrading an install that already has fee settings', () => {
       { saleRate: active.saleRate, saleMin: active.saleMin, saleMax: active.saleMax, custodyAnnualRate: active.custodyAnnualRate },
     );
     expect(r.saleFee).toBe(2.5);
-    // Was 2,006.21 before the card started taking the purchase fee off; the 25 it
-    // moves by is 0.025% of the 100,000 nominal, the default when the settings
+    // Was 2,006.21 before the card started taking the purchase fee off; the 2.50 it
+    // moves by is 0.0025% of the 100,000 nominal, the default when the settings
     // object names no purchase rate.
-    expect(r.netProfit).toBeCloseTo(1_981.21, 2);
+    expect(r.netProfit).toBeCloseTo(2_003.71, 2);
     await db.close();
   });
 

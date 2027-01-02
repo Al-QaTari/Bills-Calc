@@ -1205,13 +1205,8 @@ def number_rows(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 
 def display_no(r: Dict[str, Any]) -> int:
-    """رقم الإذن المعروض: الـid نفسه، زي التطبيق.
-
-    قبل كده كان رقم صف في القائمة (number_rows بترقّم بالترتيب)، فحذف إذن كان
-    بيعيد ترقيم اللي بعده، والإذن نفسه يتغيّر رقمه بين شاشتين أو بين يومين. الـid
-    ثابت ومن نفس المصدر اللي التطبيق بيعرض منه، فالاتنين بيتكلموا عن نفس الرقم.
-    """
-    return int(r["id"])
+    """رقم العرض للأذن (من number_rows)."""
+    return r["no"] if "no" in r else r["id"]
 
 
 def _numbers_by_id(rows: List[Dict[str, Any]]) -> Dict[int, int]:

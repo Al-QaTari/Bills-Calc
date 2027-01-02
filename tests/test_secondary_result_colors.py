@@ -66,5 +66,5 @@ def test_zero_result_gets_no_colour():
 def test_signed_values_are_isolated_ltr_so_the_minus_stays_in_front():
     """من غير العزل، السالب بيظهر «281.83-» في العربي بدل «-281.83»."""
     loss = _body(25000, 25.0, 91, 30, 45.0, 20)
-    assert "\u2066-294.74" in loss
-    assert "\u2066-1.25%" in loss
+    assert "\u2066-283.50" in loss
+    assert "\u2066-1.20%" in loss
