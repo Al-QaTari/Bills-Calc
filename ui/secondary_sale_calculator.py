@@ -233,35 +233,76 @@ def render_secondary_sale_calculator():
             key="use_latest_original",
         )
 
-    # --- Dynamic Date Calculation (Updated Logic) ---
-    sale_date = datetime.now(pytz.timezone(C.TIMEZONE))
-    purchase_date = sale_date - timedelta(days=holding_days)
-    remaining_days = tenor_days - holding_days
-    maturity_date = maturity_date_for(sale_date, remaining_days)
+    # --- بطاقات التواريخ: تاريخ الشراء هو اللي بيتعدّل، والباقي بيتحرك معاه ---
+    # تاريخ البيع = تاريخ الشراء + أيام الاحتفاظ، والاستحقاق = تاريخ الشراء + الأجل.
+    # يعني الشراء هو المرساة، وتغييره بيحرّك البطاقتين اللي تحته.
+    today = datetime.now(pytz.timezone(C.TIMEZONE)).date()
+    if "sec_purchase_date" not in st.session_state:
+        st.session_state["sec_purchase_date"] = today - timedelta(days=holding_days)
+    elif not st.session_state.get("sec_purchase_touched", False):
+        # ما لم يعدّله بإيده: يفضل مربوط بأيام الاحتفاظ زي الشاشة القديمة بالظبط.
+        st.session_state["sec_purchase_date"] = today - timedelta(days=holding_days)
 
-    st.markdown(
-        f"""
-        <div class="date-cards-container">
-            <div class="date-card">
-                <div class="date-title">تاريخ الشراء</div>
-                <div class="date-value">{purchase_date.strftime('%d/%m/%Y')}</div>
-            </div>
-            <div class="date-card">
-                <div class="date-title">تاريخ البيع (اليوم)</div>
-                <div class="date-value">{sale_date.strftime('%d/%m/%Y')}</div>
-            </div>
-            <div class="date-card">
-                <div class="date-title">تاريخ الاستحقاق</div>
-                <div class="date-value">{maturity_date.strftime('%d/%m/%Y')}</div>
-            </div>
-        </div>
-        """,
-        unsafe_allow_html=True,
+    purchase_date = st.session_state["sec_purchase_date"]
+    sale_date = purchase_date + timedelta(days=holding_days)
+    maturity_date = maturity_date_for(purchase_date, tenor_days)
+    editing_purchase = bool(st.session_state.get("sec_purchase_editing", False))
+
+    # إذن لسه مجاش مايتحصلش، فماينفعش يتباع: تاريخ شراء في المستقبل مرفوض.
+    purchase_guard = (
+        prepare_arabic_text(
+            "تاريخ الشراء بعد النهاردة: الإذن لسه مجاش، ومينفعش يتباع قبل ما يتحصّل."
+        )
+        if purchase_date > today
+        else None
     )
+
+    def _open_purchase_editor() -> None:
+        st.session_state["sec_purchase_editing"] = True
+
+    def _close_purchase_editor() -> None:
+        st.session_state["sec_purchase_editing"] = False
+        st.session_state["sec_purchase_touched"] = True
+
+    def _date_card(key: str, title: str, value: str) -> None:
+        with st.container(key=key):
+            st.markdown(
+                f"<div class='date-title'>{title}</div>"
+                f"<div class='date-value'>{value}</div>",
+                unsafe_allow_html=True,
+            )
+
+    with st.container(key="sec_date_row", horizontal=True):
+        with st.container(key="sec_purchase_card"):
+            st.markdown(
+                "<div class='date-title'>تاريخ الشراء<span class='date-pen'>✎</span></div>",
+                unsafe_allow_html=True,
+            )
+            if editing_purchase:
+                st.date_input(
+                    prepare_arabic_text("تاريخ الشراء"),
+                    key="sec_purchase_date",
+                    label_visibility="collapsed",
+                    on_change=_close_purchase_editor,
+                )
+            else:
+                st.button(
+                    purchase_date.strftime("%d/%m/%Y"),
+                    key="sec_purchase_open",
+                    on_click=_open_purchase_editor,
+                    help=None,
+                )
+        _date_card("sec_sale_card", "تاريخ البيع", sale_date.strftime("%d/%m/%Y"))
+        _date_card(
+            "sec_maturity_card", "تاريخ الاستحقاق", maturity_date.strftime("%d/%m/%Y")
+        )
+
     st.markdown(
         "<div class='metric-caption'>إذا وقع في عطلة، فالتحصيل أول يوم عمل</div>",
         unsafe_allow_html=True,
     )
+    if purchase_guard:
+        st.error(purchase_guard)
 
     face_value_error = validate_face_value(face_value)
     if face_value_error:
@@ -271,7 +312,7 @@ def render_secondary_sale_calculator():
         type="primary",
         width="stretch",
         key="sec_analyze",
-        disabled=bool(face_value_error or holding_error),
+        disabled=bool(face_value_error or holding_error or purchase_guard),
     )
 
     result_to_display = None

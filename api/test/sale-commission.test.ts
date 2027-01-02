@@ -384,8 +384,11 @@ live('the wallet, the total and the export count every fee once', () => {
 
 live('053 upgrades the rows that were sold before it', () => {
   it('gives a pre-053 sold row the commission of its own sale date', async () => {
-    // The state before 053: a sold row with no commission column at all.
-    const db = await migrated({ except: ['053_sale_commission.sql'] });
+    // The state before 053: a sold row with no commission column at all. The chain
+    // stops at 052 rather than skipping 053 and running the rest - 069 corrects a
+    // sale_fee column that only 053 creates, so a hole in the middle is a database
+    // that never existed.
+    const db = await migrated({ until: '052' });
     await db.query(`update bill_fee_settings set sale_rate = 0.0002, sale_min = 0, sale_max = 5000`);
     await db.query(
       `insert into accounts (id, google_sub, email, name, state, is_admin, session_version)

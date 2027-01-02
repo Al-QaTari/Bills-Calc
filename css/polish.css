@@ -64,7 +64,7 @@
 }
 
 /* ---------- 2) حواف منحنية أكتر ---------- */
-.card,.light-hero-card,.date-card,.section-header{
+.card,.light-hero-card,.section-header{
     border-radius: var(--radius-card) !important;
 }
 .tenor-card, .metric-card {
@@ -88,15 +88,15 @@ div[data-testid="stPlotlyChart"], div[data-testid="stDataFrame"], div[data-testi
 }
 
 /* ---------- 3) حركة عند المرور والضغط ---------- */
-.tenor-card,.metric-card,.card,.date-card{
+.tenor-card,.metric-card,.card{
     transition: transform .35s var(--polish-ease), box-shadow .35s var(--polish-ease),
                 border-color .35s ease !important;
 }
-.tenor-card:hover,.metric-card:hover,.date-card:hover{
+.tenor-card:hover,.metric-card:hover{
     transform: translateY(-6px) scale(1.015);
     box-shadow: 0 14px 34px rgba(var(--glow-rgb), .30), 0 0 0 1px rgba(var(--glow-rgb), .35) !important;
 }
-.tenor-card:active, .metric-card:active, .date-card:active {
+.tenor-card:active, .metric-card:active {
     transform: translateY(-2px) scale(.99);
 }
 .card:hover{
@@ -658,6 +658,67 @@ html[data-app-theme="light"] .stApp.stApp [data-testid="stMultiSelectTagsContain
     font-size: 20px !important;
     line-height: 1 !important;
 }
+
+/* بطاقات التواريخ في البيع الثانوي: بطاقة تاريخ الشراء هي القابلة للتعديل.
+   البطاقات بقت حاويات Streamlit (عشان جواها حقل تاريخ حقيقي)، فالقواعد دي بتديها
+   نفس شكل بطاقة التاريخ القديمة: نفس الخلفية والحدود والحشوة والعرض، وصف مركزي. */
+.stApp.stApp .st-key-sec_date_row {
+    justify-content: center !important;
+    align-items: stretch !important;
+    gap: 1.5rem !important;
+    flex-wrap: wrap !important;
+    margin: 1.5rem 0 2rem !important;
+}
+.stApp.stApp .st-key-sec_date_row > div { flex: 0 0 auto !important; width: auto !important; }
+.stApp.stApp .st-key-sec_date_row > div > div { height: 100% !important; }
+.stApp.stApp .st-key-sec_purchase_card,
+.stApp.stApp .st-key-sec_sale_card,
+.stApp.stApp .st-key-sec_maturity_card {
+    background: var(--surface-color-alt) !important;
+    border: 1px solid var(--surface-border) !important;
+    border-radius: var(--border-radius-md) !important;
+    padding: 1rem !important;
+    text-align: center !important;
+    min-width: 150px !important;
+    max-width: 160px !important;
+    transition: all 0.3s ease !important;
+}
+/* التاريخ نفسه زرار (عشان البطاقة تتفتح للتحرير)، وبنشيل منه شكل الزرار تمامًا:
+   من غير خلفية ولا حدود ولا حشوة، ونفس حجم وخط .date-value، وخط متقطع تحته. */
+.stApp.stApp .st-key-sec_purchase_card .stButton button {
+    background: none !important;
+    border: none !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+    min-height: 0 !important;
+    height: auto !important;
+    width: 100% !important;
+    border-radius: 0 !important;
+    border-bottom: 1px dashed rgba(96, 165, 250, 0.75) !important;
+    color: #f8fafc !important;
+}
+.stApp.stApp .st-key-sec_purchase_card .stButton button p {
+    font-size: 1.05rem !important;
+    font-weight: 800 !important;
+    line-height: 1.4 !important;
+}
+.stApp.stApp .st-key-sec_purchase_card .stButton button:hover {
+    background: none !important;
+    transform: none !important;
+    color: #93c5fd !important;
+    border-bottom-color: #93c5fd !important;
+}
+/* وهو مفتوح للتحرير بيوسّع البطاقة قد ما الحقل يدخل، وبيرجع لعرضه بعد كده. */
+.stApp.stApp .st-key-sec_purchase_card:has(.st-key-sec_purchase_date) {
+    min-width: 190px !important;
+    max-width: 190px !important;
+}
+.stApp.stApp .st-key-sec_purchase_card [data-testid="stDateInput"] { margin-top: 0.1rem !important; }
+.stApp.stApp .st-key-sec_purchase_card [data-testid="stDateInput"] input {
+    text-align: center !important;
+    font-weight: 800 !important;
+}
+.stApp.stApp .date-pen { color: #60a5fa; font-size: 0.8rem; margin-inline-start: 0.35rem; }
 
 /* =============================================================================
    أهداف اللمس على الموبايل

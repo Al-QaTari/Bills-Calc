@@ -127,7 +127,7 @@ html, body {
 */
 
 /* --- البطاقة الأساسية --- */
-.card,.tenor-card,.metric-card,.date-card,.light-hero-card{
+.card,.tenor-card,.metric-card,.light-hero-card{
     background: var(--surface-color); /* لون خلفية البطاقة */
     border: 1px solid var(--surface-border); /* حدود البطاقة */
     border-radius: var(--border-radius-md); /* حواف دائرية */
@@ -180,9 +180,6 @@ html, body {
     flex-direction: column;
     justify-content: center;
     align-items: center;
-}
-.date-card{ /* تنسيق بطاقة عرض التاريخ */
-    max-width: 160px;
 }
 
 /* --- الأزرار --- */
@@ -492,30 +489,6 @@ html, body {
     max-width: 980px;
     margin: 0.55rem auto 0.6rem auto;
 }
-.date-cards-container { /* حاوية بطاقات التاريخ */
-    display: flex;
-    justify-content: center;
-    align-items: stretch;
-    gap: 1.5rem;
-    flex-wrap: wrap;
-    margin: 1.5rem 0 2rem 0;
-}
-
-.date-card { /* بطاقة التاريخ */
-    background: var(--surface-color-alt);
-    border: 1px solid var(--surface-border);
-    border-radius: var(--border-radius-md);
-    padding: 1rem;
-    text-align: center;
-    min-width: 150px;
-    transition: all 0.3s ease;
-}
-
-.date-card:hover { /* تأثيرات عند مرور الماوس فوق بطاقة التاريخ */
-    transform: translateY(-5px);
-    box-shadow: var(--shadow-lg);
-}
-
 .date-title { /* عنوان التاريخ */
     font-size: 0.9rem;
     color: var(--text-muted);
@@ -608,10 +581,6 @@ div[data-testid="stVerticalBlock"] .card,div[data-testid="stHorizontalBlock"] .c
     .auction-day-heading { font-size: 1.05rem; margin-bottom: 0.35rem; }
     .auction-tenor-pills { gap: 0.55rem; }
     .auction-tenor-pill { font-size: 0.72rem; padding: 0.2rem 0.55rem; gap: 0.25rem; }
-    .date-cards-container {
-        flex-direction: column;
-        align-items: center;
-    }
 }
 
 /* --- إمكانية الوصول والأداء --- */

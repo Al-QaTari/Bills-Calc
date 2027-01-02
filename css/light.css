@@ -47,7 +47,7 @@
 }
 
 /* --- البطاقات --- */
-.card,.tenor-card,.metric-card,.date-card{
+.card,.tenor-card,.metric-card{
     background: var(--surface-color);
     border-color: var(--surface-border);
 }

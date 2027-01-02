@@ -64,7 +64,9 @@ export const MIGRATION_FILES: string[] = readdirSync(SQL_DIR)
  *
  * `except` leaves files out, for a test of a migration that has to start from the
  * state before it: 029 cannot be tested on a database where it already ran, because
- * the column it makes NOT NULL is already NOT NULL.
+ * the column it makes NOT NULL is already NOT NULL. `until` stops the chain at a
+ * file, inclusive, which is the honest way to say "before 053": the migrations after
+ * it never ran either.
  *
  * One wasm Postgres per test file was the reason the suite could not finish in one
  * command: starting PGlite costs seconds, running the fifty migrations costs a
@@ -78,11 +80,13 @@ export const MIGRATION_FILES: string[] = readdirSync(SQL_DIR)
  * handle it already has must not be wiped from under it. `afterEach` clears the
  * count, so the next test is back on the shared one.
  */
-export async function migrated(options: { except?: string[] } = {}): Promise<PGliteLike> {
+export async function migrated(
+  options: { except?: string[]; until?: string } = {},
+): Promise<PGliteLike> {
   if (!PGlite) throw new Error('pglite is not installed');
   if (liveHandles > 0) return isolated(options);
   const db = await repair();
-  await applyMigrations(db, new Set(options.except ?? []));
+  await applyMigrations(db, new Set(options.except ?? []), options.until);
   return handle(db);
 }
 
@@ -90,12 +94,14 @@ export async function migrated(options: { except?: string[] } = {}): Promise<PGl
  * A cluster of its own, for the tests that must start from a database nothing has
  * touched: a cold install, a migration runner, a snapshot written from scratch.
  */
-export async function isolated(options: { except?: string[] } = {}): Promise<PGliteLike> {
+export async function isolated(
+  options: { except?: string[]; until?: string } = {},
+): Promise<PGliteLike> {
   if (!PGlite) throw new Error('pglite is not installed');
   const db = new PGlite();
   await db.waitReady;
   await pinTimezone(db);
-  await applyMigrations(db, new Set(options.except ?? []));
+  await applyMigrations(db, new Set(options.except ?? []), options.until);
   return db;
 }
 
@@ -233,9 +239,19 @@ async function reset(db: PGliteLike): Promise<void> {
   await db.exec(`set timezone = '${CAIRO}'`);
 }
 
-async function applyMigrations(db: PGliteLike, skip: Set<string>): Promise<void> {
+async function applyMigrations(
+  db: PGliteLike,
+  skip: Set<string>,
+  until?: string,
+): Promise<void> {
   for (const name of MIGRATION_FILES) {
     if (skip.has(name)) continue;
+    // `until` stops the chain at a file, inclusive. Leaving a file out with `except`
+    // alone used to mean the migrations after it ran too, which is a database no
+    // upgrade path ever produces: skipping 053 left 069 correcting a sale_fee column
+    // that only 053 creates. A test that needs the state before a migration asks for
+    // that state, not for a hole in the middle of the chain.
+    if (until !== undefined && name > until) break;
     try {
       await db.exec(readFileSync(join(SQL_DIR, name), 'utf8'));
     } catch (e) {
