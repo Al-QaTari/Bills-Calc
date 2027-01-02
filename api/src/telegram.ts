@@ -145,7 +145,7 @@ export type AlertKind = 'market' | 'maturity' | 'account' | 'security';
  * reminder is how the person knows something happened to their own account, and
  * there is no switch for them anywhere.
  */
-export function alertAllowed(account: Account, kind: AlertKind): boolean {
+function alertAllowed(account: Account, kind: AlertKind): boolean {
   if (kind === 'market') return account.notifyMarket;
   if (kind === 'maturity') return account.notifyMaturity;
   return true;

@@ -22,11 +22,11 @@ import { clientAddress } from './client-address';
  * One row per account, not per request: the table is as big as the account list.
  * The daily cron deletes windows older than a day (index.ts).
  */
-export const API_WINDOW_SECONDS = 60;
+const API_WINDOW_SECONDS = 60;
 export const API_WINDOW_REQUESTS = 120;
 
 /** The public feed's own window: sixty requests a minute per address. */
-export const FEED_WINDOW_SECONDS = 60;
+const FEED_WINDOW_SECONDS = 60;
 export const FEED_WINDOW_REQUESTS = 60;
 
 export interface ApiLimitState {

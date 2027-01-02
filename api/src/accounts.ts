@@ -104,7 +104,7 @@ function toAccount(row: AccountRow): Account {
  * us the id. Opening a second transaction there would nest, and the account id
  * the inner one sets would leak into the outer one.
  */
-export function selectAccountById(q: Sql, id: string) {
+function selectAccountById(q: Sql, id: string) {
   return q<AccountRow[]>`
     select id, google_sub, email, name, state, paid_until::text as paid_until,
            is_admin, session_version, telegram_chat_id,
@@ -116,7 +116,7 @@ export function selectAccountById(q: Sql, id: string) {
 }
 
 /** The same read, mapped. Runs on whatever connection or transaction it is given. */
-export async function accountByIdIn(q: Sql, id: string): Promise<Account | null> {
+async function accountByIdIn(q: Sql, id: string): Promise<Account | null> {
   const rows = await selectAccountById(q, id);
   const row = rows[0];
   return row ? toAccount(row) : null;
@@ -337,10 +337,10 @@ export function mayCreateAccount(
 export const GRACE_DAYS = 30;
 
 /** How long before the date the customer is warned, inside the app. */
-export const WARN_DAYS = 7;
+const WARN_DAYS = 7;
 
 /** "2026-12-14" + 30 -> "2027-01-13", on the calendar, no timezone involved. */
-export function addDaysIso(iso: string, days: number): string {
+function addDaysIso(iso: string, days: number): string {
   const [year, month, day] = iso.split('-').map(Number);
   const stamp = Date.UTC(year ?? 1970, (month ?? 1) - 1, day ?? 1) + days * 86_400_000;
   return new Date(stamp).toISOString().slice(0, 10);

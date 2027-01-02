@@ -104,8 +104,9 @@ def test_end_to_end_calculation_flow():
     assert float(secondary_result.sale_price) == pytest.approx(91958.0772, abs=0.01)
     assert float(secondary_result.gross_profit) == pytest.approx(2045.5264, abs=0.01)
     # الصافي = 1,738.6974 − عمولة بيع 25.00 − حفظ 1.64 (100,000 × 0.02% × 30/365)
+    # − رسم شراء 25.00 (100,000 × 0.025%)
     assert float(secondary_result.net_profit) == pytest.approx(
-        1738.6974 - 25.00 - 1.64, abs=0.01
+        1738.6974 - 25.00 - 1.64 - 25.00, abs=0.01
     )
 
 

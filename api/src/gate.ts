@@ -16,7 +16,7 @@ import type { Env } from './env';
  * the case where the database itself is what went wrong.
  */
 
-export const GATE_KEY = 'multi_account_enabled';
+const GATE_KEY = 'multi_account_enabled';
 
 /** Why the gate is where it is. Shown to the admin, never to a customer. */
 export type GateSource = 'row' | 'missing' | 'unreadable' | 'brake';

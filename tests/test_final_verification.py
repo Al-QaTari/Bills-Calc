@@ -168,7 +168,8 @@ def test_secondary_sale_357_exact():
     assert abs(float(res.original_purchase_price) - 796232.10) < 0.01
     assert abs(float(res.sale_price) - 850320.33) < 0.01
     # الصافي = 43,270.58 − عمولة بيع 250.00 − حفظ 54.79 (مليون × 0.02% × 100/365)
-    assert abs(float(res.net_profit) - (43270.58 - 250.00 - 54.79)) < 0.01
+    # − رسم شراء 250.00 (مليون × 0.025%): الرسم اللي الإذن اتكلفه وقت ما اتشرى.
+    assert abs(float(res.net_profit) - (43270.58 - 250.00 - 54.79 - 250.00)) < 0.01
     # خسارة: الضريبة صفر
     res2 = analyze_secondary_sale(
         SecondarySaleInput(
@@ -176,7 +177,8 @@ def test_secondary_sale_357_exact():
             original_yield=26.165,
             original_tenor=357,
             holding_days=100,
-            secondary_yield=60.0,
+            # 45% تحت سقف العائد الثانوي (50%) وفوق الأصلي 26.165%، فالبيع خسارة.
+            secondary_yield=45.0,
             tax_rate=20.0,
         )
     )

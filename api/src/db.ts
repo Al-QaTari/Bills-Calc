@@ -77,7 +77,7 @@ export interface TransactionOptions {
  * after the commit cannot lose a race that way, and a rolled-back transaction
  * clears nothing, because nothing changed.
  */
-export const AFTER_COMMIT = Symbol('bills.afterCommit');
+const AFTER_COMMIT = Symbol('bills.afterCommit');
 export type AfterCommitWork = Array<() => Promise<void> | void>;
 
 /** Queue work for after this transaction commits. A rollback drops it. */

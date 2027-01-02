@@ -7,7 +7,7 @@ import { json, readJson } from '../http';
 import type { Env } from '../env';
 import type { RequestContext } from '../request-context';
 import { cairoToday } from '../market';
-import { assertAmountInput, assertTenorInput, assertYieldInput, feesFor, feesTotal, maturityDate, netAfterFees, netAtMaturity, primaryYield, round2, saleNetOf, secondarySale, type SaleFeeSettings, type SecondaryInput } from '../money';
+import { assertAmountInput, assertTenorInput, assertYieldInput, feesFor, feesTotal, maturityDate, maturityProblem, netAfterFees, netAtMaturity, primaryYield, round2, saleNetOf, secondarySale, type SaleFeeSettings, type SecondaryInput } from '../money';
 import { entriesPage, walletView, WALLET_PAGE_SIZE } from '../ledgerView';
 import { billsCsvBytes } from '../csv';
 import { billsXlsx } from '../xlsx';
@@ -620,7 +620,7 @@ const STATEMENT_AMOUNTS: Record<string, { positive: boolean; label: string }> = 
   actual_fees: { positive: false, label: 'الرسوم' },
 };
 
-export function assertStatementAmount(column: string, value: number | null, faceValue: number): void {
+function assertStatementAmount(column: string, value: number | null, faceValue: number): void {
   const rule = STATEMENT_AMOUNTS[column];
   if (!rule || value === null) return;
   if (rule.positive ? value <= 0 : value < 0) {
@@ -754,9 +754,14 @@ export async function patchBill(request: Request, env: Env, id: string, ctx: Req
         sale_fee: number | null;
         sold_on: string | null;
         face_value: number;
+        issue_date: string;
+        maturity_date: string;
+        tenor_days: number;
       }[]>(
         `select sale_price::float8 as sale_price, sale_tax::float8 as sale_tax, sale_net::float8 as sale_net,
-                sale_fee::float8 as sale_fee, sold_on::text as sold_on, face_value::float8 as face_value
+                sale_fee::float8 as sale_fee, sold_on::text as sold_on, face_value::float8 as face_value,
+                issue_date::text as issue_date, maturity_date::text as maturity_date,
+                tenor_days as tenor_days
            from tbill_purchases where id = $1::int and account_id = $2::uuid`,
         [billId, account.id],
       );
@@ -787,6 +792,35 @@ export async function patchBill(request: Request, env: Env, id: string, ctx: Req
       // the figure is the one the calculator quoted rather than one guessed at
       // read time from today's schedule.
       const soldOn = 'soldOn' in body ? optionalIsoDate(body.soldOn, 'soldOn') : row.sold_on;
+      // A sale before the issue date or after maturity is not a secondary-market
+      // sale: the first does not exist yet and the second is a redemption. The
+      // Streamlit screen refuses it too (ledger.sale_date_problem); this is the
+      // same rule on the route a client can call directly.
+      // The maturity the PATCH would leave behind: the body's value where it
+      // sends one, the stored one otherwise. It must still be issue + tenor
+      // within the fold (money.maturityProblem) - the 336/357-as-364 case passes,
+      // a 364-day bill with a 30-day maturity does not.
+      if (
+        ['issueDate', 'tenorDays', 'maturityDate'].some((key) => key in body)
+      ) {
+        const issueAfter =
+          typeof body.issueDate === 'string' ? body.issueDate : row.issue_date;
+        const tenorAfter =
+          body.tenorDays === undefined ? row.tenor_days : Number(body.tenorDays);
+        const maturityAfter =
+          typeof body.maturityDate === 'string'
+            ? body.maturityDate
+            : row.maturity_date;
+        const problem = maturityProblem(issueAfter, tenorAfter, maturityAfter);
+        if (problem) throw new ApiError(400, 'maturity_mismatch', problem);
+      }
+      if (soldOn !== null && (soldOn < row.issue_date || soldOn > row.maturity_date)) {
+        throw new ApiError(
+          400,
+          'sale_date_out_of_range',
+          'تاريخ البيع لازم يكون بين تاريخ الإصدار وتاريخ الاستحقاق.',
+        );
+      }
       if (!('saleFee' in body) && merged.price !== null && soldOn !== null && row.sale_fee === null) {
         const settings = await readFeeSettings(tx, soldOn);
         const commission = saleCommission(row.face_value, settings);

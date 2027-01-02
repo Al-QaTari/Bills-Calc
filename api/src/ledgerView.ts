@@ -109,7 +109,7 @@ export type BillStatus = WalletBillView['status'];
  * made a row settled here and open on the website; isHeld then dropped it from
  * the wallet's totals while the website still counted it.
  */
-export function isSettled(row: BillRow): boolean {
+function isSettled(row: BillRow): boolean {
   if (row.actualCreditDate === null || row.actualTaxDebit === null) return false;
   const fields = confirmedFields(row);
   return fields.has('credit_date') && fields.has('tax');
@@ -122,14 +122,14 @@ export function billStatus(row: BillRow): BillStatus {
 }
 
 /** ledger.py's period_date(): the year a bill is reported in. */
-export function periodDate(row: BillRow): string {
+function periodDate(row: BillRow): string {
   if (isSold(row) && row.soldOn !== null) return row.soldOn;
   if (isSettled(row) && row.actualCreditDate !== null) return row.actualCreditDate;
   return row.maturityDate;
 }
 
 /** ledger.py's realized_net(): the statement's own numbers, or nothing. */
-export function realizedNet(row: BillRow): number | null {
+function realizedNet(row: BillRow): number | null {
   if (!isSettled(row)) return null;
   const got = confirmedFields(row);
   if (!CONFIRM_FIELDS.every((field) => got.has(field))) return null;
@@ -179,8 +179,8 @@ export interface WalletView {
 }
 
 /** ف٠١: how many movements one page of the log carries, and the ceiling. */
-export const ENTRIES_PAGE_SIZE = 60;
-export const ENTRIES_PAGE_MAX = 500;
+const ENTRIES_PAGE_SIZE = 60;
+const ENTRIES_PAGE_MAX = 500;
 
 const CONFIRM_FIELDS = [
   'purchase_debit_date',
@@ -211,7 +211,7 @@ export function confirmedFields(row: BillRow): Set<string> {
   );
 }
 
-export function isSold(row: BillRow): boolean {
+function isSold(row: BillRow): boolean {
   return row.soldOn !== null;
 }
 
@@ -253,7 +253,7 @@ export function isHeld(row: BillRow): boolean {
   return !isSold(row) && !isSettled(row);
 }
 
-export function timeline(row: BillRow, todayIso: string): LedgerEntryView[] {
+function timeline(row: BillRow, todayIso: string): LedgerEntryView[] {
   const base = { billId: row.id, tenorDays: row.tenorDays, faceValue: row.faceValue };
   const left = (date: string) => Math.max(daysBetween(todayIso, date), 0);
   const purchaseDate = row.actualPurchaseDebitDate ?? row.issueDate;
@@ -331,7 +331,7 @@ export function timeline(row: BillRow, todayIso: string): LedgerEntryView[] {
 /// which the phone then built eagerly: fine at ten bills, a freeze at a thousand.
 export const WALLET_PAGE_SIZE = 100;
 /** ف٠١: the ceiling matches the account's own bill limit (20,000). */
-export const WALLET_PAGE_MAX = 20000;
+const WALLET_PAGE_MAX = 20000;
 
 /** Every movement of every bill, in the wallet's own order. */
 export function sortedEntries(rows: BillRow[], todayIso: string): LedgerEntryView[] {
@@ -376,7 +376,7 @@ export interface WalletReminderView {
 }
 
 /** The three fields a reminder needs, from a bill that is still held. */
-export function reminderBill(row: BillRow): WalletReminderView {
+function reminderBill(row: BillRow): WalletReminderView {
   return {
     billId: row.id,
     faceValue: row.faceValue,

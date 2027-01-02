@@ -25,10 +25,10 @@ import { SESSION_TTL_SECONDS } from './session';
  *   - the name is `session` without Secure, because a browser refuses both `__Host-`
  *     and Secure over the http a local dev server speaks.
  */
-export const HOST_SESSION_COOKIE = '__Host-session';
-export const DEV_SESSION_COOKIE = 'session';
+const HOST_SESSION_COOKIE = '__Host-session';
+const DEV_SESSION_COOKIE = 'session';
 
-export const SESSION_COOKIE_MAX_AGE = SESSION_TTL_SECONDS;
+const SESSION_COOKIE_MAX_AGE = SESSION_TTL_SECONDS;
 
 export type CookieMode = 'production' | 'development';
 
@@ -37,7 +37,7 @@ export function cookieMode(env: { APP_ENV?: string }): CookieMode {
   return (env.APP_ENV ?? '').trim() === 'development' ? 'development' : 'production';
 }
 
-export function sessionCookieName(mode: CookieMode): string {
+function sessionCookieName(mode: CookieMode): string {
   return mode === 'production' ? HOST_SESSION_COOKIE : DEV_SESSION_COOKIE;
 }
 
@@ -90,7 +90,7 @@ export function clearedSessionCookie(mode: CookieMode): string {
 }
 
 /** Whether a cookie may be written for this request at all. */
-export function cookieWritable(url: URL, mode: CookieMode): boolean {
+function cookieWritable(url: URL, mode: CookieMode): boolean {
   // Production never plants a cookie over plain http: a browser would refuse the
   // Secure flag anyway, and sending a weaker one instead is the downgrade this file
   // exists to prevent. The caller answers as it would without a cookie.

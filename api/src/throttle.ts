@@ -15,7 +15,7 @@ import { clientAddress } from './client-address';
  */
 
 export const WINDOW_ATTEMPTS = 6;
-export const WINDOW_SECONDS = 10 * 60;
+const WINDOW_SECONDS = 10 * 60;
 
 export interface ThrottleState {
   blocked: boolean;

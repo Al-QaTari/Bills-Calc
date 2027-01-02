@@ -42,7 +42,7 @@ export interface MigrationPlan {
   missing: string[];
 }
 
-export const LEDGER_TABLE = 'schema_migrations';
+const LEDGER_TABLE = 'schema_migrations';
 
 /** The bytes as they will be recorded, so a whitespace change is a change. */
 export function checksum(sql: string): string {
@@ -103,7 +103,7 @@ export async function ensureLedger(sql: Sql): Promise<void> {
  * whose only pending files are the new ones at the end - that is the ordinary case
  * of adding a migration.
  */
-export async function refuseUnledgeredSchema(
+async function refuseUnledgeredSchema(
   sql: Sql,
   files: MigrationFile[],
   plan: MigrationPlan,

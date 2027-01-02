@@ -89,7 +89,9 @@ describe('secondary sale, against the Python reference values', () => {
       originalYield: 20,
       originalTenorDays: 182,
       holdingDays: 60,
-      secondaryYield: 60,
+      // 45% is under this screen's 50% ceiling and still above the 20% the bill
+      // was bought at, so the sale is a loss: the case the test is about.
+      secondaryYield: 45,
       taxRate: 20,
     });
     expect(r.grossProfit).toBeLessThan(0);
@@ -186,8 +188,11 @@ describe('the secondary yields are bounded like the primary ones', () => {
   });
 
   it('refuses a secondary yield past the ceiling', () => {
-    expect(secondarySale({ ...base, secondaryYield: 99 })).toBeTruthy();
-    expect(() => secondarySale({ ...base, secondaryYield: 100.01 })).toThrow();
+    // The ceiling on this screen is 50%, the same as the primary calculator's,
+    // not the 100% it shared with it before: 99% priced a sale nobody is
+    // offered and the card printed the result as a profit.
+    expect(secondarySale({ ...base, secondaryYield: 50 })).toBeTruthy();
+    expect(() => secondarySale({ ...base, secondaryYield: 50.01 })).toThrow();
     expect(() => secondarySale({ ...base, secondaryYield: 10_000 })).toThrow();
   });
 

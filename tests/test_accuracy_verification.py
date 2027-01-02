@@ -96,7 +96,9 @@ class TestSecondarySaleAccuracy:
     CASES = {
         (180, 20.0, 20.0): (90841.2145, 10797.3549, 2159.4710),
         (180, 50.0, 20.0): (79868.7090, -175.1507, 0.0),
-        (180, 60.0, 20.0): (76777.4506, -3266.4091, 0.0),
+        # الحالة (180، 60%) اتشالت 2027-01-02: سقف العائد الثانوي بقى 50%
+        # (treasury_core/models.py)، فـ60% مش قيمة ممكنة في المنتج. الخسارة
+        # لسه مغطّاة بالحالة (180، 50%) اللي فوق.
         (180, 20.0, 0.0): (90841.2145, 10797.3549, 0.0),
         (1, 15.0, 20.0): (87018.7150, 6974.8553, 1394.9711),
         (363, 25.0, 20.0): (99931.5537, 19887.6941, 3977.5388),
@@ -113,10 +115,16 @@ class TestSecondarySaleAccuracy:
 
     @classmethod
     def _fees(cls, held):
-        """عمولة البيع + الحفظ لأيام الاحتفاظ، بنفس تقريب الحاسبة (قرش)."""
+        """عمولة البيع + الحفظ + رسم الشراء، بنفس تقريب الحاسبة (قرش).
+
+        رسم الشراء اتضاف 2027-01-02: الإذن اتكلفه وقت ما اتشرى، والدفتر والـAPI
+        بيخصموه من ربح البيع، فالكارت لازم يخصمه كمان وإلا بيدي ربح أعلى من
+        المحفظة بنفس الرسم.
+        """
         sale = min(max(cls.FACE * cls.SALE_RATE, cls.SALE_MIN), cls.SALE_MAX)
         custody = cls.FACE * cls.CUSTODY_ANNUAL * held / C.DAYS_IN_YEAR
-        return round(sale, 2) + round(custody, 2)
+        purchase = min(cls.FACE * C.LEDGER_PURCHASE_FEE_RATE, C.LEDGER_PURCHASE_FEE_CAP)
+        return round(sale, 2) + round(custody, 2) + round(purchase, 2)
 
     @pytest.mark.parametrize("case", list(CASES))
     def test_reference_values_to_the_cent(self, case):
@@ -150,8 +158,11 @@ class TestSecondarySaleAccuracy:
         assert r.tax_amount == pytest.approx(10817.6455, abs=CENT)
         # الرسوم على المليون: عمولة بيع 25.00 (0.0025% بسقف 1000) + حفظ
         # 1,000,000 × 0.02% × 100/365 = 54.79
-        fees = round(1_000_000 * C.SALE_FEE_RATE, 2) + round(
-            1_000_000 * C.CUSTODY_ANNUAL_RATE * 100 / C.DAYS_IN_YEAR, 2
+        fees = (
+            round(1_000_000 * C.SALE_FEE_RATE, 2)
+            + round(1_000_000 * C.CUSTODY_ANNUAL_RATE * 100 / C.DAYS_IN_YEAR, 2)
+            # رسم الشراء على المليون: 1,000,000 × 0.025% = 250.00 (تحت سقف 1000)
+            + round(1_000_000 * C.LEDGER_PURCHASE_FEE_RATE, 2)
         )
         assert r.net_profit == pytest.approx(43270.5819 - fees, abs=CENT)
 

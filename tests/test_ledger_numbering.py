@@ -83,7 +83,8 @@ def test_csv_first_column_is_the_display_number():
     rep = ledger.annual_report([r], 2026)
     lines = ledger.report_to_csv(rep).strip().splitlines()
     assert lines[0].startswith("no,")
-    assert lines[1].startswith("1,")
+    # الرقم في العمود الأول هو الـid (41 هنا)، مش رقم صف بيتغيّر بعد أي حذف.
+    assert lines[1].startswith("41,")
 
 
 def test_ui_never_shows_the_db_id():

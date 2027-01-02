@@ -18,7 +18,7 @@ import math
 import os
 import weakref
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Dict, List, Optional
 
@@ -251,6 +251,57 @@ def fees_complete(row: Dict[str, Any]) -> bool:
     )
 
 
+# أكبر فرق مسموح بين الاستحقاق وبين الإصدار + الأجل.
+#
+# الاستحقاق مش دايمًا الإصدار + الأجل: الأجل 336 و357 بيتعرضوا كـ364 (والعكس)،
+# فالفرق بيوصل 28 يوم. والفرق الحقيقي اللي المُراجع لقاه (إذن 364 يوم باستحقاق
+# 30 يوم) بيوصل 334. الحد 31 يوم بعيد عن الاتنين: بيسمح بالطيء وبيرفض التناقض.
+MATURITY_TOLERANCE_DAYS = 31
+
+
+def maturity_problem(
+    issue_date: date, tenor_days: int, maturity_date: date
+) -> Optional[str]:
+    """الاستحقاق لازم يكون الإصدار + الأجل، في حدود الطيء المعروف.
+
+    الرسالة بتقول المتوقع وإيه اللي غلط، مش «تاريخ غير صالح».
+    """
+    issue = issue_date.date() if isinstance(issue_date, datetime) else issue_date
+    maturity = (
+        maturity_date.date() if isinstance(maturity_date, datetime) else maturity_date
+    )
+    expected = issue + timedelta(days=int(tenor_days))
+    difference = abs((maturity - expected).days)
+    if difference <= MATURITY_TOLERANCE_DAYS:
+        return None
+    return (
+        "الاستحقاق لازم يكون تاريخ الإصدار + الأجل: "
+        f"المتوقع {expected.strftime('%d/%m/%Y')} والأجل {int(tenor_days)} يومًا، "
+        f"والمسجّل {maturity.strftime('%d/%m/%Y')} بفارق {difference} يومًا."
+    )
+
+
+def sale_date_problem(sold_on: date, row: Dict[str, Any]) -> Optional[str]:
+    """تاريخ البيع لازم يقع بين الإصدار والاستحقاق.
+
+    البيع قبل الإصدار أو بعد الاستحقاق مش بيع في السوق الثانوي: الأول مش موجود
+    والتاني استحقاق. الرسالة عربية ومحددة، والواجهة بتقفل زرار الحفظ بيها،
+    والـAPI بيرفضها كمان (handlers/ledger.ts).
+    """
+    issue = row["issue_date"]
+    maturity = row["maturity_date"]
+    if isinstance(issue, datetime):
+        issue = issue.date()
+    if isinstance(maturity, datetime):
+        maturity = maturity.date()
+    day = sold_on.date() if isinstance(sold_on, datetime) else sold_on
+    if day < issue:
+        return "تاريخ البيع قبل تاريخ الإصدار. راجع التاريخ."
+    if day > maturity:
+        return "تاريخ البيع بعد تاريخ الاستحقاق. راجع التاريخ."
+    return None
+
+
 def is_sold(row: Dict[str, Any]) -> bool:
     return row.get("sold_on") is not None
 
@@ -298,7 +349,7 @@ def expected_timeline(row: Dict[str, Any]) -> List[Dict[str, Any]]:
         {
             "date": row["issue_date"],
             "item": "خصم سعر الشراء",
-            "amount": -round(float(row["purchase_price"]), 2),
+            "amount": -round2(float(row["purchase_price"])),
         },
         {
             "date": mat,
@@ -308,7 +359,7 @@ def expected_timeline(row: Dict[str, Any]) -> List[Dict[str, Any]]:
         {
             "date": mat,
             "item": "خصم الضريبة",
-            "amount": -round(float(row["tax_amount"]), 2),
+            "amount": -round2(float(row["tax_amount"])),
         },
     ]
     if row.get("redemption_fee") is not None:
@@ -1061,7 +1112,7 @@ def annual_report(
         fees=fees,
         net=net,
         open_from_year=open_rows,
-        open_expected_net=sum(expected_net(r) for r in open_rows),
+        open_expected_net=sum(round2(expected_net(r)) for r in open_rows),
         realized_missing_numbers=missing,
     )
 
@@ -1154,8 +1205,13 @@ def number_rows(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 
 def display_no(r: Dict[str, Any]) -> int:
-    """رقم العرض للأذن (من number_rows)."""
-    return r["no"] if "no" in r else r["id"]
+    """رقم الإذن المعروض: الـid نفسه، زي التطبيق.
+
+    قبل كده كان رقم صف في القائمة (number_rows بترقّم بالترتيب)، فحذف إذن كان
+    بيعيد ترقيم اللي بعده، والإذن نفسه يتغيّر رقمه بين شاشتين أو بين يومين. الـid
+    ثابت ومن نفس المصدر اللي التطبيق بيعرض منه، فالاتنين بيتكلموا عن نفس الرقم.
+    """
+    return int(r["id"])
 
 
 def _numbers_by_id(rows: List[Dict[str, Any]]) -> Dict[int, int]:
@@ -1181,10 +1237,10 @@ def report_to_csv(rep: "AnnualReport") -> str:
                 r["tenor_days"],
                 r["face_value"],
                 r["actual_credit_date"],
-                round(proceeds(r) - float(r["actual_purchase_debit"]), 2),
+                round2(proceeds(r) - float(r["actual_purchase_debit"])),
                 r["actual_tax_debit"],
                 r["actual_fees"],
-                round(realized_net(r), 2),
+                round2(realized_net(r)),
             ]
         )
     w.writerow(
@@ -1237,7 +1293,9 @@ def is_open(row: Dict[str, Any]) -> bool:
     return not is_settled(row) and not is_sold(row)
 
 
-def sale_matches_bill(inputs: Any, row: Dict[str, Any]) -> Optional[str]:
+def sale_matches_bill(
+    inputs: Any, row: Dict[str, Any], purchase_date: Optional[date] = None
+) -> Optional[str]:
     """سبب عدم تطابق أرقام البيع مع الإذن المختار، أو None لو مطابق.
 
     أرقام البيع بتيجي من حاسبة البيع الثانوي (مكتوبة هناك)، والكتابة بتحصل على
@@ -1258,6 +1316,36 @@ def sale_matches_bill(inputs: Any, row: Dict[str, Any]) -> Optional[str]:
             f"الإذن المختار أجله {int(row_tenor)} يوم، "
             f"والحاسبة حُسبت على {int(tenor)} يوم."
         )
+    # العائد الأصلي وتاريخ الإصدار كمان: إذنين بنفس الاسمية ونفس الأجل وبيختلفوا
+    # في العائد أو الإصدار مش نفس الإذن، والربح المحقق بيتحسب من عائد الإذن
+    # الحقيقي مش من اللي الحاسبة افترضته.
+    original_yield = getattr(inputs, "original_yield", None)
+    row_yield = row.get("yield_rate")
+    if (
+        original_yield is not None
+        and row_yield is not None
+        and abs(float(original_yield) - float(row_yield)) > 0.0005
+    ):
+        return (
+            f"الإذن المختار عائده {float(row_yield):.3f}%، "
+            f"والحاسبة حُسبت على {float(original_yield):.3f}%."
+        )
+    # تاريخ الشراء اللي الحاسبة حسبت عليه (تاريخ البيع − أيام الاحتفاظ) مقابل
+    # إصدار الإذن المختار. سبعة أيام سماحية عشان فرق نهاية الأسبوع والعطلات؛
+    # الفرق الأكبر معناه إذن تاني بنفس الاسمية والأجل والعائد.
+    row_issue = row.get("issue_date")
+    if purchase_date is not None and row_issue is not None:
+        left = (
+            purchase_date.date()
+            if isinstance(purchase_date, datetime)
+            else purchase_date
+        )
+        right = row_issue.date() if isinstance(row_issue, datetime) else row_issue
+        if abs((left - right).days) > 7:
+            return (
+                f"الإذن المختار إصداره {right.strftime('%d/%m/%Y')}، "
+                f"والحاسبة حُسبت على شراء في {left.strftime('%d/%m/%Y')}."
+            )
     return None
 
 
@@ -1283,7 +1371,7 @@ def top_summary(rows: List[Dict[str, Any]], today: date) -> Dict[str, Any]:
             1 for r in open_rows if r.get("actual_purchase_debit") is not None
         ),
         "face_open": sum(float(r["face_value"]) for r in open_rows),
-        "expected_net": sum(expected_net(r) for r in open_rows),
+        "expected_net": sum(round2(expected_net(r)) for r in open_rows),
         "nearest": nearest,
         "nearest_days": (nearest["maturity_date"] - today).days if nearest else None,
     }

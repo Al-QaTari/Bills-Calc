@@ -100,23 +100,6 @@ export async function isolated(options: { except?: string[] } = {}): Promise<PGl
 }
 
 /**
- * An empty `public` schema on the shared cluster, for a test that builds its own
- * schema instead of running the migrations. Same rules as `migrated`: one database
- * at a time, and a second call inside one test gets a cluster of its own.
- */
-export async function emptyDatabase(): Promise<PGliteLike> {
-  if (!PGlite) throw new Error('pglite is not installed');
-  if (liveHandles > 0) {
-    const db = new PGlite();
-    await db.waitReady;
-    await pinTimezone(db);
-    return db;
-  }
-  const db = await repair();
-  return handle(db);
-}
-
-/**
  * The product's calendar is Cairo (CONTRACT.md: every date the app sees is a Cairo
  * date), and the Worker reads "today" with `cairoToday()`. The database, here and
  * on Neon, defaults to UTC, so between midnight and 02:00 Cairo `current_date` is

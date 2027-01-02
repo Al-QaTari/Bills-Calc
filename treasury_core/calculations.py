@@ -140,6 +140,11 @@ class SaleFeeSettings:
     sale_min: Decimal = Decimal(str(C.SALE_FEE_MIN))
     sale_max: Decimal = Decimal(str(C.SALE_FEE_MAX))
     custody_annual_rate: Decimal = Decimal(str(C.CUSTODY_ANNUAL_RATE))
+    # رسم الشراء: الإذن اتشرى برسم، والربح هو اللي البيع جابه ناقص اللي الإذن
+    # كلّفه. الدفتر والـAPI بيخصموه (money.ts saleProfit) والكارت هنا ماكانش
+    # بيخصمه، فكان بيدي ربح أعلى من المحفظة بنفس الرسم.
+    purchase_rate: Decimal = Decimal(str(C.LEDGER_PURCHASE_FEE_RATE))
+    purchase_cap: Decimal = Decimal(str(C.LEDGER_PURCHASE_FEE_CAP))
 
 
 DEFAULT_SALE_FEE_SETTINGS = SaleFeeSettings()
@@ -226,7 +231,10 @@ def analyze_secondary_sale(
             / Decimal(str(C.DAYS_IN_YEAR))
         ).quantize(Decimal("0.01"), rounding=decimal.ROUND_HALF_UP)
 
-        net_profit = gross_profit - tax_amount - sale_fee - custody_fee
+        purchase_fee = min(
+            face_value * settings.purchase_rate, settings.purchase_cap
+        ).quantize(Decimal("0.01"), rounding=decimal.ROUND_HALF_UP)
+        net_profit = gross_profit - tax_amount - sale_fee - custody_fee - purchase_fee
 
         # Calculate period yield
         period_yield = (
@@ -242,6 +250,7 @@ def analyze_secondary_sale(
             tax_amount=tax_amount,
             sale_fee=sale_fee,
             custody_fee=custody_fee,
+            purchase_fee=purchase_fee,
             net_profit=net_profit,
             period_yield=period_yield,
         )

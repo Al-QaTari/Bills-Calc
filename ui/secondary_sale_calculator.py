@@ -210,6 +210,7 @@ def render_secondary_sale_calculator():
             tax_rate = st.number_input(
                 prepare_arabic_text("معدل الضريبة (%)"),
                 min_value=0.0,
+                max_value=100.0,
                 value=C.DEFAULT_TAX_RATE_PERCENT,
                 step=0.1,
                 format="%.0f",
@@ -219,6 +220,7 @@ def render_secondary_sale_calculator():
             secondary_yield = st.number_input(
                 prepare_arabic_text("معدل العائد الثانوي (%)"),
                 min_value=0.001,
+                max_value=50.0,
                 value=24.0,
                 step=0.001,
                 format="%.3f",

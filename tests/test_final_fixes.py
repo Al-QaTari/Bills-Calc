@@ -845,7 +845,9 @@ def test_my_open_bills_use_display_numbers(monkeypatch):
     monkeypatch.setattr(ledger, "LedgerStore", FakeStore)
     monkeypatch.setattr(ledger, "is_open", lambda r: r["id"] == 9)
     out = hv._my_open_bills()
-    assert [ledger.display_no(r) for r in out] == [2]
+    # الرقم بقى الـid نفسه (2027-01-02): الحذف مابيعيدش الترقيم، والتطبيق
+    # بيعرض نفس الرقم.
+    assert [ledger.display_no(r) for r in out] == [9]
 
 
 def test_admin_panel_error_is_not_shown_to_visitors(monkeypatch):

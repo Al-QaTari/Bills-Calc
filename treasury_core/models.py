@@ -55,7 +55,10 @@ class SecondarySaleInput(BaseModel):
     original_yield: PositiveFloat
     original_tenor: int = Field(gt=0)
     holding_days: int = Field(gt=0)
-    secondary_yield: PositiveFloat
+    # سقف واحد لكل كمية في المنتجين: العائد الأساسي 50% في الحاسبة الأساسية،
+    # والثانوي 50% هنا، والضريبة 100% في الاتنين. العائد اللي بيعدي السقف بيدي
+    # ربح وهمي على شاشة البيع.
+    secondary_yield: float = Field(gt=0, le=50)
     tax_rate: float = Field(ge=0, le=100)
 
     @field_validator("holding_days")
@@ -96,5 +99,7 @@ class SecondarySaleResult(BaseModel):
     # face value at maturity, not the seller.
     sale_fee: NonNegativeFloat = 0.0
     custody_fee: NonNegativeFloat = 0.0
+    # رسم الشراء اللي الإذن اتكلفه وقت ما اتشرى: بيتخصم من ربح البيع زي الدفتر.
+    purchase_fee: NonNegativeFloat = 0.0
     net_profit: float
     period_yield: float

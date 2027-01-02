@@ -163,7 +163,8 @@ class TestSecondarySale:
         assert results.sale_fee == pytest.approx(25.00, abs=0.01)
         assert results.custody_fee == pytest.approx(2.19, abs=0.01)
         # الصافي بعد الضريبة والعمولتين، واللي بيوصل حسابه.
-        assert results.net_profit == pytest.approx(1983.71, abs=0.01)
+        # الصافي ناقص رسم الشراء ٢٥ جنيه على ١٠٠٬٠٠٠ اسمية (٠٫٠٢٥٪): ١٩٨٣٫٧١ − ٢٥.
+        assert results.net_profit == pytest.approx(1958.71, abs=0.01)
         assert (
             results.sale_price
             - results.tax_amount
@@ -198,12 +199,13 @@ class TestSecondarySale:
         assert results.tax_amount == pytest.approx(1046.5059, abs=0.01)
         assert results.sale_fee == pytest.approx(25.00, abs=0.01)
         assert results.custody_fee == pytest.approx(4.93, abs=0.01)
-        assert results.net_profit == pytest.approx(4156.0934, abs=0.01)
+        assert results.net_profit == pytest.approx(4131.0934, abs=0.01)
         assert results.net_profit == pytest.approx(
             results.gross_profit
             - results.tax_amount
             - results.sale_fee
             - results.custody_fee
+            - results.purchase_fee
         )
 
     def test_loss_scenario(self):
@@ -222,9 +224,12 @@ class TestSecondarySale:
         assert results.gross_profit == pytest.approx(-850.9762, abs=0.01)
         assert results.tax_amount == 0
         # الضريبة صفر، لكن العمولتين لسه بتتخصم: الصافي = الإجمالي − العمولتين.
-        assert results.net_profit == pytest.approx(-880.9062, abs=0.01)
+        assert results.net_profit == pytest.approx(-905.9062, abs=0.01)
         assert results.net_profit == pytest.approx(
-            results.gross_profit - results.sale_fee - results.custody_fee
+            results.gross_profit
+            - results.sale_fee
+            - results.custody_fee
+            - results.purchase_fee
         )
 
     def test_sale_fee_rate_and_ceiling(self):
@@ -307,7 +312,8 @@ class TestSecondarySale:
             results.gross_profit
             - results.tax_amount
             - results.sale_fee
-            - results.custody_fee,
+            - results.custody_fee
+            - results.purchase_fee,
             abs=0.01,
         )
 
@@ -335,7 +341,8 @@ class TestSecondarySale:
             "tax_rate": 20.0,
         }
 
-        expected_period_yield = [18.9297, 19.8207, 19.8513, -0.2624]
+        # اتغيرت 2027-01-02: رسم الشراء بقى داخل في الصافي، فعائد الفترة قلّ.
+        expected_period_yield = [18.8985, 19.7895, 19.8201, -0.2936]
         for case, expected in zip(test_cases, expected_period_yield, strict=False):
             inputs = SecondarySaleInput(**{**base_input, **case})
             results = analyze_secondary_sale(inputs)
@@ -353,7 +360,10 @@ class TestSecondarySale:
         results = analyze_secondary_sale(inputs)
         assert results.tax_amount == 0
         assert results.net_profit == pytest.approx(
-            results.gross_profit - results.sale_fee - results.custody_fee
+            results.gross_profit
+            - results.sale_fee
+            - results.custody_fee
+            - results.purchase_fee
         )
 
         # حالة بضريبة كاملة
@@ -362,7 +372,7 @@ class TestSecondarySale:
         assert results.tax_amount == pytest.approx(results.gross_profit)
         # الضريبة واخدة الربح كله، والعمولتان لسه بتتخصم فالصافي سالب.
         assert results.net_profit == pytest.approx(
-            -(results.sale_fee + results.custody_fee), abs=0.01
+            -(results.sale_fee + results.custody_fee + results.purchase_fee), abs=0.01
         )
 
 

@@ -17,7 +17,7 @@ import type { Sql } from './db';
  * month, three, six and a year; those are gone.
  */
 
-export const CODE_LENGTH = 6;
+const CODE_LENGTH = 6;
 /** The lifetime, in hours. Fixed: one hour, whatever an older client sends. */
 export const CODE_TTL_HOURS = 1;
 export const CODE_MAX_ATTEMPTS = 5;

@@ -59,7 +59,7 @@ export interface MarketBlock {
   quotes: TenorQuote[];
 }
 
-export const TREND_POINTS = 7;
+const TREND_POINTS = 7;
 export const SERIES_POINTS = 13;
 export const AUCTION_ROWS_LIMIT = 500;
 

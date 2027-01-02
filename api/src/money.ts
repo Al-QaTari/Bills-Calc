@@ -69,11 +69,11 @@ export function assertAmountInput(value: unknown, field: string): number {
   return value;
 }
 
-export const PURCHASE_FEE_RATE = 0.00025; // 2.5 per 10,000 (0.025%), capped at 1,000
-export const PURCHASE_FEE_CAP = 1000;
-export const REDEMPTION_FEE_RATE = 0.001; // 1 per 1,000
-export const REDEMPTION_FEE_CAP = 1000;
-export const CUSTODY_ANNUAL_RATE = 0.0002; // 0.02% a year
+const PURCHASE_FEE_RATE = 0.00025; // 2.5 per 10,000 (0.025%), capped at 1,000
+const PURCHASE_FEE_CAP = 1000;
+const REDEMPTION_FEE_RATE = 0.001; // 1 per 1,000
+const REDEMPTION_FEE_CAP = 1000;
+const CUSTODY_ANNUAL_RATE = 0.0002; // 0.02% a year
 
 /**
  * The secondary sale's own fee, from NBE's published tariff for treasury bills:
@@ -84,9 +84,9 @@ export const CUSTODY_ANNUAL_RATE = 0.0002; // 0.02% a year
  * seller, is paid the face value at maturity, so only this fee and the custody
  * fee come off a sale.
  */
-export const SALE_FEE_RATE = 0.00025;
-export const SALE_FEE_MIN = 0;
-export const SALE_FEE_MAX = 1000;
+const SALE_FEE_RATE = 0.00025;
+const SALE_FEE_MIN = 0;
+const SALE_FEE_MAX = 1000;
 
 export interface PrimaryInput {
   faceValue: number;
@@ -215,6 +215,33 @@ export function assertYieldInput(value: unknown): number {
   return assertNumber(value, 'yieldRate', { min: 0, exclusiveMin: true, max: YIELD_MAX });
 }
 
+/**
+ * The secondary market's yield ceiling, half the primary's.
+ *
+ * One ceiling per quantity across both products: the primary calculator offers
+ * 50% (ui/primary_yield_calculator.py), so the secondary one stops at the same
+ * place instead of accepting anything up to 100%. A rate past this is not a
+ * price anyone is offered, and on this screen it would make the sale look like
+ * a windfall. The message names the field and the ceiling in Arabic.
+ */
+export const SECONDARY_YIELD_MAX = 50;
+
+export function assertSecondaryYieldInput(value: unknown): number {
+  if (
+    typeof value !== 'number' ||
+    !Number.isFinite(value) ||
+    value <= 0 ||
+    value > SECONDARY_YIELD_MAX
+  ) {
+    throw new ApiError(
+      400,
+      'invalid_input',
+      `معدل العائد الثانوي لازم يكون أكبر من صفر وأقل من أو يساوي ${SECONDARY_YIELD_MAX}%.`,
+    );
+  }
+  return value;
+}
+
 export function validatePrimaryInput(input: PrimaryInput): PrimaryInput {
   return {
     // ح٠٨, row 22: positive, and bounded only by the sanity ceiling. The 25,000 step
@@ -239,7 +266,7 @@ export function validatePrimaryInput(input: PrimaryInput): PrimaryInput {
  * That nominal is a consequence of a valid amount, not an input of its own, so it
  * is priced here without being put through the input rule a second time (row 22).
  */
-export function primaryYieldOf(input: PrimaryInput): PrimaryResult {
+function primaryYieldOf(input: PrimaryInput): PrimaryResult {
   const denominator = 1 + ((input.yieldRate / 100) * input.tenorDays) / DAYS_IN_YEAR;
   if (denominator <= 0) {
     throw new ApiError(400, 'invalid_input', 'قيمة المقام غير صالحة في حساب سعر الشراء');
@@ -315,7 +342,7 @@ export function secondarySale(raw: SecondaryInput, settings: SaleFeeSettings = D
   const originalYield = assertYieldInput(raw.originalYield);
   const originalTenorDays = assertNumber(raw.originalTenorDays, 'originalTenorDays', { min: 0, exclusiveMin: true });
   const holdingDays = assertNumber(raw.holdingDays, 'holdingDays', { min: 0, exclusiveMin: true });
-  const secondaryYield = assertYieldInput(raw.secondaryYield);
+  const secondaryYield = assertSecondaryYieldInput(raw.secondaryYield);
   const taxRate = assertNumber(raw.taxRate, 'taxRate', { min: 0, max: 100 });
 
   if (holdingDays >= originalTenorDays) {
@@ -464,6 +491,36 @@ export function netAtMaturity(faceValue: number, taxAmount: number, fees: FeeSet
 }
 
 /** Maturity = issue date + tenor days, on the Cairo calendar. */
+/**
+ * The largest gap allowed between a bill's maturity and issue + tenor.
+ *
+ * The maturity is the bill's own, not always issue + tenor: the 336- and
+ * 357-day tenors are shown as 364 (and the reverse), which is up to 28 days
+ * apart. The contradiction the audit found - a 364-day bill saved with a
+ * 30-day maturity - is 334 days apart. 31 sits far from both ends: it allows
+ * the fold and refuses the contradiction. The same number lives in ledger.py
+ * (MATURITY_TOLERANCE_DAYS); the two must move together.
+ */
+export const MATURITY_TOLERANCE_DAYS = 31;
+
+/** null when the maturity is issue + tenor within the fold, else the Arabic reason. */
+export function maturityProblem(
+  issueIso: string,
+  tenorDays: number,
+  maturityIso: string,
+): string | null {
+  const expected = maturityDate(issueIso, tenorDays);
+  const difference = Math.abs(
+    Math.round((Date.parse(maturityIso) - Date.parse(expected)) / 86_400_000),
+  );
+  if (difference <= MATURITY_TOLERANCE_DAYS) return null;
+  return (
+    'الاستحقاق لازم يكون تاريخ الإصدار + الأجل: ' +
+    `المتوقع ${expected} والأجل ${Math.trunc(tenorDays)} يومًا، ` +
+    `والمسجّل ${maturityIso} بفارق ${difference} يومًا.`
+  );
+}
+
 export function maturityDate(issueIso: string, tenorDays: number): string {
   const [y, m, d] = issueIso.split('-').map(Number) as [number, number, number];
   const base = Date.UTC(y, m - 1, d) + Math.trunc(tenorDays) * 86_400_000;

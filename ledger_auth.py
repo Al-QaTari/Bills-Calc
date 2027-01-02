@@ -51,10 +51,6 @@ def is_authenticated() -> bool:
     )
 
 
-def check_password(candidate: str) -> bool:
-    return site_auth.verify_password(candidate)
-
-
 def rerun_here() -> None:
     """إعادة تشغيل الجزء الحالي بس لو احنا جوه fragment، وإلا الصفحة كلها (من غير ما الشاشة تتسحب)."""
     try:

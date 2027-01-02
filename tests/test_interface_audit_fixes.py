@@ -270,15 +270,11 @@ def test_empty_ledger_password_is_not_counted_as_wrong_attempt(monkeypatch):
     import ledger_auth
 
     notices = []
-    checked = []
     fails = []
     monkeypatch.setattr(ledger_auth, "is_configured", lambda: True)
     monkeypatch.setattr(ledger_auth, "is_authenticated", lambda: False)
     monkeypatch.setattr(
         ledger_auth, "notify", lambda level, text, **k: notices.append((level, text))
-    )
-    monkeypatch.setattr(
-        ledger_auth, "check_password", lambda p: checked.append(p) or True
     )
 
     def _fake_login(candidate, engine=None):
@@ -305,7 +301,7 @@ ledger_auth.require_auth("t")
     assert not at.exception
 
     assert notices == [("error", "أدخل كلمة المرور أولًا.")]
-    assert checked == [] and fails == []
+    assert fails == []
 
 
 def test_theme_primary_color_is_the_app_blue_in_both_modes():

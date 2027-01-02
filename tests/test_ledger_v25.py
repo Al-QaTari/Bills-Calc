@@ -157,8 +157,9 @@ def test_the_sale_form_checks_the_bill_before_it_writes():
         .parent.parent.joinpath("ui", "portfolio.py")
         .read_text(encoding="utf-8")
     )
-    assert "sale_matches_bill(inputs, by_id[sel])" in src
-    assert src.index("sale_matches_bill(inputs, by_id[sel])") < src.index(
-        "store.update_row("
-    )
+    # النداء بقى بيمرّر تاريخ الشراء اللي الحاسبة حسبت عليه (2027-01-02)، عشان
+    # المطابقة تقارن إصدار الإذن كمان مش الاسمية والأجل بس.
+    call = "sale_matches_bill(inputs, by_id[sel], implied_purchase)"
+    assert call in src
+    assert src.index(call) < src.index("store.update_row(")
     assert re.search(r"disabled=bool\(mismatch\)", src)

@@ -219,16 +219,6 @@ def connect_engine(uri: str, *, purpose: str, **kwargs):
     return engine
 
 
-def require_rls(engine, table: str = _LEDGER_TABLE, purpose: str = "") -> dict:
-    """بيسجّل الحقيقة، وبيقف بس لما BILLS_REQUIRE_RLS=1.
-
-    القاعدة مقصودة إنها مش قاتلة افتراضيًا: الموقع دلوقتي متصل بالمالك، ولو
-    خلّيناها ترفض الإقلاع كان النشر ده هيوقّع الموقع قبل ما حد يحوّل الرابط.
-    اللي بيحصل: سطر خطأ واضح في اللوج، والفحص بيقف لما هو يطلب.
-    """
-    return _enforce_rls(rls_status(engine, table), purpose)
-
-
 def _enforce_rls(facts: dict, purpose: str) -> dict:
     if facts["protected"]:
         return facts

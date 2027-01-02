@@ -22,6 +22,22 @@ display_secondary_results(r)
     return "".join(m.value for m in at.markdown)
 
 
+def _render_zero() -> str:
+    """Same card, from a result the test builds itself: zero net, no colour."""
+    src = """
+from treasury_core.models import SecondarySaleResult
+from ui.secondary_sale_calculator import display_secondary_results
+
+display_secondary_results(SecondarySaleResult(
+    original_purchase_price=25000.0, sale_price=25000.0, gross_profit=0.0,
+    tax_amount=0.0, sale_fee=0.0, custody_fee=0.0, purchase_fee=0.0,
+    net_profit=0.0, period_yield=0.0))
+"""
+    at = AppTest.from_string(src).run(timeout=30)
+    assert not at.exception
+    return "".join(m.value for m in at.markdown)
+
+
 def test_loss_gets_loss_class_and_profit_gets_profit_class():
     # خسارة: العائد الثانوي 45% أعلى بكتير من الأصلي 25% مع 61 يوم متبقية
     loss = _body(25000, 25.0, 91, 30, 45.0, 20)
@@ -37,10 +53,9 @@ def test_loss_gets_loss_class_and_profit_gets_profit_class():
 
 
 def test_zero_result_gets_no_colour():
-    # صفر حقيقي: سعر البيع بيغطي تمن الشراء + عمولة البيع + الحفظ بالظبط.
-    # العائد 2,259.6004% هو اللي بيدي صفر بعد الرسوم؛ 2,271.1695% (الرقم القديم)
-    # بقى بيدي -5.62 لأن عمولة البيع بقت ٢٫٥ في العشرة آلاف.
-    zero = _body(25000, 25.0, 91, 90, 2259.6004, 20)
+    # صفر حقيقي على كارت الصافي. بعد سقف العائد الثانوي (50%) مافيش مدخل بيوصل
+    # للصفر بالحساب، فالنتيجة بتتبني هنا مباشرة: الاختبار عن اللون، مش عن الحساب.
+    zero = _render_zero()
     # الكارت اللي بيتقاس هو كارت الصافي: بيقرأ «0.00 جنيه» فمايتلوّنش. الإجمالي
     # فوقه مش صفر (سعر البيع بيغطي تمن الشراء + الرسوم)، وده صح ومش موضوع الاختبار.
     net_card = zero.split("صافي الربح/الخسارة", 1)[1]
@@ -51,5 +66,5 @@ def test_zero_result_gets_no_colour():
 def test_signed_values_are_isolated_ltr_so_the_minus_stays_in_front():
     """من غير العزل، السالب بيظهر «281.83-» في العربي بدل «-281.83»."""
     loss = _body(25000, 25.0, 91, 30, 45.0, 20)
-    assert "\u2066-288.49" in loss
-    assert "\u2066-1.23%" in loss
+    assert "\u2066-294.74" in loss
+    assert "\u2066-1.25%" in loss

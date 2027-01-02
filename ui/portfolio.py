@@ -3,6 +3,7 @@
 
 import logging
 import time
+from datetime import timedelta
 
 import pandas as pd
 import streamlit as st
@@ -161,6 +162,16 @@ def render_save_to_ledger() -> None:
                     "يجب أن يكون تاريخ الاستحقاق بعد تاريخ الإصدار.",
                 )
                 return
+            # نفس القاعدة اللي في الـAPI: الاستحقاق = الإصدار + الأجل في حدود
+            # الطيء المعروف (336/357 كـ364)، والتناقض الكبير بيترفض برسالة.
+            tenor_for_check = int(
+                calc.get("tenor_days") or st.session_state.get("tenor", 0) or 0
+            )
+            if tenor_for_check:
+                problem = ledger.maturity_problem(issue, tenor_for_check, maturity)
+                if problem:
+                    notify("error", problem)
+                    return
             try:
                 new_id = store.add(
                     {
@@ -222,12 +233,12 @@ def _rows_dataframe(rows) -> pd.DataFrame:
                 "الإصدار (رسمي)": r["issue_date"],
                 "الاستحقاق (رسمي)": r["maturity_date"],
                 "الضريبة %": r["tax_rate"],
-                "الضريبة (تقدير)": round(r["tax_amount"], 2),
-                "الرسوم المعروفة": round(ledger.known_fees_total(r), 2),
+                "الضريبة (تقدير)": ledger.round2(r["tax_amount"]),
+                "الرسوم المعروفة": ledger.round2(ledger.known_fees_total(r)),
                 "مؤكدة من الكشف؟": "نعم" if ledger.fees_complete(r) else "لا (تقدير)",
-                "صافي متوقع (تقدير)": round(ledger.expected_net(r), 2),
+                "صافي متوقع (تقدير)": ledger.round2(ledger.expected_net(r)),
                 "إيداع المبلغ (كشف)": r["actual_credit_date"],
-                "صافي محقق (كشف)": None if rn is None else round(rn, 2),
+                "صافي محقق (كشف)": None if rn is None else ledger.round2(rn),
             }
         )
     df = pd.DataFrame(out)
@@ -296,17 +307,28 @@ def render_sale_to_ledger(inputs, result) -> None:
         )
         # أرقام البيع اتحسبت في حاسبة البيع الثانوي، والكتابة بتحصل على الإذن المختار:
         # لازم نتأكد إنهم نفس الإذن قبل أي حفظ.
-        mismatch = ledger.sale_matches_bill(inputs, by_id[sel])
+        # تاريخ الشراء اللي الحاسبة حسبت عليه: تاريخ البيع (النهارده) ناقص أيام
+        # الاحتفاظ. بيقارن بإصدار الإذن المختار جوه sale_matches_bill.
+        implied_purchase = cairo_now().date() - timedelta(
+            days=int(getattr(inputs, "holding_days", 0) or 0)
+        )
+        mismatch = ledger.sale_matches_bill(inputs, by_id[sel], implied_purchase)
         if mismatch:
             st.warning(mismatch)
+        # تاريخ البيع برضه: قبل الإصدار أو بعد الاستحقاق مش بيع في السوق الثانوي.
+        date_problem = ledger.sale_date_problem(sold_on, by_id[sel])
+        if date_problem:
+            notify("error", date_problem)
         if st.button(
             "سجّل البيع 💾",
             key="ledger_sale_confirm",
             type="primary",
-            disabled=bool(mismatch),
+            disabled=bool(mismatch) or bool(date_problem),
         ):
-            if mismatch:  # حماية تانية: حتى لو الزرار اتفعّل، مفيش كتابة
-                notify("error", mismatch)
+            if (
+                mismatch or date_problem
+            ):  # حماية تانية: حتى لو الزرار اتفعّل، مفيش كتابة
+                notify("error", mismatch or date_problem)
                 return
             try:
                 store.update_row(

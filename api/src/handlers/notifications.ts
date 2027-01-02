@@ -165,7 +165,7 @@ export async function postPhoneAlertTested(
  * a renewal reminder are not marketing, and a customer switching them off would be
  * switching off the record of what happened to their own account. They always go.
  */
-export function prefsBody(account: { notifyMarket: boolean; notifyMaturity: boolean }) {
+function prefsBody(account: { notifyMarket: boolean; notifyMaturity: boolean }) {
   return { market: account.notifyMarket, maturity: account.notifyMaturity };
 }
 
