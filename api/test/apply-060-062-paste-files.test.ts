@@ -28,6 +28,7 @@ const PAIRS: [string, string][] = [
   ['064', '064_fee_settings_2026_12_29_correction.sql'],
   ['065', '065_notification_event_date.sql'],
   ['066', '066_account_state_before_suspend.sql'],
+  ['068', '068_fee_settings_rate_correction.sql'],
 ];
 
 const checksumOf = (path: string): string =>
@@ -61,9 +62,10 @@ describe('the paste files for 060 to 066', () => {
         '061': "'061 bills_api can delete notifications'",
         '062': "'062 state_before_block on accounts'",
         '063': "'063 a 2026-12-29 fee row exists'",
-        '064': "'064 the 2026-12-29 row carries 2.5 per 10,000'",
+        '064': "'064 the 2026-12-29 row is corrected in place, not only inserted'",
         '065': "'065 write_notification(uuid,text,text,text,text,timestamptz)'",
         '066': "'066 state_before_suspend on accounts'",
+        '068': "'068 the 2026-12-29 row carries 2.5 per 100,000'",
       };
       expect(workflow).toContain(markers[number]!);
     });

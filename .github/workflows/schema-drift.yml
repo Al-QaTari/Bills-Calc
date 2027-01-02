@@ -159,10 +159,27 @@ jobs:
               ('063 a 2026-12-29 fee row exists',
                 exists (select 1 from bill_fee_settings
                          where effective_on = date '2026-12-29')),
-              ('064 the 2026-12-29 row carries 2.5 per 10,000',
+              -- 064 made sure the row was there and corrected it in place; the two
+              -- rates it set were wrong (2.5 per 10,000), and 068 puts them back to the
+              -- sheet's 2.5 per 100,000. What 064 itself guarantees is the row and the
+              -- columns it copies from his own row, so that is what it asserts here;
+              -- the rates belong to 068 below.
+              ('064 the 2026-12-29 row is corrected in place, not only inserted',
                 exists (select 1 from bill_fee_settings
                          where effective_on = date '2026-12-29'
-                           and purchase_rate = 0.00025 and sale_rate = 0.00025)),
+                           and redemption_rate is not null
+                           and custody_annual_rate is not null
+                           and purchase_cap is not null
+                           and redemption_cap is not null
+                           and sale_min is not null
+                           and sale_max is not null)),
+              -- 068: NBE's line is «٢٫٥ في المية ألف» - 2.5 per 100,000, 0.0025%. 063 read
+              -- it as 2.5 per 10,000 and wrote 0.00025. This fails for a database that
+              -- never got 068, and for one where the rate was put back by hand.
+              ('068 the 2026-12-29 row carries 2.5 per 100,000',
+                exists (select 1 from bill_fee_settings
+                         where effective_on = date '2026-12-29'
+                           and purchase_rate = 0.000025 and sale_rate = 0.000025)),
               ('065 write_notification(uuid,text,text,text,text,timestamptz)',
                 to_regprocedure('write_notification(uuid,text,text,text,text,timestamptz)') is not null),
               ('065 PUBLIC cannot execute the six-argument write_notification',
