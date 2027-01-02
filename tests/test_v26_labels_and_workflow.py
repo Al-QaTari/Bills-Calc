@@ -197,8 +197,7 @@ def test_the_failure_alert_says_what_actually_failed():
 def test_the_manual_sync_runs_the_same_script():
     """مسار واحد للكتابة في الملف: السكربت، مش update_data من غير قاعدة."""
     doc = _workflow(
-        Path(__file__).resolve().parent.parent
-        / ".github/workflows/manual_sqlite_sync.yml"
+        Path(__file__).resolve().parent.parent / ".github/workflows/maintenance.yml"
     )
     steps = doc["jobs"]["sync-sqlite"]["steps"]
     runs = [s.get("run") or "" for s in steps]

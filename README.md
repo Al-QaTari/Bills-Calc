@@ -4,11 +4,10 @@
   
   <p>
     <a href="https://bills-calc.streamlit.app/" target="_blank"><img src="https://img.shields.io/badge/Launch-App-FF4B4B?logo=streamlit" alt="Launch App"></a>
-    <a href="https://github.com/Al-QaTari/Bills-Calc/actions/workflows/quality_check.yml"><img src="https://github.com/Al-QaTari/Bills-Calc/actions/workflows/quality_check.yml/badge.svg" alt="Code Quality Check"></a>
+    <a href="https://github.com/Al-QaTari/Bills-Calc/actions/workflows/checks.yml"><img src="https://github.com/Al-QaTari/Bills-Calc/actions/workflows/checks.yml/badge.svg" alt="Checks"></a>
     <a href="https://github.com/Al-QaTari/Bills-Calc/actions/workflows/scheduled_scrape.yml"><img src="https://github.com/Al-QaTari/Bills-Calc/actions/workflows/scheduled_scrape.yml/badge.svg" alt="Scheduled Scrape"></a>
     <a href="https://streamlit.io" target="_blank"><img src="https://img.shields.io/badge/Made_with-Streamlit-FF4B4B?logo=streamlit" alt="Made with Streamlit"></a>
     <a href="https://www.python.org/" target="_blank"><img src="https://img.shields.io/badge/Python-3.11%2B-blue?logo=python" alt="Python Version"></a>
-    <a href="https://github.com/Al-QaTari/Bills-Calc/actions/workflows/virus-scan.yml"><img src="https://github.com/Al-QaTari/Bills-Calc/actions/workflows/virus-scan.yml/badge.svg"></a>
   </p>
 </div>
 
@@ -198,8 +197,8 @@ POSTGRES_URI=postgresql://user:pass@localhost:5432/testdb pytest tests/test_post
 | `scheduled_scrape.yml` | ⁧جلب وتحديث البيانات، وتنبيه تليجرام إذا فشل أو توقف قبل تنبيه بايثون. وفيه وظيفة `sqlite-sync` التي تزامن نسخة SQLite في المستودع من PostgreSQL مع كل تشغيلة، وتفشل بصوت عالٍ (تشغيلة حمراء + رسالة تليجرام) إذا لم تتزامن.⁩ | ⁧مجدول بتوقيت القاهرة (الأحد والخميس من 4 عصرًا حتى 11 مساءً، واستدراك يومي 8 و10 و12) + يدوي + مجدول خارجي (cron-job.org) يرسل `gated=true` ليمر عبر فحص البيانات نفسه⁩ |
 | `db_backup.yml` | ⁧نسخة احتياطية يومية مشفّرة من Neon؛ تُستعاد على قاعدة مؤقتة ويُقارن كل جدول وصفوفه بمصدر PostgreSQL، ويفشل التشغيل ويرسل تنبيهًا عند الاختلاف. + تحذير المساحة (70% / 85% من 1000 ميجا).⁩ | ⁧يوميًا⁩ |
 | `ledger_alerts.yml` | ⁧تنبيهات استحقاق أذون الدفتر، مع رسالة تليجرام إذا فشلت الخطوة.⁩ | ⁧4 مرات في اليوم⁩ |
-| `telegram_test.yml` | ⁧رسالة اختبار ثابتة واحدة بنفس أسرار GitHub للتأكد من أن الرمز (token) وChat ID صالحان. دون checkout ودون قاعدة بيانات، ولا يُطبع الرمز.⁩ | ⁧يدوي (Run workflow)⁩ |
-| `quality_check.yml` / `virus-scan.yml` / `manual_sqlite_sync.yml` | ⁧جودة الكود، الفحص الأمني، ومزامنة يدوية لنسخة SQLite من PostgreSQL.⁩ | ⁧كما هو⁩ |
+| `checks.yml` | ⁧ثلاث وظائف مستقلة في ملف واحد: جودة الكود وتنسيقه وكل الاختبارات، الفحص الأمني (ClamAV)، وفحص انحراف المخطط. مفيش `needs` بينهم، ففشل واحدة ما بيمنعش التانية وما بيخفيهاش.⁩ | ⁧push وPR على main + يوميًا 05:45 بتوقيت القاهرة (وظيفة انحراف المخطط بس) + يدوي⁩ |
+| `maintenance.yml` | ⁧عمليتان يدويتان في ملف واحد، تختار واحدة من قائمة `operation`: مزامنة نسخة SQLite من PostgreSQL (`sqlite-sync`)، ورسالة اختبار تليجرام ثابتة واحدة بنفس أسرار GitHub (`telegram-test`، دون checkout ودون قاعدة بيانات، ولا يُطبع الرمز).⁩ | ⁧يدوي (Run workflow) — اختَر العملية⁩ |
 
 <div dir="rtl">
 
@@ -279,13 +278,13 @@ Bills-Calc/
 │
 ├── .github/
 │   ├── workflows/
-│   │   ├── quality_check.yml----------- # فحص جودة وتنسيق الكود + كل الاختبارات.
+│   │   ├── checks.yml------------------ # جودة الكود + كل الاختبارات، فحص أمان ClamAV، وفحص انحراف المخطط (ثلاث وظائف مستقلة).
 │   │   ├── scheduled_scrape.yml-------- # تحديث البيانات المجدول + بوابة الحالة + التنبيهات + مزامنة نسخة SQLite.
 │   │   ├── db_backup.yml--------------- # نسخ احتياطي يومي + تنبيه المساحة.
 │   │   ├── ledger_alerts.yml----------- # تنبيهات استحقاق الدفتر.
-│   │   ├── telegram_test.yml----------- # رسالة اختبار تليجرام يدوية.
-│   │   ├── manual_sqlite_sync.yml------ # مزامنة يدوية لنسخة SQLite من PostgreSQL.
-│   │   └── virus-scan.yml-------------- # فحص أمان الكود.
+│   │   ├── maintenance.yml------------- # عمليتان يدويتان: مزامنة SQLite، ورسالة اختبار تليجرام.
+│   │   ├── api-smoke.yml--------------- # فحص الـAPI على staging.
+│   │   └── deploy-api.yml-------------- # نشر الـAPI لما api/ يتغير.
 │   └── dependabot.yml------------------ # تحديث التبعيات المجدول.
 │
 ├── .streamlit/config.toml-------------- # إعدادات Streamlit (تقديم مجلد static لتحميل خط Cairo + لون النص في الوضع الفاتح).

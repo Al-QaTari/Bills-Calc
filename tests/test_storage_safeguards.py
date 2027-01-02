@@ -211,7 +211,7 @@ def _require_backup_toolchain():
     if not found or int(found.group(1)) < 17:
         pytest.fail(
             "pg_dump 17+ is required, found: %s. Install postgresql-client-17 "
-            "(see .github/workflows/quality_check.yml) and put "
+            "(see .github/workflows/checks.yml) and put "
             "/usr/lib/postgresql/17/bin on PATH." % (ver.strip() or "unknown")
         )
 

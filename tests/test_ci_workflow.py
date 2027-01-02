@@ -15,7 +15,7 @@ def _wf(name):
 
 
 def _job():
-    return _wf("quality_check.yml")["jobs"]["build-and-test"]
+    return _wf("checks.yml")["jobs"]["build-and-test"]
 
 
 def _run_text():

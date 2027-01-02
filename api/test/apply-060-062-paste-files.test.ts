@@ -54,7 +54,7 @@ describe('the paste files for 060 to 066', () => {
 
     it(`${number}: the drift job checks the object it creates`, () => {
       const workflow = readFileSync(
-        join(here, '..', '..', '.github', 'workflows', 'schema-drift.yml'),
+        join(here, '..', '..', '.github', 'workflows', 'checks.yml'),
         'utf8',
       );
       const markers: Record<string, string> = {

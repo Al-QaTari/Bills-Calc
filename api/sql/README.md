@@ -25,7 +25,7 @@ files is the migration plus its ledger row in one transaction, with a guard that
 raises instead of overwriting a checksum already recorded for that version. Pasting
 a raw file from this directory instead runs its statements and records nothing, so
 the ledger stops being the record of what ran - which is why
-`.github/workflows/schema-drift.yml` checks both: the ledger against this directory,
+`.github/workflows/checks.yml` (وظيفة `check`) checks both: the ledger against this directory,
 and the objects themselves against the database, once a day and on every change
 here.
 

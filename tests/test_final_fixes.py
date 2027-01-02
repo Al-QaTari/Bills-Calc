@@ -462,7 +462,7 @@ def test_ledger_workflow_has_failure_telegram_step():
 
 
 def test_telegram_test_workflow_is_manual_minimal_and_does_not_echo_secrets():
-    d = _wf("telegram_test.yml")
+    d = _wf("maintenance.yml")
     on = d.get("on", d.get(True))
     assert list(on) == ["workflow_dispatch"]
     assert d["permissions"] == {}

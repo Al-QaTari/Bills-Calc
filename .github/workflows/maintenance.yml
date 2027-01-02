@@ -1,25 +1,38 @@
-# .github/workflows/manual_sqlite_sync.yml
+# .github/workflows/maintenance.yml
 
-name: Manual SQLite Sync
+name: Maintenance
 
-# زرار يدوي: بيعيد مزامنة data/cbe_historical_data.db من PostgreSQL بنفس السكربت
-# اللي بيشتغل تلقائيًا في scheduled_scrape.yml (scripts/sync_sqlite_copy.py).
+# العمليتان اليدويتان (كانوا manual_sqlite_sync.yml و telegram_test.yml) بقت ملف
+# واحد، والـworkflow_dispatch بيسأل: أي واحدة؟ كل عملية لسه بتتشغّل لوحدها من زرار
+# Run workflow زي الأول: نفس الصلاحيات، ونفس مجموعة الـconcurrency اللي بتمنع
+# تشغيلين يكتبوا نفس الملف في نفس الوقت.
 #
-# قبل كده الوظيفة دي كانت بتشغّل update_data.py من غير POSTGRES_URI، يعني بتسحب
-# من موقع البنك بـPlaywright عشان تبني الملف: مسار تاني بيقدر يفشل لوحده، وبيكتب
-# صفوف من غير تاريخ إصدار. دلوقتي فيه مسار واحد بس للكتابة في الملف، ومصدره
-# PostgreSQL زي التطبيق بالظبط.
+# مش داخل هنا: scheduled_scrape.yml و db_backup.yml و ledger_alerts.yml - cron-job.org
+# بينده عليهم باسم الملف، فتسميتهم أو دمجهم بوقف التحديث التلقائي من غير ما حد ياخد باله.
 on:
   # هذا الإعداد يجعله قابلاً للتشغيل اليدوي فقط
   workflow_dispatch:
     inputs:
+      operation:
+        description: 'العملية المطلوبة'
+        required: true
+        type: choice
+        default: sqlite-sync
+        options:
+          - sqlite-sync
+          - telegram-test
       commit_message:
         description: 'رسالة الـ Commit (اختياري)'
         required: false
         default: 'Manual sync: repo SQLite copy from PostgreSQL [BOT]'
 
+# كل وظيفة بتعلن صلاحياتها بنفسها تحت.
+permissions: {}
+
 jobs:
   sync-sqlite:
+    # بيشتغل بس لما تختار sqlite-sync من الـchoice input
+    if: inputs.operation == 'sqlite-sync'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # نفس المجموعة للاتنين: بيكتبوا نفس ملف data/cbe_historical_data.db. بنستنى اللي شغال ومنلغيهوش
@@ -69,3 +82,30 @@ jobs:
         run: |
           python scripts/sync_sqlite_copy.py --notify-failure "فشل تحديث نسخة SQLite في المستودع (تشغيل يدوي)، افتح تبويب Actions" || \
           curl -sS -m 20 --fail "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/sendMessage" -d chat_id="$TELEGRAM_CHAT_ID" --data-urlencode text="فشل تحديث نسخة SQLite في المستودع (تشغيل يدوي)، افتح تبويب Actions" >/dev/null || true
+
+  send-test:
+    # بيشتغل بس لما تختار telegram-test من الـchoice input
+    if: inputs.operation == 'telegram-test'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Send one fixed test message
+        env:
+          T: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          C: ${{ secrets.TELEGRAM_CHAT_ID }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          if [ -z "$T" ] || [ -z "$C" ]; then
+            echo "FAIL: TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID is empty or missing in GitHub Actions secrets"
+            exit 1
+          fi
+          if curl -sS -m 20 --fail-with-body "https://api.telegram.org/bot$T/sendMessage" \
+               -d chat_id="$C" \
+               --data-urlencode text="Test message from GitHub Actions (run #$RUN_NUMBER). If you see this, the Actions Telegram secrets work." \
+               -o /tmp/tg.json; then
+            echo "OK: Telegram accepted the message. Check your Telegram app."
+          else
+            echo "FAIL: Telegram refused the message. Reason from Telegram:"
+            python3 -c "import json;print(json.load(open('/tmp/tg.json')).get('description','no description'))" 2>/dev/null || echo "(no reply body: network problem?)"
+            exit 1
+          fi

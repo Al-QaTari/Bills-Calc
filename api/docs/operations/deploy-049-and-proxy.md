@@ -9,7 +9,7 @@ the other's release.
 - The migrations are applied **by hand** in the Neon console. There is no node on the
   machine that applies them, and `deploy-api.yml` does not run them. So a Worker that
   reads `snapshot_generation` can be live before the table exists.
-  `.github/workflows/schema-drift.yml` now reports both directions of that drift once
+  `.github/workflows/checks.yml` (وظيفة `check`) now reports both directions of that drift once
   a day: a file in `api/sql` the ledger has not recorded, and an object a migration
   creates that the database does not have.
 

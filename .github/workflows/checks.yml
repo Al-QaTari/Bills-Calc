@@ -1,51 +1,169 @@
-name: Schema drift
+name: Checks
 
-# The database is the one place in this project where the running thing and the
-# repository can disagree without anyone noticing. Migrations are applied by hand in
-# the Neon SQL Editor (api/docs/operations/apply-NNN-neon.sql), so nothing applies
-# them for you and nothing said when six files had been written and none of them
-# recorded. This job says it, once a day and on every change under api/sql.
+# ثلاثة فحوص كانت ثلاثة ملفات (quality_check.yml، virus-scan.yml، schema-drift.yml)
+# وبقت ملف واحد فيه ثلاث وظائف مستقلة. مفيش `needs` بينهم بقصد: فشل واحدة ما بيمنعش
+# التانية وما بيخفيهاش، وكل واحدة بتظهر بنتيجتها لوحدها زي الأول بالظبط.
 #
-# Two questions, both read-only, and only one of them is an alarm:
+# اللي فضل بره الملف ده بقصد:
+#   - scheduled_scrape.yml / db_backup.yml / ledger_alerts.yml: cron-job.org بينده
+#     عليهم باسم الملف، فأي تسمية أو دمج بوقف التحديث التلقائي من غير ما حد ياخد باله.
+#   - deploy-api.yml: مفلتر على api/ ولازم يشتغل بس لما الـAPI يتغير.
 #
-#   1. What does the ledger say? `migrate.mjs --dry-run` compares api/sql with
-#      schema_migrations and prints what is pending, without MIGRATIONS_ALLOWED in
-#      the environment, so it cannot apply anything even if it wanted to. It is a
-#      REPORT, not a failure: 050-055 were pasted into the Neon editor by hand, so
-#      they will never appear in the ledger, and production is correct anyway. A
-#      ledger row records how a change got there, not that it is there.
-#   2. Are the objects actually in the database? This is the authority. The schema
-#      is checked directly, so a migration that ran and never recorded itself reads
-#      as done, and one that was recorded and never ran reads as missing.
-#
-# The row-level-security step is the same idea for isolation: the API's policies
-# only mean something if `bills_api` exists, does not own the tables it is filtered
-# on, and cannot bypass RLS. Which role the Worker actually connects with is a
-# Cloudflare setting (the Hyperdrive origin user) and is reported live by
-# GET /v1/admin/db in the app; this job checks the database half of that.
-#
-# It reads POSTGRES_URI, the owner credential the backup already uses, because
-# `schema_migrations` and `pg_policies` are not granted to the API role.
+# التغيير الوحيد في التشغيل: وظيفة drift كانت بتشتغل على push لما الملفات اللي تحت
+# api/sql أو api/docs/operations تتغير (فلتر paths على مستوى الملف كله). الفلتر ده
+# مش ممكن يخص وظيفة واحدة لوحدها، فبقت بتشتغل مع أي push على main - أوسع مش أضيق،
+# وكل اللي بتعمله قراءة. الجدولة والـPR واليدوي زي ما هما.
 on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
   schedule:
     # 05:45 Cairo, after the 04:00 backup dispatch and before the working day.
     - cron: '45 5 * * *'
       timezone: 'Africa/Cairo'
-  push:
-    branches: [main]
-    paths:
-      - 'api/sql/**'
-      - 'api/docs/operations/**'
-      - '.github/workflows/schema-drift.yml'
   workflow_dispatch:
 
+# كل وظيفة بتعلن صلاحياتها بنفسها تحت.
 permissions: {}
-concurrency: { group: schema-drift, cancel-in-progress: false }
 
 jobs:
+  build-and-test:
+    # كانت بتشتغل على push وPR واليدوي بس. الجدولة تحت بتاعة drift، مش اختبار كامل.
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+
+    # قراءة فقط: الـ workflow مش بيكتب في الريبو
+    permissions:
+      contents: read
+
+    services:
+      postgres:
+        image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    env:
+      POSTGRES_URI: postgresql://postgres:postgres@127.0.0.1:5432/postgres
+
+    steps:
+      - name: Check out repository code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install PostgreSQL client 17
+        run: |
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsS -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
+          sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client-17
+          echo "/usr/lib/postgresql/17/bin" >> "$GITHUB_PATH"
+
+      - name: Check the client matches the server
+        run: |
+          pg_dump --version
+          pg_dump --version | grep -qE '\) 1[7-9]\.' || { echo "::error::pg_dump is not 17+"; exit 1; }
+          psql "$POSTGRES_URI" -c "select version()"
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: api/package-lock.json
+
+      # The migrations run through the ledger, not through psql.
+      #
+      # psql applies the files and records nothing. tests/conftest.py then finds an
+      # empty ledger on a database that already has the schema, replays from 000, and
+      # 017 dies with 42P13 ("cannot change name of input parameter") because 025
+      # renamed it - so every test in the run errors in setup, not in the test.
+      # One path, the one a real database would use: the runner writes the row for
+      # each file it applies, and conftest finds them all recorded and does nothing.
+      - name: Apply the migrations to the service database
+        working-directory: api
+        run: |
+          npm ci --silent
+          MIGRATIONS_ALLOWED=1 DATABASE_URL="$POSTGRES_URI" node --experimental-strip-types scripts/migrate.mjs
+          recorded=$(psql "$POSTGRES_URI" -Atc 'select count(*) from schema_migrations')
+          files=$(ls sql/*.sql | wc -l)
+          echo "ledger rows: $recorded, migration files: $files"
+          test "$recorded" -eq "$files" || {
+            echo "::error::the ledger has $recorded rows for $files files: a file was applied without being recorded"
+            exit 1
+          }
+
+      # Row 50: the schema the migrations produce, checked against the catalogue
+      # that is committed beside them. It runs on the service database in this job,
+      # never against production: no secret is read, so a fork's pull request gets
+      # the same check as a maintainer's push. api-smoke and deploy-api are where a
+      # real database is involved, and there the same script is the post-deploy
+      # check.
+      - name: The database matches the checked-in schema catalogue
+        working-directory: api
+        run: DATABASE_URL="$POSTGRES_URI" node --experimental-strip-types scripts/schema-check.mjs
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+
+      - name: Install Playwright Browsers
+        run: playwright install chromium --with-deps
+
+      - name: Start Streamlit app for UI tests
+        run: |
+          nohup streamlit run app.py --server.headless true --server.port 8501 > streamlit.log 2>&1 &
+          for i in $(seq 1 30); do
+            if curl -sf http://localhost:8501/healthz > /dev/null; then echo "app is up"; break; fi
+            sleep 2
+          done
+          curl -sf http://localhost:8501/healthz > /dev/null || { echo "app failed to start"; cat streamlit.log; exit 1; }
+
+      - name: Run tests
+        run: pytest
+
+      - name: Lint with ruff
+        run: ruff check .
+
+      - name: Check formatting with black
+        run: black --check --diff .
+
+  scan:
+    name: ClamAV Virus Scan
+    # نفس تشغيل الأول: push وPR واليدوي. الجدولة بتاعة drift مش بتشغّل فحص فيروسات.
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Run ClamAV scan (Alternative)
+        uses: djdefi/gitavscan@66a83ba98eca422f37322bc9851fa56195b252f3 # v23
+
   check:
+    # نفس التشغيل الأول: مش على pull_request (مفيش سر على fork)، والجدولة واليدوي زي ما هما.
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    concurrency: { group: schema-drift, cancel-in-progress: false }
     env:
       DATABASE_URL: ${{ secrets.POSTGRES_URI }}
     steps:

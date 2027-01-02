@@ -436,7 +436,7 @@ def test_data_writing_workflows_share_a_non_cancelling_concurrency_group():
     base = os.path.join(os.path.dirname(__file__), "..", ".github", "workflows")
     for f, job in (
         ("scheduled_scrape.yml", "scrape"),
-        ("manual_sqlite_sync.yml", "sync-sqlite"),
+        ("maintenance.yml", "sync-sqlite"),
     ):
         d = yaml.safe_load(open(os.path.join(base, f), encoding="utf-8"))
         assert d["jobs"][job]["concurrency"] == {
